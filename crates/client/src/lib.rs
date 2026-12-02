@@ -283,11 +283,17 @@ impl DuetClient {
     }
 
     async fn get_bytes(&self, path: &str) -> Result<Vec<u8>, DuetError> {
+        self.get_typed(path).await.map(|(b, _)| b)
+    }
+
+    /// The bytes and their content type.
+    async fn get_typed(&self, path: &str) -> Result<(Vec<u8>, String), DuetError> {
         let resp = self.http.get(self.url(path)).timeout(Duration::from_secs(1800)).send().await.map_err(offline)?;
         if !resp.status().is_success() {
             return Err(failed(format!("{} ({})", resp.status(), path)));
         }
-        Ok(resp.bytes().await.map_err(offline)?.to_vec())
+        let kind = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        Ok((resp.bytes().await.map_err(offline)?.to_vec(), kind))
     }
 
     fn kept_ids(&self) -> Vec<i64> {
@@ -376,9 +382,17 @@ impl DuetClient {
         }
         // The recording, track by track.
         for t in &tracks {
-            let file = dir.join("audio").join(format!("{}.audio", t.index));
-            if !file.exists() {
-                let bytes = self.get_bytes(&t.url).await?;
+            // Named with its real extension: players tell a local file's format by it.
+            if kept_track(&dir, t.index as usize).is_none() {
+                let (bytes, kind) = self.get_typed(&t.url).await?;
+                let ext = match kind.as_str() {
+                    k if k.contains("mp4") || k.contains("m4a") || k.contains("m4b") || k.contains("aac") => "m4a",
+                    k if k.contains("ogg") || k.contains("opus") => "ogg",
+                    k if k.contains("flac") => "flac",
+                    k if k.contains("wav") => "wav",
+                    _ => "mp3",
+                };
+                let file = dir.join("audio").join(format!("{}.{ext}", t.index));
                 let tmp = file.with_extension("part");
                 std::fs::write(&tmp, bytes).map_err(failed)?;
                 std::fs::rename(&tmp, &file).map_err(failed)?;
@@ -407,6 +421,14 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) {
             let _ = std::fs::rename(tmp, path);
         }
     }
+}
+
+/// A kept track's file ("3.mp3", "3.m4a"…).
+fn kept_track(dir: &Path, index: usize) -> Option<PathBuf> {
+    let prefix = format!("{index}.");
+    std::fs::read_dir(dir.join("audio")).ok()?.flatten().map(|e| e.path()).find(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(&prefix) && !n.ends_with(".part"))
+    })
 }
 
 fn file_url(p: &Path) -> String {
@@ -507,11 +529,8 @@ impl DuetBook {
     }
 
     fn track_url(&self, audio: &Asset, index: usize) -> String {
-        if let Some(d) = &self.local {
-            let f = d.join("audio").join(format!("{index}.audio"));
-            if f.exists() {
-                return file_url(&f);
-            }
+        if let Some(f) = self.local.as_ref().and_then(|d| kept_track(d, index)) {
+            return file_url(&f);
         }
         audio.tracks.get(index).map(|t| self.client.url(&t.url)).unwrap_or_default()
     }
