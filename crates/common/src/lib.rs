@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 pub mod podcast;
+pub mod reading;
 pub mod shows;
 pub mod text;
 
