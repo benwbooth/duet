@@ -148,11 +148,14 @@ pub async fn start(state: &State, req: NewDownload) -> anyhow::Result<()> {
             // Atomic: concurrent double-clicks race here, and only one may win.
             // (Backed by a partial unique index; the loser gets a constraint
             // error, treated the same as "already on its way".)
-            let inserted = sqlx::query("INSERT INTO downloads (id, name, kind, source, state) SELECT ?, ?, ?, ?, 'downloading' WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE name = ? AND kind = ? AND state = 'downloading')")
+            let inserted = sqlx::query("INSERT INTO downloads (id, name, kind, source, state, url, filename, author) SELECT ?, ?, ?, ?, 'downloading', ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE name = ? AND kind = ? AND state = 'downloading')")
                 .bind(&id)
                 .bind(&req.title)
                 .bind(req.kind.as_str())
                 .bind(&source)
+                .bind(url.as_str())
+                .bind(filename.as_str())
+                .bind(req.author.as_deref())
                 .bind(&req.title)
                 .bind(req.kind.as_str())
                 .execute(&state.db)
@@ -166,8 +169,29 @@ pub async fn start(state: &State, req: NewDownload) -> anyhow::Result<()> {
                 tracing::info!("download {} already active, skipping duplicate", req.title);
                 return Ok(());
             }
-            let (state, url, filename, kind) = (state.clone(), url.clone(), filename.clone(), req.kind);
-            let (title, author) = (req.title.clone(), req.author.clone());
+            spawn_direct(state.clone(), id, url.clone(), filename.clone(), req.kind, req.title.clone(), req.author.clone());
+            Ok(())
+        }
+    }
+}
+
+/// Direct downloads a restart cut off: started again from their saved link
+/// (the old process's worker died with it).
+pub async fn resume_interrupted(state: State) {
+    let rows: Vec<(String, String, String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, name, kind, url, filename, author FROM downloads WHERE state = 'downloading' AND url IS NOT NULL AND filename IS NOT NULL",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    for (id, title, kind, url, filename, author) in rows {
+        let Some(kind) = AssetKind::parse(&kind) else { continue };
+        tracing::info!("resuming download {title} after a restart");
+        spawn_direct(state.clone(), id, url, filename, kind, title, author);
+    }
+}
+
+fn spawn_direct(state: State, id: String, url: String, filename: String, kind: AssetKind, title: String, author: Option<String>) {
             tokio::spawn(async move {
                 let result = direct(&state, &id, &url, &filename, kind, &title, author.as_deref()).await;
                 let (st, path, error) = match &result {
@@ -193,9 +217,6 @@ pub async fn start(state: &State, req: NewDownload) -> anyhow::Result<()> {
                     .execute(&state.db)
                     .await;
             });
-            Ok(())
-        }
-    }
 }
 
 /// Internet Archive items: picks the best readable file from the item's metadata.
