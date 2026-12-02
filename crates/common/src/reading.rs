@@ -185,3 +185,17 @@ pub fn track_for_chapter(chapter_title: &str, tracks: &[Track]) -> Option<usize>
     (best > 0 && (best * 2 >= want.len()) && scores.iter().filter(|s| **s == best).count() == 1).then(|| scores.iter().position(|s| *s == best)).flatten()
 }
 
+
+/// How far through a book a place is (0..=1), for the library: by time in the recording when
+/// listening, else by page (picture books) or chapter.
+pub fn position_fraction(audio: Option<&Asset>, layout: Option<&crate::BookLayout>, chapter: usize, sentence: usize, track: usize, seconds: f64) -> f64 {
+    match (audio, layout) {
+        (Some(a), _) if a.duration_secs.unwrap_or(0.0) > 0.0 => {
+            let before: f64 = a.tracks.iter().take(track).map(|t| t.duration_secs).sum();
+            ((before + seconds) / a.duration_secs.unwrap()).clamp(0.0, 1.0)
+        }
+        (_, Some(l)) if l.mode == crate::ReadMode::Images && l.pages > 0 => ((sentence as f64 + 1.0) / l.pages as f64).clamp(0.0, 1.0),
+        (_, Some(l)) if l.chapters > 0 => ((chapter as f64 + 0.5) / l.chapters as f64).clamp(0.0, 1.0),
+        _ => 0.0,
+    }
+}

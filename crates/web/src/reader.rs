@@ -1404,15 +1404,7 @@ pub fn Reader(id: i64, #[prop(optional)] start_mode: Option<Mode>) -> impl IntoV
         } else {
             page.get_untracked().map(|el| crate::visible_sentence(&el) as usize).unwrap_or(0)
         };
-        let fraction = match (&a, layout.get_untracked()) {
-            (Some(a), _) if a.duration_secs.unwrap_or(0.0) > 0.0 => {
-                let before: f64 = a.tracks.iter().take(tr).map(|t| t.duration_secs).sum();
-                ((before + t) / a.duration_secs.unwrap()).clamp(0.0, 1.0)
-            }
-            (_, Some(l)) if l.mode == ReadMode::Images && l.pages > 0 => ((s as f64 + 1.0) / l.pages as f64).clamp(0.0, 1.0),
-            (_, Some(l)) if l.chapters > 0 => ((c as f64 + 0.5) / l.chapters as f64).clamp(0.0, 1.0),
-            _ => 0.0,
-        };
+        let fraction = duet_common::reading::position_fraction(a.as_ref(), layout.get_untracked().as_ref(), c, s, tr, t);
         Position { chapter: if c == usize::MAX { 0 } else { c }, sentence: s, track: tr, seconds: t, fraction, updated_at: None }
     };
     // Switching editions keeps your place: through the sync map when the new pairing has one,
