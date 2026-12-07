@@ -3,3 +3,4 @@ xtool/
 rust/target/
 Sources/DuetClient/
 Sources/DuetClientFFI/
+.bsp/
