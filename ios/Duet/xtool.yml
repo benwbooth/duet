@@ -1,0 +1,5 @@
+version: 1
+product: Duet
+bundleID: com.benwbooth.duet
+iconPath: Resources/AppIcon.png
+infoPath: Info.plist
