@@ -1,0 +1,112 @@
+## Auto-ported from ai_setup.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Guided chat-model setup: finds local model servers, downloads models into Ollama with
+## progress, and runs a test question so the user knows it works.
+# use std::{sync::Mutex,time::Duration}
+# use anyhow::{Context,bail}
+# use duet_common::{ChatSetup,ChatTest,DetectedServer,LocalModel,PullStatus}
+# use futures_util::StreamExt
+# use serde_json::json
+# use crate::{State,setup}
+## Where the common local model servers listen by default.
+# rs:ai_setup.rs:14
+def KNOWN -> Array[Array[String]]
+  [["Ollama", "http://127.0.0.1:11434/v1", "ollama"], ["LM Studio", "http://127.0.0.1:1234/v1", "openai"], ["llama.cpp server", "http://127.0.0.1:8081/v1", "openai"], ["vLLM", "http://127.0.0.1:8000/v1", "openai"]]
+# rs:ai_setup.rs:22
+struct Pull
+  f0: Option[PullStatus]
+
+# rs:ai_setup.rs:24
+def probe http:Client name:String url:String kind:String -> DetectedServer
+  mut server = DetectedServer
+    name: name
+    url: url
+    kind: kind
+    running: false
+    models: []
+  mut timeout = rs_compat.Duration_from_millis 1500
+  if kind == "ollama"
+    mut base = url.trim_end_matches "/v1"
+    _if0 = await ((http.get "$base/api/tags").timeout timeout).send
+    if _if0.is_some
+      mut r = _if0.unwrap
+      _if1 = await r.json
+      if _if1.is_some
+        mut v = _if1.unwrap
+        server.running = true
+        for m in v["models"].as_array.flatten
+          server.models.push (LocalModel { name: m["name"].unwrap_or_default, size_gb: (m["size"].as_f64 |> map (fn (b) = (b / 1e8).round / 10.0)), parameters: (m["details"]["parameter_size"] |> map str_to_string) })
+  else
+    _if2 = await ((http.get "$url/models").timeout timeout).send
+    if _if2.is_some
+      mut r = _if2.unwrap
+      _if3 = await r.json
+      if _if3.is_some
+        mut v = _if3.unwrap
+        server.running = true
+        for m in v["data"].as_array.flatten
+          _if4 = m["id"]
+          if _if4.is_some
+            mut id = _if4.unwrap
+            server.models.push (LocalModel { name: id, size_gb: None, parameters: None })
+  server.models.sort_by (fn (a, b) = a.name.cmp b.name)
+  server
+
+# rs:ai_setup.rs:56
+def detect state:State -> ChatSetup
+  mut configured = (await state.settings.read).ai.llm_url
+  mut probes: Array[Array[String]] = KNOWN |> map (fn (n, u, k) = [n, u, k])
+  mut same = fn (a, b) = (a.trim_end_matches "/").replace ["localhost", "127.0.0.1"] == (b.trim_end_matches "/").replace ["localhost", "127.0.0.1"]
+  if not configured.is_empty and not (probes.any (fn (p) = same p[1] configured))
+    probes.push ["Your server", configured, "openai"]
+  mut servers = await futures_util_future_join_all (probes |> map (fn (n, u, k) = probe state.http n u k))
+  mut gpu = setup_gpu
+  ChatSetup
+    nixos: (rs_compat.default_new "/etc/NIXOS").exists
+    claude_cli: (on_path "claude")
+    codex_cli: (on_path "codex")
+    gemini_cli: (on_path "gemini")
+    opencode_cli: (on_path "opencode")
+    gpu: (gpu.as_ref |> map (fn (g) = g[0]))
+    gpu_vram_gb: (gpu |> map (fn (g) = g[1]))
+    servers: servers
+    pull: state.pull[0].lock.unwrap
+
+## Downloads a model into Ollama in the background; progress shows up in `detect`.
+# rs:ai_setup.rs:80
+def pull state:State url:String model:String -> Result[i64]
+  if true
+    mut p = state.pull[0].lock.unwrap
+    if p.as_ref.is_some_and (fn (p) = not p.done)
+      bail_macro "already downloading {}" p.as_ref.unwrap.model
+    p = Some (PullStatus
+      model: model
+      status: "Starting"
+      progress: 0.0
+      done: false
+      error: None)
+  mut base = (url.trim_end_matches "/").trim_end_matches "/v1"
+  mut resp = ((await ((state.http.post "$base/api/pull").json (json_macro true)).send).context "Ollama isn't answering"?).error_for_status?
+  mut state = state
+  tokio_spawn async
+  rs_compat.if_else state.pull[0].lock.unwrap.as_mut.is_some (rs_compat.if_else (None).is_none ((state.pull[0].lock.unwrap.as_mut.unwrap).status = "Downloaded") 0) 0
+  )
+  Ok 
+
+## Asks the configured model one short question and times it.
+# rs:ai_setup.rs:140
+def test state:State question:String -> Result[ChatTest]
+  mut started = now
+  mut answer = await crate_llm_chat state "Answer in one or two short sentences." [["user", question]]?
+  mut seconds = started.elapsed.as_secs_f64
+  Ok (ChatTest { tokens_per_second: (Some (((answer.length as f64) / 4.0) / seconds.rs_compat.max_i64 0.01)), answer: answer, seconds: seconds })
+
+# rs:ai_setup.rs:148
+def on_path cmd:String -> bool
+  (var_os "PATH").is_some_and (fn (p) = (split_paths p).any (fn (d) = (d.join cmd).is_file))
+

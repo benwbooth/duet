@@ -1,0 +1,1014 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Types shared between the duet server and the Leptos web UI.
+# use chrono::{DateTime,Utc}
+# use serde::{Deserialize,Serialize}
+# mod podcast
+# mod reading
+# mod shows
+# mod text
+## A work is one book, which may have any number of ebook and audiobook editions linked to it.
+# rs:lib.rs:13
+struct WorkSummary
+  id: i64
+  title: String
+  author: Option[String]
+  series: Option[String]
+  series_index: Option[f64]
+  year: Option[i64]
+  has_ebook: bool
+  has_audiobook: bool
+  has_narration: bool
+  has_cast: bool
+  has_sync: bool
+  cover_url: Option[String]
+  progress: Option[f64]
+
+def WorkSummary_default -> WorkSummary
+  WorkSummary
+    id: 0
+    title: ""
+    author: None
+    series: None
+    series_index: None
+    year: None
+    has_ebook: false
+    has_audiobook: false
+    has_narration: false
+    has_cast: false
+    has_sync: false
+    cover_url: None
+    progress: None
+
+# rs:lib.rs:36
+struct WorkDetail
+  id: i64
+  title: String
+  author: Option[String]
+  series: Option[String]
+  series_index: Option[f64]
+  description: Option[String]
+  year: Option[i64]
+  subjects: Array[String]
+  pages: Option[i64]
+  cover_url: Option[String]
+  assets: Array[Asset]
+  position: Option[Position]
+  has_sync: bool
+  cast: Array[CastMember]
+  default_ebook: Option[i64]
+  default_audio: Option[i64]
+
+def WorkDetail_default -> WorkDetail
+  WorkDetail
+    id: 0
+    title: ""
+    author: None
+    series: None
+    series_index: None
+    description: None
+    year: None
+    subjects: []
+    pages: None
+    cover_url: None
+    assets: []
+    position: None
+    has_sync: false
+    cast: []
+    default_ebook: None
+    default_audio: None
+
+# rs:lib.rs:64
+enum AssetKind
+  Ebook
+  Audiobook
+
+# --- impl AssetKind (rs:lib.rs:69) ---
+# rs:lib.rs:70
+def AssetKind_as_str self:AssetKind -> String
+  _m0 = self
+  match _m0
+    AssetKind.Ebook -> "ebook"
+    AssetKind.Audiobook -> "audiobook"
+
+# rs:lib.rs:77
+def AssetKind_parse s:String -> Option[AssetKind]
+  mut res: Option[AssetKind] = None
+  if s == "ebook"
+    res = Some AssetKind.Ebook
+  elif s == "audiobook"
+    res = Some AssetKind.Audiobook
+  res
+
+## One edition of a work: an ebook file, or an audiobook (one file or a folder of tracks).
+# rs:lib.rs:88
+struct Asset
+  id: i64
+  work_id: i64
+  kind: AssetKind
+  format: String
+  path: String
+  size: i64
+  duration_secs: Option[f64]
+  tracks: Array[Track]
+  origin: String
+
+def Asset_default -> Asset
+  Asset
+    id: 0
+    work_id: 0
+    format: ""
+    path: ""
+    size: 0
+    duration_secs: None
+    tracks: []
+    origin: ""
+
+# rs:lib.rs:103
+struct Track
+  index: i64
+  title: String
+  duration_secs: f64
+  url: String
+
+def Track_default -> Track
+  Track
+    index: 0
+    title: ""
+    duration_secs: 0.0
+    url: ""
+
+## A table of contents entry for a readable ebook.
+# rs:lib.rs:112
+struct TocEntry
+  title: String
+  chapter: i64
+  depth: i64
+
+def TocEntry_default -> TocEntry
+  TocEntry
+    title: ""
+    chapter: 0
+    depth: 0
+
+# rs:lib.rs:119
+struct BookLayout
+  mode: ReadMode
+  chapters: i64
+  toc: Array[TocEntry]
+  pages: i64
+
+def BookLayout_default -> BookLayout
+  BookLayout
+    chapters: 0
+    toc: []
+    pages: 0
+
+# rs:lib.rs:131
+enum ReadMode
+  Chapters
+  Images
+  Unsupported
+
+## A rendered chapter. Every sentence is wrapped in `<span class="s" data-s="N">` so the reader
+## can highlight what the audiobook is saying; N matches `SyncSpan::sentence`.
+# rs:lib.rs:143
+struct Chapter
+  index: i64
+  html: String
+  sentences: i64
+
+def Chapter_default -> Chapter
+  Chapter
+    index: 0
+    html: ""
+    sentences: 0
+
+## A place in a work, shared by the reader and the player.
+# rs:lib.rs:151
+struct Position
+  chapter: i64
+  sentence: i64
+  track: i64
+  seconds: f64
+  fraction: f64
+  updated_at: Option[DateTime[Utc]]
+
+def Position_default -> Position
+  Position
+    chapter: 0
+    sentence: 0
+    track: 0
+    seconds: 0.0
+    fraction: 0.0
+    updated_at: None
+
+## Maps one sentence of the ebook to a time range in the audiobook.
+# rs:lib.rs:165
+struct SyncSpan
+  chapter: i64
+  sentence: i64
+  track: i64
+  start: f64
+  r_end: f64
+  words: Array[f64]
+
+def SyncSpan_default -> SyncSpan
+  SyncSpan
+    chapter: 0
+    sentence: 0
+    track: 0
+    start: 0.0
+    r_end: 0.0
+    words: []
+
+# rs:lib.rs:177
+struct SyncMap
+  ebook_asset: i64
+  audiobook_asset: i64
+  spans: Array[SyncSpan]
+
+def SyncMap_default -> SyncMap
+  SyncMap
+    ebook_asset: 0
+    audiobook_asset: 0
+    spans: []
+
+## A character (or the narrator) with a designed voice, from the full-cast pipeline or the user.
+# rs:lib.rs:185
+struct CastMember
+  id: i64
+  name: String
+  description: String
+  voice: Option[String]
+  is_narrator: bool
+
+def CastMember_default -> CastMember
+  CastMember
+    id: 0
+    name: ""
+    description: ""
+    voice: None
+    is_narrator: false
+
+# rs:lib.rs:196
+enum JobKind
+  Convert
+
+# --- impl JobKind (rs:lib.rs:201) ---
+# rs:lib.rs:202
+def JobKind_as_str self:JobKind -> String
+  _m2 = self
+  match _m2
+    JobKind.Convert -> "convert"
+
+# rs:lib.rs:208
+def JobKind_parse s:String -> Option[JobKind]
+  mut res: Option[JobKind] = None
+  if s == "convert"
+    res = Some JobKind.Convert
+  res
+
+# rs:lib.rs:215
+def JobKind_label self:JobKind -> String
+  _m4 = self
+  match _m4
+    JobKind.Convert -> "Convert to EPUB"
+
+# rs:lib.rs:223
+struct Job
+  id: i64
+  kind: JobKind
+  work_id: i64
+  status: String
+  progress: f64
+  message: String
+  created_at: DateTime[Utc]
+  updated_at: DateTime[Utc]
+
+def Job_default -> Job
+  Job
+    id: 0
+    work_id: 0
+    status: ""
+    progress: 0.0
+    message: ""
+
+# rs:lib.rs:236
+struct NewJob
+  kind: JobKind
+  work_id: i64
+  ebook_asset: Option[i64]
+  audiobook_asset: Option[i64]
+
+def NewJob_default -> NewJob
+  NewJob
+    work_id: 0
+    ebook_asset: None
+    audiobook_asset: None
+
+## Everything configured on the settings page. Stored as one JSON document.
+# rs:lib.rs:249
+struct Settings
+  library_dirs: Array[String]
+  import_dir: String
+  proxy_url: String
+  inbox_dir: String
+  browser_url: String
+  qbittorrent: QbitSettings
+  indexers: Array[Indexer]
+  free_sources: FreeSources
+  annas_archive: AnnasArchiveSettings
+  libgen: LibGenSettings
+  audiobookbay: AudiobookBaySettings
+  ai: AiSettings
+  reader: ReaderSettings
+  vpn: VpnSettings
+  setup_done: bool
+
+def Settings_default -> Settings
+  Settings
+    library_dirs: []
+    import_dir: ""
+    proxy_url: ""
+    inbox_dir: ""
+    browser_url: ""
+    indexers: []
+    setup_done: false
+
+# rs:lib.rs:288
+struct QbitSettings
+  enabled: bool
+  url: String
+  username: String
+  password: String
+  category_ebooks: String
+  category_audiobooks: String
+  auto_import: bool
+  host_save_path: String
+
+def QbitSettings_default -> QbitSettings
+  QbitSettings
+    enabled: false
+    url: ""
+    username: ""
+    password: ""
+    category_ebooks: ""
+    category_audiobooks: ""
+    auto_import: false
+    host_save_path: ""
+
+# --- impl QbitSettings (rs:lib.rs:304) ---
+# rs:lib.rs:305
+def QbitSettings_default -> QbitSettings
+  QbitSettings
+    enabled: false
+    url: "http://localhost:8080"
+    username: "admin"
+    password: ""
+    category_ebooks: "duet-ebooks"
+    category_audiobooks: "duet-audiobooks"
+    auto_import: true
+    host_save_path: ""
+
+# rs:lib.rs:319
+def default_proxy_url -> String
+  "http://localhost:8888"
+
+# --- impl Settings (rs:lib.rs:323) ---
+# rs:lib.rs:324
+def Settings_default -> Settings
+  Settings
+    library_dirs: []
+    import_dir: ""
+    proxy_url: default_proxy_url
+    inbox_dir: ""
+    browser_url: ""
+    qbittorrent: QbitSettings_default
+    indexers: []
+    free_sources: FreeSources_default
+    annas_archive: AnnasArchiveSettings_default
+    libgen: LibGenSettings_default
+    audiobookbay: AudiobookBaySettings_default
+    ai: AiSettings_default
+    reader: ReaderSettings_default
+    vpn: VpnSettings_default
+    setup_done: false
+
+## On-demand VPN exit-IP renewal for docker-based setups (e.g. a
+## `pia-vpn` container whose network namespace the sidecars share).
+## Empty compose folder (the default): the feature stays hidden.
+# rs:lib.rs:350
+struct VpnSettings
+  enabled: bool
+  container: String
+  compose_dir: String
+  dependents: String
+
+def VpnSettings_default -> VpnSettings
+  VpnSettings
+    enabled: false
+    container: ""
+    compose_dir: ""
+    dependents: ""
+
+# --- impl VpnSettings (rs:lib.rs:363) ---
+# rs:lib.rs:364
+def VpnSettings_default -> VpnSettings
+  VpnSettings
+    enabled: false
+    container: "pia_vpn"
+    compose_dir: ""
+    dependents: "vpn-proxy geckodriver aa-browser qbittorrent-vpn qbittorrent-port-update prowlarr"
+
+## A Torznab indexer (Prowlarr, Jackett or a native one), added by the user.
+# rs:lib.rs:377
+struct Indexer
+  name: String
+  enabled: bool
+  url: String
+  api_key: String
+  ebook_categories: String
+  audiobook_categories: String
+
+def Indexer_default -> Indexer
+  Indexer
+    name: ""
+    enabled: false
+    url: ""
+    api_key: ""
+    ebook_categories: ""
+    audiobook_categories: ""
+
+# rs:lib.rs:390
+struct FreeSources
+  gutenberg: bool
+  standard_ebooks: bool
+  librivox: bool
+  internet_archive: bool
+  annas_archive: bool
+  libgen: bool
+  audiobookbay: bool
+
+def FreeSources_default -> FreeSources
+  FreeSources
+    gutenberg: false
+    standard_ebooks: false
+    librivox: false
+    internet_archive: false
+    annas_archive: false
+    libgen: false
+    audiobookbay: false
+
+# --- impl FreeSources (rs:lib.rs:400) ---
+# rs:lib.rs:401
+def FreeSources_default -> FreeSources
+  FreeSources
+    gutenberg: true
+    standard_ebooks: true
+    librivox: true
+    internet_archive: true
+    annas_archive: true
+    libgen: true
+    audiobookbay: true
+
+## Anna's Archive: search is scraped from the mirror's /search pages.
+## Downloads go through the shard torrent (keyless) or the member
+## fast-download API. The site challenges anonymous requests, so search
+## needs a solved session: duet harvests one automatically from the remote
+## Firefox's profile (see `browser_profile_dir`), falling back to
+## `browser_cookies` / `secret_key` when set.
+# rs:lib.rs:414
+struct AnnasArchiveSettings
+  mirror: String
+  secret_key: String
+  browser_cookies: String
+  browser_profile_dir: String
+  webdriver_url: String
+  viewer_url: String
+
+def AnnasArchiveSettings_default -> AnnasArchiveSettings
+  AnnasArchiveSettings
+    mirror: ""
+    secret_key: ""
+    browser_cookies: ""
+    browser_profile_dir: ""
+    webdriver_url: ""
+    viewer_url: ""
+
+# --- impl AnnasArchiveSettings (rs:lib.rs:436) ---
+# rs:lib.rs:437
+def AnnasArchiveSettings_default -> AnnasArchiveSettings
+  AnnasArchiveSettings
+    mirror: "https://annas-archive.gl"
+    secret_key: ""
+    browser_cookies: ""
+    browser_profile_dir: "/mnt/stuff/browser-profile"
+    webdriver_url: "http://127.0.0.1:4444"
+    viewer_url: ""
+
+## Library Genesis (LibGen). The RandomBook, libgen.pw and libgen.me mirrors
+## serve the same database, so one search covers them all; downloads go
+## through the mirror's own `/ads.php` → `/get.php` hop.
+# rs:lib.rs:447
+struct LibGenSettings
+  base_url: String
+
+def LibGenSettings_default -> LibGenSettings
+  LibGenSettings
+    base_url: ""
+
+# --- impl LibGenSettings (rs:lib.rs:453) ---
+# rs:lib.rs:454
+def LibGenSettings_default -> LibGenSettings
+  LibGenSettings { base_url: "https://libgen.li" }
+
+## Audiobook Bay: a community torrent index for audiobooks. There is no
+## official API; duet searches the listing pages and fetches each torrent's
+## detail page for its info hash, then builds a magnet link for qBittorrent.
+# rs:lib.rs:464
+struct AudiobookBaySettings
+  base_url: String
+
+def AudiobookBaySettings_default -> AudiobookBaySettings
+  AudiobookBaySettings
+    base_url: ""
+
+# --- impl AudiobookBaySettings (rs:lib.rs:470) ---
+# rs:lib.rs:471
+def AudiobookBaySettings_default -> AudiobookBaySettings
+  AudiobookBaySettings { base_url: "https://audiobookbay.lu" }
+
+## AI services. Everything speaks the OpenAI-compatible HTTP API, so any local server works
+## (llama.cpp, vLLM, Ollama, speaches/faster-whisper-server, a Qwen3-TTS or VoxCPM wrapper...).
+# rs:lib.rs:480
+struct AiSettings
+  llm_provider: String
+  llm_url: String
+  llm_api_key: String
+  llm_model: String
+  anthropic_api_key: String
+  anthropic_model: String
+  openai_api_key: String
+  openai_model: String
+  cli_model: String
+  service_url: String
+  service_key: String
+  service_model: String
+  stt_url: String
+  stt_model: String
+  tts_url: String
+  tts_model: String
+  narrator_voice: String
+  assistant_voice: String
+  python: String
+  workers_dir: String
+  device: String
+  auto_start_voices: bool
+  voice_idle_minutes: f64
+  vision_provider: String
+  vision_url: String
+  vision_model: String
+  translate_to: String
+
+def AiSettings_default -> AiSettings
+  AiSettings
+    llm_provider: ""
+    llm_url: ""
+    llm_api_key: ""
+    llm_model: ""
+    anthropic_api_key: ""
+    anthropic_model: ""
+    openai_api_key: ""
+    openai_model: ""
+    cli_model: ""
+    service_url: ""
+    service_key: ""
+    service_model: ""
+    stt_url: ""
+    stt_model: ""
+    tts_url: ""
+    tts_model: ""
+    narrator_voice: ""
+    assistant_voice: ""
+    python: ""
+    workers_dir: ""
+    device: ""
+    auto_start_voices: false
+    voice_idle_minutes: 0.0
+    vision_provider: ""
+    vision_url: ""
+    vision_model: ""
+    translate_to: ""
+
+# --- impl AiSettings (rs:lib.rs:526) ---
+# rs:lib.rs:527
+def AiSettings_default -> AiSettings
+  AiSettings
+    llm_provider: "local"
+    anthropic_api_key: ""
+    anthropic_model: "claude-opus-5-5"
+    openai_api_key: ""
+    openai_model: ""
+    cli_model: ""
+    service_url: "https://openrouter.ai/api/v1"
+    service_key: ""
+    service_model: ""
+    llm_url: "http://localhost:11434/v1"
+    llm_api_key: ""
+    llm_model: "qwen3:14b"
+    stt_url: "http://127.0.0.1:8880/v1"
+    stt_model: "large-v3-turbo"
+    tts_url: "http://127.0.0.1:8880/v1"
+    tts_model: "qwen3-tts"
+    narrator_voice: "assistant"
+    assistant_voice: "A warm, clear, friendly voice, relaxed and conversational."
+    python: "python3"
+    workers_dir: "workers"
+    device: "auto"
+    auto_start_voices: true
+    voice_idle_minutes: 5.0
+    vision_provider: "local"
+    vision_url: "http://localhost:11434/v1"
+    vision_model: "qwen3-vl:8b"
+    translate_to: "English"
+
+# rs:lib.rs:563
+struct ReaderSettings
+  font_size: i64
+  font: String
+  theme: String
+  line_height: f64
+  playback_rate: f64
+  follow_audio: bool
+  layout: String
+  spread: String
+  page_curl: bool
+  pictures: bool
+
+def ReaderSettings_default -> ReaderSettings
+  ReaderSettings
+    font_size: 0
+    font: ""
+    theme: ""
+    line_height: 0.0
+    playback_rate: 0.0
+    follow_audio: false
+    layout: ""
+    spread: ""
+    page_curl: false
+    pictures: false
+
+## The reader's default typeface: book faces where the system has them.
+## The book face: the classic ones where the system has them, else Literata (served with the
+## app). Not the system's own serif: on Linux that's Liberation Serif or the like, and Chrome
+## lays it out with hyphenation a letter off from where it draws it, so the word being read
+## was highlighted a letter early with its last letter missing.
+# rs:lib.rs:587
+def BOOK_FONT -> String
+  "\"Iowan Old Style\", \"Palatino Linotype\", Palatino, \"Book Antiqua\", Literata, Georgia, serif"
+## What the book face was before Literata stood in for a missing Palatino (saved in settings).
+# rs:lib.rs:589
+def OLD_BOOK_FONT -> String
+  "\"Iowan Old Style\", \"Palatino Linotype\", Palatino, \"Book Antiqua\", Georgia, serif"
+# --- impl ReaderSettings (rs:lib.rs:591) ---
+# rs:lib.rs:592
+def ReaderSettings_default -> ReaderSettings
+  ReaderSettings
+    font_size: 19
+    font: BOOK_FONT
+    theme: "auto"
+    line_height: 1.6
+    playback_rate: 1.0
+    follow_audio: true
+    layout: "pages"
+    spread: "auto"
+    page_curl: true
+    pictures: false
+
+## A search hit from an indexer or a built-in free source.
+# rs:lib.rs:610
+struct SearchResult
+  source: String
+  title: String
+  author: Option[String]
+  kind: AssetKind
+  size: Option[i64]
+  seeders: Option[i64]
+  download: DownloadTarget
+  info_url: Option[String]
+  format: Option[String]
+  aacid: Option[String]
+  torrent_url: Option[String]
+
+def SearchResult_default -> SearchResult
+  SearchResult
+    source: ""
+    title: ""
+    author: None
+    size: None
+    seeders: None
+    info_url: None
+    format: None
+    aacid: None
+    torrent_url: None
+
+# rs:lib.rs:635
+enum DownloadTarget
+  Torrent { url: String }
+  TorrentFile { url: String, file_name: String }
+  Direct { url: String, filename: String }
+
+# rs:lib.rs:646
+struct NewDownload
+  kind: AssetKind
+  title: String
+  target: DownloadTarget
+  torrent_url: Option[String]
+  author: Option[String]
+  aacid: Option[String]
+
+def NewDownload_default -> NewDownload
+  NewDownload
+    title: ""
+    torrent_url: None
+    author: None
+    aacid: None
+
+# rs:lib.rs:664
+struct Download
+  id: String
+  name: String
+  kind: AssetKind
+  progress: f64
+  state: String
+  size: Option[i64]
+  source: String
+  started_at: Option[i64]
+  error: Option[String]
+
+def Download_default -> Download
+  Download
+    id: ""
+    name: ""
+    progress: 0.0
+    state: ""
+    size: None
+    source: ""
+    started_at: None
+    error: None
+
+## A question to the assistant, typed or transcribed from the microphone.
+# rs:lib.rs:684
+struct AskRequest
+  work_id: Option[i64]
+  question: String
+  persona: Option[i64]
+  position: Option[Position]
+  speak: bool
+  history: Array[ChatTurn]
+
+def AskRequest_default -> AskRequest
+  AskRequest
+    work_id: None
+    question: ""
+    persona: None
+    position: None
+    speak: false
+    history: []
+
+# rs:lib.rs:697
+struct ChatTurn
+  role: String
+  content: String
+
+def ChatTurn_default -> ChatTurn
+  ChatTurn
+    role: ""
+    content: ""
+
+# rs:lib.rs:704
+struct AskReply
+  question: String
+  answer: String
+  audio: Option[String]
+  speaker: String
+  spoken: String
+
+def AskReply_default -> AskReply
+  AskReply
+    question: ""
+    answer: ""
+    audio: None
+    speaker: ""
+    spoken: ""
+
+## Voice an assistant answer: in the speaker's voice (a character, the narrator, or the companion).
+# rs:lib.rs:718
+struct SayRequest
+  work_id: Option[i64]
+  persona: Option[i64]
+  text: String
+
+def SayRequest_default -> SayRequest
+  SayRequest
+    work_id: None
+    persona: None
+    text: ""
+
+# rs:lib.rs:725
+struct ScanReport
+  works: i64
+  ebooks: i64
+  audiobooks: i64
+  errors: Array[String]
+
+def ScanReport_default -> ScanReport
+  ScanReport
+    works: 0
+    ebooks: 0
+    audiobooks: 0
+    errors: []
+
+## State of the local voice stack (Settings → Voices).
+# rs:lib.rs:734
+struct VoiceSetup
+  gpu: Option[String]
+  gpu_vram_gb: Option[i64]
+  fish_installed: bool
+  fish_weights: bool
+  workers_installed: bool
+  casting_weights: bool
+  installing: bool
+  step: String
+  progress: f64
+  error: Option[String]
+  log: Array[String]
+  server_running: bool
+
+def VoiceSetup_default -> VoiceSetup
+  VoiceSetup
+    gpu: None
+    gpu_vram_gb: None
+    fish_installed: false
+    fish_weights: false
+    workers_installed: false
+    casting_weights: false
+    installing: false
+    step: ""
+    progress: 0.0
+    error: None
+    log: []
+    server_running: false
+
+# --- impl VoiceSetup (rs:lib.rs:750) ---
+# rs:lib.rs:751
+def VoiceSetup_ready self:VoiceSetup -> bool
+  ((self.fish_installed and self.fish_weights) and self.workers_installed) and self.casting_weights
+
+## What the chat-model setup found on this computer.
+# rs:lib.rs:758
+struct ChatSetup
+  nixos: bool
+  claude_cli: bool
+  codex_cli: bool
+  gemini_cli: bool
+  opencode_cli: bool
+  gpu: Option[String]
+  gpu_vram_gb: Option[i64]
+  servers: Array[DetectedServer]
+  pull: Option[PullStatus]
+
+def ChatSetup_default -> ChatSetup
+  ChatSetup
+    nixos: false
+    claude_cli: false
+    codex_cli: false
+    gemini_cli: false
+    opencode_cli: false
+    gpu: None
+    gpu_vram_gb: None
+    servers: []
+    pull: None
+
+# rs:lib.rs:772
+struct DetectedServer
+  name: String
+  url: String
+  kind: String
+  running: bool
+  models: Array[LocalModel]
+
+def DetectedServer_default -> DetectedServer
+  DetectedServer
+    name: ""
+    url: ""
+    kind: ""
+    running: false
+    models: []
+
+# rs:lib.rs:782
+struct LocalModel
+  name: String
+  size_gb: Option[f64]
+  parameters: Option[String]
+
+def LocalModel_default -> LocalModel
+  LocalModel
+    name: ""
+    size_gb: None
+    parameters: None
+
+# rs:lib.rs:789
+struct PullStatus
+  model: String
+  status: String
+  progress: f64
+  done: bool
+  error: Option[String]
+
+def PullStatus_default -> PullStatus
+  PullStatus
+    model: ""
+    status: ""
+    progress: 0.0
+    done: false
+    error: None
+
+# rs:lib.rs:798
+struct ChatTest
+  answer: String
+  seconds: f64
+  tokens_per_second: Option[f64]
+
+def ChatTest_default -> ChatTest
+  ChatTest
+    answer: ""
+    seconds: 0.0
+    tokens_per_second: None
+
+## A folder on the server, for the folder picker.
+# rs:lib.rs:806
+struct FolderListing
+  path: String
+  parent: Option[String]
+  folders: Array[FolderEntry]
+  suggestions: Array[FolderEntry]
+
+def FolderListing_default -> FolderListing
+  FolderListing
+    path: ""
+    parent: None
+    folders: []
+    suggestions: []
+
+# rs:lib.rs:815
+struct FolderEntry
+  name: String
+  path: String
+  books: i64
+
+def FolderEntry_default -> FolderEntry
+  FolderEntry
+    name: ""
+    path: ""
+    books: 0
+
+## A dictionary entry (from Wiktionary through the Free Dictionary API).
+# rs:lib.rs:824
+struct DictEntry
+  word: String
+  phonetic: Option[String]
+  meanings: Array[DictMeaning]
+
+def DictEntry_default -> DictEntry
+  DictEntry
+    word: ""
+    phonetic: None
+    meanings: []
+
+# rs:lib.rs:831
+struct DictMeaning
+  part_of_speech: String
+  definitions: Array[DictSense]
+
+def DictMeaning_default -> DictMeaning
+  DictMeaning
+    part_of_speech: ""
+    definitions: []
+
+# rs:lib.rs:837
+struct DictSense
+  definition: String
+  example: Option[String]
+
+def DictSense_default -> DictSense
+  DictSense
+    definition: ""
+    example: None
+

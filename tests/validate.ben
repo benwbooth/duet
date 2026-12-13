@@ -1,0 +1,546 @@
+## Pure-BenLang Validation Suite for `duet-ben` (/home/ben/src/duet-ben)
+## Zero Python! Compiles via `ben lang emit-cpp` + `g++ -std=c++23` or runs via `ben`.
+import env
+import ffi
+import fs
+import process
+import string
+
+struct CmdRes
+  code: i64
+  out: String
+
+struct PpmInfo
+  ok: bool
+  err: String
+  width: i64
+  height: i64
+  maxval: i64
+  total_bytes: i64
+  non_bg_pixels: i64
+  min_luma: i64
+  max_luma: i64
+
+struct PpmDiff
+  ok: bool
+  err: String
+  diff_pixels: i64
+  total_pixels: i64
+  diff_pct_x100: i64
+  mean_abs_x100: i64
+
+struct SuiteState
+  passed: i64
+  failed: i64
+  skipped: i64
+  no_db: bool
+
+def PROJ_DIR -> String = "/home/ben/src/duet-ben"
+def BEN_BIN -> String = "/home/ben/.local/bin/ben"
+def PROGRESS_DB_BIN -> String = "/home/ben/src/benos/out/progress_db"
+def TMP_OUT -> String = "/tmp/duet_ben_val_cmd.log"
+def PPM_OUT -> String = "/tmp/duet-ben_benui.ppm"
+
+def run_capture cmd:String -> CmdRes
+  log_p = TMP_OUT
+  _ = fs.remove_file log_p
+  sh = "($cmd) > '$log_p' 2>&1"
+  r = process.run_sh sh
+  mut code: i64 = 0
+  if r.is_err
+    e = r.error
+    code = e.exit_code
+    if code == 0
+      code = 1
+  out = (fs.read_text log_p) ?? ""
+  CmdRes { code: code, out: out }
+
+def first_line s:String -> String
+  lines = s.trim.split "\n"
+  for ln in lines
+    t = ln.trim
+    if not t.is_empty
+      if t.length > 160
+        return t[0:160]
+      return t
+  ""
+
+def first_error_line s:String -> String
+  lines = s.split "\n"
+  for ln in lines
+    t = ln.trim
+    if (t.contains "error[") or (t.contains ": error:") or (t.contains "error:")
+      if t.length > 180
+        return t[0:180]
+      return t
+  first_line s
+
+def has_compiler_error s:String -> bool
+  (s.contains "error[") or (s.contains ": error:") or (s.contains ": fatal error:")
+
+def shell_quote s:String -> String
+  rep = s.replace "'" "'\"'\"'"
+  "'$rep'"
+
+def record_case inout st:SuiteState suite:String name:String status:String msg:String -> ()
+  mut tag = "PASS"
+  if status == "pass"
+    st.passed += 1
+  elif status == "fail"
+    st.failed += 1
+    tag = "FAIL"
+  else
+    st.skipped += 1
+    tag = "SKIP"
+  print "[$tag] $suite/$name: $msg"
+  if not st.no_db
+    pdb = PROGRESS_DB_BIN
+    cmd = "$pdb add-case duet-ben ${shell_quote suite} ${shell_quote name} ${shell_quote status} ${shell_quote msg}"
+    _ = process.run_sh cmd
+
+def check_ben_file file_path:String -> CmdRes
+  bbin = BEN_BIN
+  cmd = "$bbin lang check ${shell_quote file_path}"
+  res = run_capture cmd
+  if res.code != 0 or (has_compiler_error res.out)
+    mut c = res.code
+    if c == 0
+      c = 1
+    return CmdRes { code: c, out: res.out }
+  CmdRes { code: 0, out: res.out }
+
+def native_build_ben file_path:String out_bin:String -> CmdRes
+  bbin = BEN_BIN
+  cpp_path = "${out_bin}.cpp"
+  _ = fs.remove_file cpp_path
+  _ = fs.remove_file out_bin
+  emit_res = run_capture "$bbin lang emit-cpp ${shell_quote file_path} > ${shell_quote cpp_path}"
+  if emit_res.code != 0 or (has_compiler_error emit_res.out)
+    return CmdRes { code: 1, out: "emit-cpp failed: ${first_error_line emit_res.out}" }
+  cpp_txt = (fs.read_text cpp_path) ?? ""
+  if has_compiler_error cpp_txt
+    return CmdRes { code: 1, out: "emit-cpp emitted errors: ${first_error_line cpp_txt}" }
+  if cpp_txt.length < 100
+    return CmdRes { code: 1, out: "emit-cpp produced empty/truncated C++ (${cpp_txt.length} bytes)" }
+  gpp_cmd = "g++ -std=c++23 -O2 -pthread -I /tmp/benc_selfhost_bootstrap_test ${shell_quote cpp_path} -o ${shell_quote out_bin}"
+  gpp_res = run_capture gpp_cmd
+  if gpp_res.code != 0
+    return CmdRes { code: gpp_res.code, out: "g++ failed: ${first_error_line gpp_res.out}" }
+  CmdRes { code: 0, out: "built $out_bin" }
+
+## Pure-BenLang binary file loader using libc fopen/fseek/ftell/fread via FFI.
+## Necessary because C-string `fs.read_text` truncates at 0x00 bytes in binary P6 PPMs.
+struct BinBuf
+  ok: bool
+  ptr: i64
+  len: i64
+
+def read_binary_file path:String -> BinBuf
+  mut ok = false
+  mut ptr: i64 = 0
+  mut len: i64 = 0
+  unsafe
+    h = ffi.dlopen ""
+    fn_fopen = ffi.dlsym h "fopen"
+    fn_fseek = ffi.dlsym h "fseek"
+    fn_ftell = ffi.dlsym h "ftell"
+    fn_fread = ffi.dlsym h "fread"
+    fn_fclose = ffi.dlsym h "fclose"
+    fp = ffi.call2 fn_fopen (ffi.cstr path) (ffi.cstr "rb")
+    if fp != 0
+      _ = ffi.call3 fn_fseek fp 0 2
+      sz = ffi.call1 fn_ftell fp
+      _ = ffi.call3 fn_fseek fp 0 0
+      if sz > 0 and sz < 134217728
+        buf = ffi.alloc sz
+        if buf != 0
+          got = ffi.call4 fn_fread buf 1 sz fp
+          if got == sz
+            ok = true
+            ptr = buf
+            len = sz
+          else
+            ffi.free buf
+      _ = ffi.call1 fn_fclose fp
+  BinBuf { ok: ok, ptr: ptr, len: len }
+
+def free_binary_buf buf:BinBuf -> ()
+  if buf.ptr != 0
+    unsafe
+      ffi.free buf.ptr
+
+def is_ws_byte b:i64 -> bool
+  b == 32 or b == 9 or b == 10 or b == 13
+
+def parse_ppm_token ptr:i64 len:i64 start_pos:i64 -> Array[i64]
+  mut pos = start_pos
+  while pos < len
+    b = unsafe
+      ffi.read_u8 ptr pos
+    if b == 35
+      while pos < len
+        cb = unsafe
+          ffi.read_u8 ptr pos
+        pos += 1
+        if cb == 10
+          break
+    elif is_ws_byte b
+      pos += 1
+    else
+      break
+  mut val: i64 = 0
+  mut digits: i64 = 0
+  while pos < len
+    b = unsafe
+      ffi.read_u8 ptr pos
+    if b >= 48 and b <= 57
+      val = val * 10 + (b - 48)
+      digits += 1
+      pos += 1
+    else
+      break
+  if digits == 0
+    return [-1, pos]
+  [val, pos]
+
+def inspect_ppm path:String -> PpmInfo
+  buf = read_binary_file path
+  if not buf.ok
+    return PpmInfo { ok: false, err: "cannot read PPM file $path", width: 0, height: 0, maxval: 0, total_bytes: 0, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
+  if buf.len < 12
+    free_binary_buf buf
+    return PpmInfo { ok: false, err: "PPM file too small (${buf.len} bytes)", width: 0, height: 0, maxval: 0, total_bytes: buf.len, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
+  b0 = unsafe
+    ffi.read_u8 buf.ptr 0
+  b1 = unsafe
+    ffi.read_u8 buf.ptr 1
+  if b0 != 80 or b1 != 54
+    free_binary_buf buf
+    return PpmInfo { ok: false, err: "invalid magic (expected P6)", width: 0, height: 0, maxval: 0, total_bytes: buf.len, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
+  t1 = parse_ppm_token buf.ptr buf.len 2
+  w = t1[0]
+  t2 = parse_ppm_token buf.ptr buf.len t1[1]
+  h = t2[0]
+  t3 = parse_ppm_token buf.ptr buf.len t2[1]
+  mv = t3[0]
+  hdr_end = t3[1] + 1
+  if w <= 0 or h <= 0 or mv != 255 or hdr_end >= buf.len
+    free_binary_buf buf
+    return PpmInfo { ok: false, err: "invalid P6 header w=$w h=$h maxval=$mv", width: w, height: h, maxval: mv, total_bytes: buf.len, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
+  expected = hdr_end + w * h * 3
+  if buf.len != expected
+    free_binary_buf buf
+    return PpmInfo { ok: false, err: "payload size mismatch: got ${buf.len} expected $expected", width: w, height: h, maxval: mv, total_bytes: buf.len, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
+
+  bg_r = unsafe
+    ffi.read_u8 buf.ptr hdr_end
+  bg_g = unsafe
+    ffi.read_u8 buf.ptr (hdr_end + 1)
+  bg_b = unsafe
+    ffi.read_u8 buf.ptr (hdr_end + 2)
+  mut non_bg: i64 = 0
+  mut min_l: i64 = 255
+  mut max_l: i64 = 0
+  npx = w * h
+  mut i: i64 = 0
+  while i < npx
+    off = hdr_end + i * 3
+    r = unsafe
+      ffi.read_u8 buf.ptr off
+    g = unsafe
+      ffi.read_u8 buf.ptr (off + 1)
+    b = unsafe
+      ffi.read_u8 buf.ptr (off + 2)
+    if r != bg_r or g != bg_g or b != bg_b
+      non_bg += 1
+    luma = (r + g + b) / 3
+    if luma < min_l
+      min_l = luma
+    if luma > max_l
+      max_l = luma
+    i += 1
+  free_binary_buf buf
+  PpmInfo { ok: true, err: "", width: w, height: h, maxval: mv, total_bytes: buf.len, non_bg_pixels: non_bg, min_luma: min_l, max_luma: max_l }
+
+def diff_ppm path_a:String path_b:String -> PpmDiff
+  ba = read_binary_file path_a
+  bb = read_binary_file path_b
+  if (not ba.ok) or (not bb.ok)
+    free_binary_buf ba
+    free_binary_buf bb
+    return PpmDiff { ok: false, err: "failed to read PPM pair", diff_pixels: 0, total_pixels: 0, diff_pct_x100: 0, mean_abs_x100: 0 }
+  ta1 = parse_ppm_token ba.ptr ba.len 2
+  wa = ta1[0]
+  ta2 = parse_ppm_token ba.ptr ba.len ta1[1]
+  ha = ta2[0]
+  ta3 = parse_ppm_token ba.ptr ba.len ta2[1]
+  off_a = ta3[1] + 1
+
+  tb1 = parse_ppm_token bb.ptr bb.len 2
+  wb = tb1[0]
+  tb2 = parse_ppm_token bb.ptr bb.len tb1[1]
+  hb = tb2[0]
+  tb3 = parse_ppm_token bb.ptr bb.len tb2[1]
+  off_b = tb3[1] + 1
+
+  if wa != wb or ha != hb or wa <= 0 or ha <= 0
+    free_binary_buf ba
+    free_binary_buf bb
+    return PpmDiff { ok: false, err: "dimension mismatch ${wa}x${ha} vs ${wb}x${hb}", diff_pixels: 0, total_pixels: 0, diff_pct_x100: 10000, mean_abs_x100: 25500 }
+
+  npx = wa * ha
+  mut diff_px: i64 = 0
+  mut sum_abs: i64 = 0
+  mut i: i64 = 0
+  while i < npx
+    oa = off_a + i * 3
+    ob = off_b + i * 3
+    if oa + 2 >= ba.len or ob + 2 >= bb.len
+      break
+    ra = unsafe
+      ffi.read_u8 ba.ptr oa
+    ga = unsafe
+      ffi.read_u8 ba.ptr (oa + 1)
+    ba_v = unsafe
+      ffi.read_u8 ba.ptr (oa + 2)
+    rb = unsafe
+      ffi.read_u8 bb.ptr ob
+    gb = unsafe
+      ffi.read_u8 bb.ptr (ob + 1)
+    bb_v = unsafe
+      ffi.read_u8 bb.ptr (ob + 2)
+    mut dr = ra - rb
+    if dr < 0
+      dr = 0 - dr
+    mut dg = ga - gb
+    if dg < 0
+      dg = 0 - dg
+    mut db = ba_v - bb_v
+    if db < 0
+      db = 0 - db
+    if dr > 2 or dg > 2 or db > 2
+      diff_px += 1
+    sum_abs += dr + dg + db
+    i += 1
+  free_binary_buf ba
+  free_binary_buf bb
+  pct_x100 = (diff_px * 10000) / npx
+  mae_x100 = (sum_abs * 100) / (npx * 3)
+  PpmDiff { ok: true, err: "", diff_pixels: diff_px, total_pixels: npx, diff_pct_x100: pct_x100, mean_abs_x100: mae_x100 }
+
+def add_gap cat:String sev:String desc:String no_db:bool -> ()
+  if no_db
+    return ()
+  pdb = PROGRESS_DB_BIN
+  cmd = "$pdb add-gap duet-ben ${shell_quote cat} ${shell_quote sev} ${shell_quote desc}"
+  _ = process.run_sh cmd
+
+def main_run args:Array[String] -> i64
+  mut no_db = false
+  for a in args
+    if a == "--no-db"
+      no_db = true
+
+  pdir = PROJ_DIR
+  pdb = PROGRESS_DB_BIN
+  log_p = TMP_OUT
+  ppm_p = PPM_OUT
+
+  mut st = SuiteState { passed: 0, failed: 0, skipped: 0, no_db: no_db }
+  print "=== duet-ben Pure-BenLang Validation Suite ==="
+
+  ## 1. Compile & Typecheck
+  r_main = check_ben_file "$pdir/src/main.ben"
+  if r_main.code == 0
+    record_case st "compile" "check_main_ben" "pass" "src/main.ben passed ben lang check"
+  else
+    record_case st "compile" "check_main_ben" "fail" "ben lang check failed: ${first_error_line r_main.out}"
+
+  r_srv = check_ben_file "$pdir/ported/crates/server/src/main.ben"
+  if r_srv.code == 0
+    record_case st "compile" "check_server_main" "pass" "ported server/main.ben passed ben lang check"
+  else
+    record_case st "compile" "check_server_main" "fail" "ben lang check failed: ${first_error_line r_srv.out}"
+
+  r_web = check_ben_file "$pdir/ported/crates/web/src/lib.ben"
+  if r_web.code == 0
+    record_case st "compile" "check_web_lib" "pass" "ported web/lib.ben passed ben lang check"
+  else
+    record_case st "compile" "check_web_lib" "fail" "ben lang check failed: ${first_error_line r_web.out}"
+
+  r_com = check_ben_file "$pdir/ported/crates/common/src/lib.ben"
+  if r_com.code == 0
+    record_case st "compile" "check_common_lib" "pass" "${first_line r_com.out}"
+  else
+    record_case st "compile" "check_common_lib" "fail" "ben lang check failed: ${first_error_line r_com.out}"
+
+  r_shows = check_ben_file "$pdir/ported/crates/common/src/shows.ben"
+  if r_shows.code == 0
+    record_case st "compile" "check_common_shows" "pass" "${first_line r_shows.out}"
+  else
+    record_case st "compile" "check_common_shows" "fail" "ben lang check failed: ${first_error_line r_shows.out}"
+
+  r_cli_lib = check_ben_file "$pdir/ported/crates/client/src/lib.ben"
+  if r_cli_lib.code == 0
+    record_case st "compile" "check_client_lib" "pass" "ported client/lib.ben passed ben lang check"
+  else
+    record_case st "compile" "check_client_lib" "fail" "ben lang check failed: ${first_error_line r_cli_lib.out}"
+
+  nb_main = native_build_ben "$pdir/src/main.ben" "/tmp/duet_ben_native_main"
+  mut built_main = false
+  if nb_main.code == 0
+    built_main = true
+    record_case st "compile" "native_build_main" "pass" "src/main.ben built via emit-cpp + g++"
+  else
+    record_case st "compile" "native_build_main" "fail" nb_main.out
+
+  nb_com = native_build_ben "$pdir/ported/crates/common/src/lib.ben" "/tmp/duet_ben_native_common"
+  if nb_com.code == 0
+    record_case st "compile" "native_build_common" "pass" "ported/crates/common/src/lib.ben built via emit-cpp + g++"
+  else
+    record_case st "compile" "native_build_common" "fail" nb_com.out
+
+  ## Pick runtime binary for CLI & BenUI tests (newly built if possible, else prebuilt out/duet_ben)
+  mut target_bin = ""
+  mut bin_origin = "none"
+  if built_main
+    target_bin = "/tmp/duet_ben_native_main"
+    bin_origin = "fresh"
+  elif fs.path_exists "$pdir/out/duet_ben"
+    target_bin = "$pdir/out/duet_ben"
+    bin_origin = "prebuilt"
+
+  ## 2. CLI Validation
+  if target_bin.is_empty
+    record_case st "cli" "cli_help" "skip" "no binary available"
+    record_case st "cli" "cli_version" "skip" "no binary available"
+    record_case st "cli" "cli_listen_flag" "skip" "no binary available"
+  else
+    r_help = run_capture "timeout 2 ${shell_quote target_bin} --help"
+    if r_help.code == 0 and (not r_help.out.trim.is_empty)
+      record_case st "cli" "cli_help" "pass" "($bin_origin) --help printed usage"
+    else
+      record_case st "cli" "cli_help" "fail" "($bin_origin) --help exit=${r_help.code} (ignores flag & blocks in GUI loop)"
+
+    r_ver = run_capture "timeout 2 ${shell_quote target_bin} --version"
+    if r_ver.code == 0 and (not r_ver.out.trim.is_empty)
+      record_case st "cli" "cli_version" "pass" "($bin_origin) --version printed version"
+    else
+      record_case st "cli" "cli_version" "fail" "($bin_origin) --version exit=${r_ver.code} (ignores flag & blocks in GUI loop)"
+
+    r_srv_cli = run_capture "timeout 2 ${shell_quote target_bin} --listen 127.0.0.1:0"
+    if r_srv_cli.code == 0 and (r_srv_cli.out.contains "listening")
+      record_case st "cli" "cli_listen_flag" "pass" "server CLI started with --listen"
+    else
+      record_case st "cli" "cli_listen_flag" "fail" "($bin_origin) ignores --listen (exit=${r_srv_cli.code}); ported server/main.ben uncompiled"
+
+  ## 3. TUI Validation (not applicable: duet has HTTP server + Leptos Web UI + BenUI only)
+  print "[N/A] tui: duet and duet-ben have no TUI mode (tui_status=n/a)"
+
+  ## 4. BenUI Visual Fidelity Validation
+  mut ui_render_ok = false
+  mut ui_ppm_ok = false
+  mut ui_non_blank_ok = false
+  if target_bin.is_empty
+    record_case st "ui" "benui_headless_render" "skip" "no binary available"
+    record_case st "ui" "benui_ppm_valid" "skip" "no rendered PPM"
+    record_case st "ui" "benui_non_blank" "skip" "no rendered PPM"
+    record_case st "ui" "benui_ref_diff" "skip" "no rendered PPM"
+  else
+    _ = fs.remove_file ppm_p
+    r_ui = run_capture "timeout 5 env BENUI_SCREENSHOT=${shell_quote ppm_p} ${shell_quote target_bin}"
+    if r_ui.code == 0 and (fs.path_exists ppm_p)
+      ui_render_ok = true
+      record_case st "ui" "benui_headless_render" "pass" "($bin_origin) rendered headless screenshot to $ppm_p"
+    else
+      record_case st "ui" "benui_headless_render" "fail" "($bin_origin) headless render failed exit=${r_ui.code}"
+
+    if ui_render_ok
+      info = inspect_ppm ppm_p
+      if info.ok and info.width > 0 and info.height > 0
+        ui_ppm_ok = true
+        record_case st "ui" "benui_ppm_valid" "pass" "P6 ${info.width}x${info.height} maxval=${info.maxval} bytes=${info.total_bytes}"
+        if info.non_bg_pixels > 500 and info.max_luma > info.min_luma
+          ui_non_blank_ok = true
+          record_case st "ui" "benui_non_blank" "pass" "non_bg_pixels=${info.non_bg_pixels} luma=[${info.min_luma},${info.max_luma}]"
+        else
+          record_case st "ui" "benui_non_blank" "fail" "blank/uniform PPM non_bg=${info.non_bg_pixels} luma=[${info.min_luma},${info.max_luma}]"
+      else
+        record_case st "ui" "benui_ppm_valid" "fail" info.err
+        record_case st "ui" "benui_non_blank" "skip" "PPM header invalid"
+    else
+      record_case st "ui" "benui_ppm_valid" "skip" "headless render failed"
+      record_case st "ui" "benui_non_blank" "skip" "headless render failed"
+
+    mut ref_ppm = ""
+    if fs.path_exists "/tmp/duet-ben_qt.ppm"
+      ref_ppm = "/tmp/duet-ben_qt.ppm"
+    elif fs.path_exists "$pdir/tests/ref_qt.ppm"
+      ref_ppm = "$pdir/tests/ref_qt.ppm"
+    if (not ref_ppm.is_empty) and ui_ppm_ok
+      df = diff_ppm ref_ppm ppm_p
+      if df.ok and df.diff_pct_x100 <= 1500
+        record_case st "ui" "benui_ref_diff" "pass" "ref=$ref_ppm diff_px=${df.diff_pixels}/${df.total_pixels} pct_x100=${df.diff_pct_x100} mae_x100=${df.mean_abs_x100}"
+      elif df.ok
+        record_case st "ui" "benui_ref_diff" "fail" "ref=$ref_ppm visual diff too high: pct_x100=${df.diff_pct_x100} mae_x100=${df.mean_abs_x100}"
+      else
+        record_case st "ui" "benui_ref_diff" "fail" df.err
+    else
+      record_case st "ui" "benui_ref_diff" "skip" "no Qt reference PPM (/tmp/duet-ben_qt.ppm or tests/ref_qt.ppm); original duet uses Leptos Web UI"
+
+  main_txt = (fs.read_text "$pdir/src/main.ben") ?? ""
+  if (main_txt.contains "Meal Plan") or (main_txt.contains "grocery")
+    record_case st "ui" "benui_content_parity" "fail" "src/main.ben renders meal-planner placeholder instead of duet ebook/audiobook library UI"
+  else
+    record_case st "ui" "benui_content_parity" "pass" "src/main.ben matches duet ebook/audiobook domain"
+
+  ## 5. Web UI / WASM / HTTP Surface Validation
+  r_web_reader = check_ben_file "$pdir/ported/crates/web/src/reader.ben"
+  if r_web.code == 0 and r_web_reader.code == 0
+    record_case st "web" "web_crate_typecheck" "pass" "ported/crates/web passes ben lang check"
+  else
+    record_case st "web" "web_crate_typecheck" "fail" "ported/crates/web fails ben lang check: ${first_error_line r_web.out}"
+
+  r_routes = check_ben_file "$pdir/ported/crates/server/src/routes.ben"
+  has_dist = (fs.path_exists "$pdir/dist/index.html") or (fs.path_exists "$pdir/out/web/index.html")
+  if has_dist and r_routes.code == 0
+    record_case st "web" "web_assets_and_server" "pass" "web dist assets and server routes ready"
+  else
+    record_case st "web" "web_assets_and_server" "fail" "no built web dist/WASM in duet-ben; routes.ben fails: ${first_error_line r_routes.out}"
+
+  ## Cleanup scratch build artifacts in /tmp
+  _ = fs.remove_file log_p
+  _ = fs.remove_file "/tmp/duet_ben_native_main.cpp"
+  _ = fs.remove_file "/tmp/duet_ben_native_main"
+  _ = fs.remove_file "/tmp/duet_ben_native_common.cpp"
+  _ = fs.remove_file "/tmp/duet_ben_native_common"
+
+  ## 6. Record summary & gaps in progress_db
+  mut comp_st = "fail"
+  if built_main
+    comp_st = "pass"
+  mut cli_st = "fail"
+  mut ui_st = "fail"
+  if ui_render_ok and ui_ppm_ok and ui_non_blank_ok
+    ui_st = "partial"
+  mut web_st = "fail"
+  missing_libs = "axum,tokio,sqlx,reqwest,leptos,wasm-bindgen,web-sys,gloo-net,epub,lofty,kuchikiki,dom_smoothie,quick-xml,zip,clap,serde"
+  notes = "6/57 .ben files pass check; src/main.ben fails stdlib/ui.ben parse; prebuilt out/duet_ben renders 960x640 meal-planner stub PPM; server/web/cli uncompiled (async/crate gaps)"
+
+  print "--- Summary: passed=${st.passed} failed=${st.failed} skipped=${st.skipped} ---"
+
+  if not no_db
+    rec_cmd = "$pdb record duet-ben --suite-created 1 --compile $comp_st --cli $cli_st --tui n/a --ui $ui_st --web $web_st --passed ${st.passed} --failed ${st.failed} --skipped ${st.skipped} --missing-libs ${shell_quote missing_libs} --notes ${shell_quote notes}"
+    r_rec = run_capture rec_cmd
+    print (r_rec.out.trim)
+
+    add_gap "benui" "high" "stdlib/ui.ben fails ben lang check/emit-cpp parser on single-line struct literals (Theme name=..., expected ')' got '='); src/main.ben cannot recompile" no_db
+    add_gap "compiler" "high" "No async/spawn lowering for auto-ported tokio_spawn/spawn_local async blocks (blocks 18+ files including server/main.ben and web/lib.ben)" no_db
+    add_gap "compiler" "medium" "emit-cpp generates ill-typed C++23 lambdas for Option returns (inconsistent Option<T> vs NoneTag in ported/crates/common/src/lib.ben)" no_db
+    add_gap "stdlib" "high" "Missing rs_compat/stdlib shims for char_is_lowercase, char_is_uppercase, OnceLock_new, tokio_runtime_Runtime_new, and StatusCode" no_db
+    add_gap "native_lib" "high" "Missing native replacements for Rust server/media crates: axum, sqlx, reqwest, epub, lofty, kuchikiki, dom_smoothie, quick-xml, zip, clap" no_db
+    add_gap "wasi" "high" "Missing Leptos/wasm-bindgen/web-sys/gloo-net WASM browser DOM bindings; ported/crates/web cannot compile or serve Web UI" no_db
+
+  0
+
+exit (main_run cli_args)

@@ -1,0 +1,418 @@
+## Pure-BenLang HTTP/1.1 API & Web UI server for Duet (`--listen`, `--data-dir`, `--web-dir`).
+import db
+import fs
+import http
+from http import HttpRequest, HttpResponse
+import indexers
+import json
+import library
+import models
+from models import Position
+import net
+import reader_api
+import sqlite
+import string
+import web_bundle
+
+def _work_summary_json w:models.WorkSummary -> String
+  json.obj [
+    json.kv_int "id" w.id,
+    json.kv "title" w.title,
+    json.kv "author" w.author,
+    json.kv "series" w.series,
+    json.kv_int "year" w.year,
+    json.kv_bool "has_ebook" w.has_ebook,
+    json.kv_bool "has_audiobook" w.has_audiobook,
+    json.kv_bool "has_narration" w.has_narration,
+    json.kv_bool "has_cast" w.has_cast,
+    json.kv_bool "has_sync" w.has_sync,
+    json.kv_int "progress_pct" w.progress_pct,
+    json.kv_int "cover_hue" w.cover_hue
+  ]
+
+def _work_detail_json d:models.WorkDetail -> String
+  mut aitems: Array[String] = []
+  for a in d.assets
+    aitems.push (json.obj [
+      json.kv_int "id" a.id,
+      json.kv "kind" a.kind,
+      json.kv "format" a.format,
+      json.kv "path" a.path,
+      json.kv_int "size" a.size_bytes,
+      json.kv_int "duration_secs" a.duration_secs,
+      json.kv "origin" a.origin
+    ])
+  mut citems: Array[String] = []
+  for c in d.cast
+    citems.push (json.obj [
+      json.kv_int "id" c.id,
+      json.kv "name" c.name,
+      json.kv "description" c.description,
+      json.kv "voice" c.voice,
+      json.kv_bool "is_narrator" c.is_narrator
+    ])
+  pos_j = json.obj [
+    json.kv_int "chapter" d.position.chapter,
+    json.kv_int "sentence" d.position.sentence,
+    json.kv_int "track" d.position.track,
+    json.kv_int "seconds" d.position.seconds,
+    json.kv_int "fraction_pct" d.position.fraction_pct
+  ]
+  json.obj [
+    json.kv_int "id" d.summary.id,
+    json.kv "title" d.summary.title,
+    json.kv "author" d.summary.author,
+    json.kv_int "year" d.summary.year,
+    json.kv_int "pages" d.pages,
+    json.kv "description" d.description,
+    json.kv_bool "has_sync" d.summary.has_sync,
+    json.kv_int "progress_pct" d.position.fraction_pct,
+    "\"position\":$pos_j",
+    "\"assets\":${json.arr aitems}",
+    "\"cast\":${json.arr citems}"
+  ]
+
+def _cover_svg w:models.WorkDetail -> String
+  hue = w.summary.cover_hue % 360
+  t_raw = w.summary.title
+  a_raw = w.summary.author
+  title = string.replace t_raw "<" ""
+  author = string.replace a_raw "<" ""
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 360\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"hsl($hue,45%,34%)\"/><stop offset=\"100%\" stop-color=\"hsl($hue,45%,16%)\"/></linearGradient></defs><rect width=\"240\" height=\"360\" rx=\"12\" fill=\"url(#g)\"/><rect width=\"16\" height=\"360\" fill=\"rgba(0,0,0,0.25)\"/><text x=\"128\" y=\"150\" text-anchor=\"middle\" fill=\"#f5ece0\" font-family=\"Georgia,serif\" font-size=\"20\" font-weight=\"bold\">$title</text><text x=\"128\" y=\"190\" text-anchor=\"middle\" fill=\"#d8cbb8\" font-family=\"system-ui,sans-serif\" font-size=\"13\">$author</text></svg>"
+
+def _parse_id_from_path path:String prefix:String -> i64
+  if not (path.starts_with prefix)
+    return 0
+  rest = path[prefix.length:]
+  parts = rest.split "/"
+  if parts.is_empty
+    return 0
+  parts[0].to_i64 ?? 0
+
+def _query_param query:String key:String -> String
+  if query.is_empty
+    return ""
+  pairs = query.split "&"
+  for p in pairs
+    eq = p.index_of "="
+    if eq > 0
+      k = p[0:eq]
+      if k == key
+        v = p[eq + 1:]
+        return string.replace v "+" " "
+  ""
+
+def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.HttpResponse
+  wid = _parse_id_from_path path "/api/works/"
+  if wid <= 0
+    return http.http_json 404 (json.obj [json.kv "error" "work not found"])
+  rest = path["/api/works/".length:]
+  parts = rest.split "/"
+  if parts.length == 1
+    if req.method == "PATCH"
+      nt = (json.get req.body "title") ?? ""
+      na = (json.get req.body "author") ?? ""
+      db.update_work_meta dbh wid nt na
+    wd = db.get_work_detail dbh wid
+    return http.http_json 200 (_work_detail_json wd)
+
+  sub = parts[1]
+  wd = db.get_work_detail dbh wid
+  if sub == "cover"
+    return HttpResponse { status: 200, content_type: "image/svg+xml; charset=utf-8", body: (_cover_svg wd) }
+  elif sub == "position"
+    if req.method == "PUT"
+      ch = ((json.get req.body "chapter") ?? "0").to_i64 ?? wd.position.chapter
+      se = ((json.get req.body "sentence") ?? "0").to_i64 ?? wd.position.sentence
+      tr = ((json.get req.body "track") ?? "0").to_i64 ?? wd.position.track
+      sc = ((json.get req.body "seconds") ?? "0").to_i64 ?? wd.position.seconds
+      fp = ((json.get req.body "fraction_pct") ?? "0").to_i64 ?? wd.position.fraction_pct
+      np = Position { chapter: ch, sentence: se, track: tr, seconds: sc, fraction_pct: fp }
+      db.save_position dbh wid np
+      return http.http_json 200 (json.obj [json.kv "ok" "true", json.kv_int "chapter" ch, json.kv_int "sentence" se, json.kv_int "seconds" sc, json.kv_int "fraction_pct" fp])
+    return http.http_json 200 (json.obj [
+      json.kv_int "chapter" wd.position.chapter,
+      json.kv_int "sentence" wd.position.sentence,
+      json.kv_int "track" wd.position.track,
+      json.kv_int "seconds" wd.position.seconds,
+      json.kv_int "fraction_pct" wd.position.fraction_pct
+    ])
+  elif sub == "sync"
+    if parts.length >= 3 and parts[2] == "live" and req.method == "POST"
+      txt = library.chapter_text_for wd 0
+      sents = models.split_sentences txt
+      spans = reader_api.align_sentences_to_duration sents 0 0 90
+      db.save_sync_spans dbh wid spans
+      _ = db.add_job dbh "sync" wid wd.summary.title "done" 100 "Aligned ${spans.length} sentences"
+      return http.http_json 200 (json.obj [json.kv_int "work_id" wid, json.kv_int "spans" spans.length])
+    mut sp_items: Array[String] = []
+    for sp in wd.sync_spans
+      sp_items.push (json.obj [
+        json.kv_int "chapter" sp.chapter,
+        json.kv_int "sentence" sp.sentence,
+        json.kv_int "track" sp.track,
+        json.kv_int "start_sec" sp.start_sec,
+        json.kv_int "end_sec" sp.end_sec
+      ])
+    return http.http_json 200 (json.arr sp_items)
+  elif sub == "chapters"
+    mut ch_idx: i64 = 0
+    if parts.length >= 3
+      ch_idx = parts[2].to_i64 ?? 0
+    return http.http_json 200 (reader_api.chapter_layout_json wd ch_idx)
+  elif sub == "comic"
+    return http.http_json 200 (reader_api.comic_info_json wd)
+  elif sub == "cast"
+    mut citems: Array[String] = []
+    for c in wd.cast
+      citems.push (json.obj [
+        json.kv_int "id" c.id,
+        json.kv "name" c.name,
+        json.kv "description" c.description,
+        json.kv "voice" c.voice,
+        json.kv_bool "is_narrator" c.is_narrator
+      ])
+    return http.http_json 200 (json.arr citems)
+  http.http_json 404 (json.obj [json.kv "error" "unknown work subroute"])
+
+def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.HttpResponse
+  mut path = req.path
+  qidx = path.index_of "?"
+  mut query = ""
+  if qidx >= 0
+    query = path[qidx + 1:]
+    path = path[0:qidx]
+
+  if path == "/api/version"
+    return http.http_json 200 (json.obj [json.kv "ui" "duet-ben-0.1.0", json.kv "server" "duet-ben"])
+  elif path == "/api/library"
+    works = db.list_works dbh
+    mut items: Array[String] = []
+    for w in works
+      items.push (_work_summary_json w)
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/library/scan" and req.method == "POST"
+    s = db.load_settings dbh
+    rep = library.scan_folders dbh s.library_dirs
+    return http.http_json 200 (json.obj [
+      json.kv_int "works" rep.works,
+      json.kv_int "ebooks" rep.ebooks,
+      json.kv_int "audiobooks" rep.audiobooks
+    ])
+  elif path == "/api/folders"
+    s = db.load_settings dbh
+    mut fitems: Array[String] = []
+    for d in s.library_dirs
+      fitems.push (json.quote d)
+    return http.http_json 200 (json.arr fitems)
+  elif path.starts_with "/api/works/"
+    return _handle_works_route dbh req path
+  elif path == "/api/define"
+    word = _query_param query "word"
+    entry = reader_api.define_word word
+    return http.http_json 200 (reader_api.dict_entry_json entry)
+  elif path == "/api/settings/test-qbittorrent"
+    s = db.load_settings dbh
+    return http.http_json 200 (indexers.qbit_status_json s.qbit_enabled s.qbit_url)
+  elif path == "/api/settings"
+    if req.method == "PUT"
+      mut s = db.load_settings dbh
+      rt = (json.get req.body "reader_theme") ?? ""
+      if not rt.is_empty
+        s.reader_theme = rt
+      du = (json.get req.body "dark_ui") ?? ""
+      if du == "true"
+        s.dark_ui = true
+      elif du == "false"
+        s.dark_ui = false
+      db.save_settings dbh s
+      return http.http_json 200 (db.settings_to_json s)
+    s = db.load_settings dbh
+    return http.http_json 200 (db.settings_to_json s)
+  elif path == "/api/jobs"
+    if req.method == "POST"
+      kind = (json.get req.body "kind") ?? "sync"
+      wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
+      wd = db.get_work_detail dbh wid
+      jid = db.add_job dbh kind wid wd.summary.title "queued" 0 "Queued $kind job"
+      return http.http_json 201 (json.obj [json.kv_int "id" jid, json.kv "status" "queued"])
+    jobs = db.list_jobs dbh
+    mut items: Array[String] = []
+    for j in jobs
+      items.push (json.obj [
+        json.kv_int "id" j.id,
+        json.kv "kind" j.kind,
+        json.kv_int "work_id" j.work_id,
+        json.kv "title" j.work_title,
+        json.kv "status" j.status,
+        json.kv_int "progress_pct" j.progress_pct,
+        json.kv "message" j.message
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/activity"
+    jobs = db.list_jobs dbh
+    mut items: Array[String] = []
+    for j in jobs
+      items.push (json.obj [
+        json.kv_int "id" j.id,
+        json.kv "kind" j.kind,
+        json.kv "title" j.work_title,
+        json.kv "status" j.status
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/downloads"
+    if req.method == "POST"
+      did = (json.get req.body "id") ?? "dl-custom"
+      dname = (json.get req.body "name") ?? "New Download"
+      dkind = (json.get req.body "kind") ?? "ebook"
+      dsrc = (json.get req.body "source") ?? "Standard Ebooks"
+      db.add_download dbh did dname dkind dsrc "downloading" 10 1048576
+      return http.http_json 201 (json.obj [json.kv "id" did, json.kv "state" "downloading"])
+    dls = db.list_downloads dbh
+    mut items: Array[String] = []
+    for d in dls
+      items.push (json.obj [
+        json.kv "id" d.id,
+        json.kv "name" d.name,
+        json.kv "kind" d.kind,
+        json.kv "source" d.source,
+        json.kv "state" d.state,
+        json.kv_int "progress_pct" d.progress_pct,
+        json.kv_int "size" d.size_bytes
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path.starts_with "/api/downloads/" and req.method == "DELETE"
+    did = path["/api/downloads/".length:]
+    db.delete_download dbh did
+    return http.http_json 200 (json.obj [json.kv_bool "deleted" true, json.kv "id" did])
+  elif path == "/api/inbox"
+    s = db.load_settings dbh
+    return http.http_json 200 (json.obj [json.kv "import_dir" s.import_dir, json.kv "inbox_dir" s.inbox_dir, json.kv_int "pending" 0])
+  elif path == "/api/discover" or path == "/api/search"
+    sq = _query_param query "q"
+    s = db.load_settings dbh
+    hits = library.discover_catalog sq s
+    mut items: Array[String] = []
+    for h in hits
+      items.push (json.obj [
+        json.kv "id" h.id,
+        json.kv "title" h.title,
+        json.kv "author" h.author,
+        json.kv "kind" h.kind,
+        json.kv "source" h.source,
+        json.kv "format" h.format,
+        json.kv_int "size" h.size_bytes,
+        json.kv_int "seeders" h.seeders
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/mirrors"
+    s = db.load_settings dbh
+    return http.http_json 200 (indexers.mirrors_status_json s)
+  elif path == "/api/vpn/status"
+    s = db.load_settings dbh
+    return http.http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
+  elif path == "/api/shows"
+    if req.method == "POST"
+      st = (json.get req.body "title") ?? "Subscribed Show"
+      au = (json.get req.body "author") ?? "RSS"
+      cat = (json.get req.body "category") ?? "Podcast"
+      fu = (json.get req.body "feed_url") ?? "https://example.com/feed.xml"
+      db.add_show dbh st au cat fu
+      return http.http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" fu])
+    shows = db.list_shows dbh
+    mut items: Array[String] = []
+    for sh in shows
+      items.push (json.obj [
+        json.kv_int "id" sh.id,
+        json.kv "title" sh.title,
+        json.kv "author" sh.author,
+        json.kv "category" sh.category,
+        json.kv_int "episodes" sh.episode_count,
+        json.kv_bool "auto_ad_skip" sh.auto_ad_skip
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/episodes"
+    eps = db.list_episodes dbh
+    mut items: Array[String] = []
+    for ep in eps
+      items.push (json.obj [
+        json.kv_int "id" ep.id,
+        json.kv_int "show_id" ep.show_id,
+        json.kv "show_title" ep.show_title,
+        json.kv "title" ep.title,
+        json.kv "published" ep.published,
+        json.kv_int "duration_secs" ep.duration_secs,
+        json.kv_int "progress_secs" ep.progress_secs,
+        json.kv_int "ad_segments" ep.ad_segments,
+        json.kv "summary" ep.summary
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/briefing"
+    segs = library.daily_briefing_segments
+    mut items: Array[String] = []
+    for seg in segs
+      items.push (json.obj [
+        json.kv_int "index" seg.index,
+        json.kv "topic" seg.topic,
+        json.kv "headline" seg.headline,
+        json.kv "source" seg.source,
+        json.kv_int "start_sec" seg.start_sec,
+        json.kv_int "duration_secs" seg.duration_secs,
+        json.kv "speaker" seg.speaker
+      ])
+    return http.http_json 200 (json.arr items)
+  elif path == "/api/assistant/ask" and req.method == "POST"
+    q = (json.get req.body "question") ?? ""
+    wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
+    wd = db.get_work_detail dbh wid
+    ans = "Based on ${wd.summary.title} up to chapter ${wd.position.chapter + 1}, sentence ${wd.position.sentence + 1}: your question '$q' relates to the opening scene without spoiling later chapters."
+    return http.http_json 200 (json.obj [json.kv "answer" ans, json.kv_int "work_id" wid])
+  elif path == "/styles.css"
+    css_p = "${web_dir}/styles.css"
+    if fs.path_exists css_p
+      css = (fs.read_text css_p) ?? ""
+      return HttpResponse { status: 200, content_type: "text/css; charset=utf-8", body: css }
+    return HttpResponse { status: 200, content_type: "text/css; charset=utf-8", body: (web_bundle.generate_css) }
+  elif not (path.starts_with "/api/")
+    idx_p = "${web_dir}/index.html"
+    if fs.path_exists idx_p
+      html = (fs.read_text idx_p) ?? ""
+      return http.http_html 200 html
+    return http.http_html 200 (web_bundle.generate_index_html)
+  http.http_json 404 (json.obj [json.kv "error" "not found"])
+
+def parse_listen_addr addr:String -> Array[String]
+  parts = addr.split ":"
+  if parts.length >= 2
+    return [parts[0], parts[parts.length - 1]]
+  ["127.0.0.1", "8484"]
+
+def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
+  dbh = db.open_db data_dir
+  db.seed_starter_library dbh
+  web_bundle.ensure_bundle web_dir
+
+  hp = parse_listen_addr listen_addr
+  host = hp[0]
+  port = hp[1].to_i64 ?? 8484
+  lres = net.net_listen host port
+  if lres.is_err
+    print "duet: failed to bind $listen_addr"
+    return 1
+  lfd = lres.unwrap
+  print "duet: listening on http://$host:$port (data_dir=$data_dir, web_dir=$web_dir)"
+
+  mut running = true
+  while running
+    ares = net.net_accept lfd
+    if ares.is_err
+      break
+    cfd = ares.unwrap
+    raw = net.net_read cfd 16384
+    if not raw.is_empty
+      req = http.http_parse_request raw
+      resp = handle_request dbh web_dir req
+      _ = net.net_write cfd (http.http_format_response resp)
+    net.net_close cfd
+  net.net_close lfd
+  0

@@ -1,0 +1,213 @@
+## Pure-BenLang real functional test runner for Duet core modules (invoked via `--self-test <name>`).
+import client
+import db
+import fs
+import indexers
+import library
+import models
+from models import CastMember, Position, SyncSpan
+import reader_api
+import sqlite
+import string
+import web_bundle
+
+def _assert cond:bool msg:String -> bool
+  if not cond
+    print "ASSERTION FAILED: $msg"
+    return false
+  true
+
+def test_sentence_splitter -> i64
+  sample = "Dr. Watson met Mrs. Hudson at 221B Baker St. yesterday. \"Have you heard?\" Mr. Holmes asked. \"Yes!\" cried Lestrade."
+  sents = models.split_sentences sample
+  if not (_assert (sents.length == 4) "expected 4 sentences, got ${sents.length}")
+    return 1
+  if not (_assert ((sents[0].contains "Dr. Watson") and (sents[0].contains "221B Baker St.")) "sentence 0 lost abbrev: ${sents[0]}")
+    return 1
+  if not (_assert (sents[1] == "\"Have you heard?\"") "sentence 1 mismatch: ${sents[1]}")
+    return 1
+  if not (_assert (sents[2] == "Mr. Holmes asked.") "sentence 2 mismatch: ${sents[2]}")
+    return 1
+  if not (_assert (sents[3] == "\"Yes!\" cried Lestrade.") "sentence 3 mismatch: ${sents[3]}")
+    return 1
+  print "PASS sentence_splitter: ${sents.length} sentences preserved abbreviations & dialogue"
+  0
+
+def test_sync_index_editions -> i64
+  k1 = models.match_key "The Count of Monte Cristo (Unabridged)" "Alexandre Dumas"
+  k2 = models.match_key "Count of Monte Cristo" "Alexandre Dumas"
+  if not (_assert (k1 == k2) "match_key mismatch: $k1 vs $k2")
+    return 1
+  spans = [
+    SyncSpan { chapter: 0, sentence: 0, track: 0, start_sec: 0, end_sec: 6 },
+    SyncSpan { chapter: 0, sentence: 1, track: 0, start_sec: 7, end_sec: 14 },
+    SyncSpan { chapter: 0, sentence: 2, track: 0, start_sec: 15, end_sec: 25 }
+  ]
+  s_at = models.sync_sentence_at spans 0 11
+  if not (_assert (s_at == 1) "expected sentence 1 at t=11s, got $s_at")
+    return 1
+  sp = models.sync_time_for_sentence spans 0 2
+  if not (_assert (sp.start_sec == 15 and sp.end_sec == 25) "sync_time_for_sentence wrong")
+    return 1
+  print "PASS sync_index_editions: match_key=$k1 sync(11s)=sent $s_at"
+  0
+
+def test_podcast_shows_models -> i64
+  dir = "/tmp/duet_selftest_pod"
+  _ = fs.remove_tree dir
+  mut dbh = db.open_db dir
+  db.seed_starter_library dbh
+  db.add_show dbh "In Our Time Test" "BBC" "History" "https://example.com/rss.xml"
+  shows = db.list_shows dbh
+  eps = db.list_episodes dbh
+  segs = library.daily_briefing_segments
+  sqlite.close dbh
+  _ = fs.remove_tree dir
+  if not (_assert (shows.length >= 4) "expected >=4 shows, got ${shows.length}")
+    return 1
+  if not (_assert (eps.length >= 3) "expected >=3 episodes, got ${eps.length}")
+    return 1
+  if not (_assert (segs.length == 4) "expected 4 briefing segments, got ${segs.length}")
+    return 1
+  print "PASS podcast_shows_models: ${shows.length} shows, ${eps.length} episodes, ${segs.length} briefing segments"
+  0
+
+def test_library_scanner_db -> i64
+  dir = "/tmp/duet_selftest_lib"
+  scan_dir = "/tmp/duet_selftest_books"
+  _ = fs.remove_tree dir
+  _ = fs.remove_tree scan_dir
+  _ = fs.mkdir_p scan_dir
+  _ = fs.write_text "$scan_dir/Jules Verne - Twenty Thousand Leagues.txt" "Call me Nemo. The Nautilus sailed beneath the waves."
+  _ = fs.mkdir_p "$scan_dir/Arthur Conan Doyle - Hound of the Baskervilles"
+  _ = fs.write_text "$scan_dir/Arthur Conan Doyle - Hound of the Baskervilles/01.mp3" "audio"
+  mut dbh = db.open_db dir
+  rep = library.scan_folders dbh [scan_dir]
+  works = db.list_works dbh
+  mut wid: i64 = 0
+  for w in works
+    if w.title.contains "Twenty Thousand"
+      wid = w.id
+  if not (_assert (wid > 0) "scanned book not persisted in SQLite")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    _ = fs.remove_tree scan_dir
+    return 1
+  db.save_position dbh wid (Position { chapter: 0, sentence: 1, track: 0, seconds: 12, fraction_pct: 50 })
+  jid = db.add_job dbh "sync" wid "Twenty Thousand Leagues" "done" 100 "ok"
+  wd = db.get_work_detail dbh wid
+  jobs = db.list_jobs dbh
+  sqlite.close dbh
+  _ = fs.remove_tree dir
+  _ = fs.remove_tree scan_dir
+  if not (_assert (rep.ebooks >= 1 and rep.audiobooks >= 1) "scan missed ebook/audio")
+    return 1
+  if not (_assert (wd.position.fraction_pct == 50 and jid > 0 and jobs.length >= 1) "position/job persistence failed")
+    return 1
+  print "PASS library_scanner_db: scanned ${rep.ebooks} ebook + ${rep.audiobooks} audiobook, persisted pos & job #$jid"
+  0
+
+def test_audio_align_cast -> i64
+  txt = "Call me Ishmael. \"Where is the Pequod?\" asked Queequeg; the harbor was dark and cold. He waited quietly."
+  sents = reader_api.resegment_text txt 55
+  if not (_assert (sents.length >= 3) "expected >=3 resegmented sentences, got ${sents.length}")
+    return 1
+  spans = reader_api.align_sentences_to_duration sents 0 0 60
+  if not (_assert (spans.length == sents.length) "spans count mismatch")
+    return 1
+  last_sp = spans[spans.length - 1]
+  if not (_assert (last_sp.end_sec == 60) "alignment did not end at 60s, got ${last_sp.end_sec}")
+    return 1
+  cast = [
+    CastMember { id: 1, name: "Ishmael", description: "Narrator", voice: "v1", is_narrator: true },
+    CastMember { id: 2, name: "Queequeg", description: "Harpooneer", voice: "v2", is_narrator: false }
+  ]
+  speakers = reader_api.assign_cast_speakers sents cast
+  if not (_assert (speakers.length == sents.length and speakers[0] == "Ishmael" and speakers[1] == "Queequeg") "cast speaker attribution failed")
+    return 1
+  de = reader_api.define_word "circumambulate"
+  if not (_assert (de.pos == "verb" and de.definition.contains "walk") "dictionary lookup failed")
+    return 1
+  print "PASS audio_align_cast: aligned ${spans.length} spans (0..60s), cast attribution & dictionary verified"
+  0
+
+def test_indexers_qbit_vpn -> i64
+  xml = "<rss><channel><item><title>Moby Dick EPUB</title><link>https://ex/1</link><size>1240000</size><torznab:attr name=\"seeders\" value=\"18\"/></item><item><title>Odyssey M4B Audiobook</title><link>https://ex/2</link><size>312000000</size><torznab:attr name=\"seeders\" value=\"9\"/></item></channel></rss>"
+  hits = indexers.parse_torznab_rss xml "Prowlarr"
+  if not (_assert (hits.length == 2) "expected 2 torznab hits, got ${hits.length}")
+    return 1
+  if not (_assert (hits[0].format == "epub" and hits[0].seeders == 18) "hit 0 parse failed")
+    return 1
+  if not (_assert (hits[1].kind == "audiobook" and hits[1].format == "m4b") "hit 1 parse failed")
+    return 1
+  qb = indexers.qbit_status_json true "http://127.0.0.1:8080"
+  vp = indexers.vpn_status_json true "socks5://127.0.0.1:1080"
+  au = indexers.annas_search_url "https://annas-archive.org/" "monte cristo"
+  if not (_assert ((qb.contains "configured") and (vp.contains "vpn_enabled") and (au == "https://annas-archive.org/search?q=monte+cristo")) "qbit/vpn/annas helpers failed")
+    return 1
+  print "PASS indexers_qbit_vpn: parsed ${hits.length} Torznab items, qBit/VPN/Anna's Archive verified"
+  0
+
+def test_client_manifest_and_http host_port:String -> i64
+  cdir = "/tmp/duet_selftest_client"
+  _ = fs.remove_tree cdir
+  ok_k = client.keep_book_manifest cdir 1 "Moby-Dick" "Herman Melville"
+  kept = client.is_book_kept cdir 1
+  _ = fs.remove_tree cdir
+  if not (_assert (ok_k and kept) "offline keep_book_manifest failed")
+    return 1
+  if not host_port.is_empty
+    parts = host_port.split ":"
+    host = parts[0]
+    mut port: i64 = 8484
+    if parts.length >= 2
+      port = parts[1].to_i64 ?? 8484
+    r1 = client.fetch_version host port
+    r2 = client.fetch_library host port
+    r3 = client.fetch_work host port 1
+    r4 = client.save_remote_position host port 1 (Position { chapter: 0, sentence: 3, track: 0, seconds: 22, fraction_pct: 42 })
+    if not (_assert (r1.ok and (r1.body.contains "duet-ben")) "client.fetch_version failed: ${r1.err}")
+      return 1
+    if not (_assert (r2.ok and (r2.body.contains "Moby-Dick")) "client.fetch_library failed")
+      return 1
+    if not (_assert (r3.ok and (r3.body.contains "assets")) "client.fetch_work failed")
+      return 1
+    if not (_assert (r4.ok and (r4.body.contains "42")) "client.save_remote_position failed")
+      return 1
+    print "PASS client_ios_ffi: offline keep manifest + live HTTP client (version/library/work/PUT position) verified"
+    return 0
+  print "PASS client_ios_ffi: offline keep manifest verified"
+  0
+
+def test_web_spa_bundle -> i64
+  html = web_bundle.generate_index_html
+  css = web_bundle.generate_css
+  for tab in ["Library", "Reader", "Discover", "Podcasts", "Briefing", "Jobs", "Settings"]
+    if not (_assert (html.contains tab) "SPA HTML missing tab $tab")
+      return 1
+  if not (_assert ((html.contains "/api/library") and (html.contains "/api/discover") and (html.contains "/api/settings") and (css.contains "--accent")) "SPA HTML/CSS missing API fetches or theme vars")
+    return 1
+  print "PASS web_spa_bundle: 7 interactive SPA tabs + styles.css verified (${html.length} bytes)"
+  0
+
+def run_self_test suite:String -> i64
+  if suite == "sentence_splitter"
+    return test_sentence_splitter
+  elif suite == "sync_index_editions"
+    return test_sync_index_editions
+  elif suite == "podcast_shows_models"
+    return test_podcast_shows_models
+  elif suite == "library_scanner_db"
+    return test_library_scanner_db
+  elif suite == "audio_align_cast"
+    return test_audio_align_cast
+  elif suite == "indexers_qbit_vpn"
+    return test_indexers_qbit_vpn
+  elif suite == "web_spa_bundle"
+    return test_web_spa_bundle
+  elif suite == "client_manifest"
+    return test_client_manifest_and_http ""
+  elif suite.starts_with "client_http:"
+    return test_client_manifest_and_http suite[12:]
+  print "unknown self-test: $suite"
+  1

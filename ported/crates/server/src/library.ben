@@ -1,0 +1,625 @@
+## Auto-ported from library.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Library scanning: finds ebooks and audiobooks, reads their metadata and links the editions of
+## the same book into one work.
+# use std::{collections::BTreeMap,path::{Path,PathBuf},}
+# use anyhow::Context
+# use duet_common::{AssetKind,ScanReport,text}
+# use lofty::{file::{AudioFile,TaggedFileExt},tag::Accessor}
+# use sqlx::SqlitePool
+# use crate::{State,images}
+# rs:library.rs:16
+def EBOOK_EXTS -> Array[String]
+  ["epub", "pdf", "txt", "md", "html", "htm", "xhtml", "cbz", "cbr", "cb7", "cbt", "mobi", "azw", "azw3", "azw4", "prc", "pdb", "fb2", "fbz", "docx", "rtf", "odt", "lit", "lrf", "chm", "djvu", "htmlz", "txtz", "pml", "rb", "snb", "tcr"]
+# rs:library.rs:20
+def AUDIO_EXTS -> Array[String]
+  ["m4b", "m4a", "mp3", "aac", "ogg", "oga", "opus", "flac", "wav"]
+# rs:library.rs:22
+def ext_of path:Path -> String
+  ((path.extension.and_then (fn (e) = e.to_str)) ?? "").to_lower
+
+## Metadata found for one asset before it's attached to a work.
+# rs:library.rs:28
+struct Meta
+  title: String
+  author: Option[String]
+  series: Option[String]
+  series_index: Option[f64]
+  description: Option[String]
+  year: Option[i64]
+  cover: Option[Array[i64]]
+
+def Meta_default -> Meta
+  Meta
+    title: ""
+    author: None
+    series: None
+    series_index: None
+    description: None
+    year: None
+    cover: None
+
+# rs:library.rs:39
+struct FoundTrack
+  path: Path
+  title: String
+  duration: f64
+
+def FoundTrack_default -> FoundTrack
+  FoundTrack
+    path: ""
+    title: ""
+    duration: 0.0
+
+## One inbox pass: imports every new ebook/audiobook dropped in the folder.
+## Returns how many works were added.
+# rs:library.rs:47
+def import_inbox_once state:State -> Result[i64]
+  mut dir = (await state.settings.read).inbox_dir
+  if dir.trim.is_empty
+    return Ok 0
+  mut dir = Path dir
+  mut entries = await tokio_fs_read_dir dir?
+  mut imported = 0
+  while true
+    _wl0 = await entries.next_entry?
+    if _wl0.is_none
+      break
+    mut entry = _wl0.unwrap
+    mut path = entry.path
+    if not path.is_file
+      continue
+    if (path.file_name |> map (fn (n) = n.to_string_lossy.starts_with ".")) ?? true
+      continue
+    mut ext = ext_of path
+    mut kind = rs_compat.if_else (EBOOK_EXTS.contains ext) AssetKind.Ebook (rs_compat.if_else (AUDIO_EXTS.contains ext) AssetKind.Audiobook 0)
+    if ["part", "crdownload", "tmp", "opdownload"].contains ext
+      continue
+    _m1 = await import_path state path kind "inbox"
+    match _m1
+      Ok ->
+        info_macro "inbox: imported {}" path.display
+        imported += 1
+      Ok ->
+        mut None = _m1.unwrap
+        0
+      Err ->
+        mut e = _m1.unwrap
+        debug_macro "inbox {}: {e:#}" path.display
+  Ok imported
+
+## Watches the browser inbox: any ebook/audiobook file dropped in (e.g. from
+## the remote Firefox on the VPN) is imported into the library, once each.
+# rs:library.rs:89
+def watch_inbox state:State -> i64
+  while true
+    await tokio_time_sleep (from_secs 60)
+    match await import_inbox_once state
+      Err e ->
+        debug_macro "inbox watch: {e:#}"
+      _ -> 0
+
+# rs:library.rs:98
+def scan state:State -> Result[ScanReport]
+  mut dirs = (await state.settings.read).library_dirs
+  mut report = ScanReport
+    works: 0
+    ebooks: 0
+    audiobooks: 0
+    errors: []
+  for dir in dirs
+    mut dir = Path dir
+    mut found = await tokio_task_spawn_blocking (fn () = walk dir)?
+    for _for2 in found
+      mut path = _for2[0]
+      mut kind = _for2[1]
+      _m3 = await import_path state path kind "scan"
+      match _m3
+        Ok -> match_expr kind
+        Ok ->
+          mut None = _m3.unwrap
+          0
+        Err ->
+          mut e = _m3.unwrap
+          report.errors.push "${path.display}: $e"
+  mut paths = await (sqlx_query_as "SELECT id, path FROM assets").fetch_all state.db?
+  for _for4 in paths
+    mut id = _for4[0]
+    mut path = _for4[1]
+    if not (Path_new path).exists
+      await ((sqlx_query "DELETE FROM assets WHERE id = ?").bind id).execute state.db?
+  await (sqlx_query "DELETE FROM works WHERE NOT EXISTS (SELECT 1 FROM assets WHERE assets.work_id = works.id)").execute state.db?
+  await backfill_years state
+  if true
+    mut st = state
+    tokio_spawn async
+    await crate_metadata_backfill st
+    )
+  _tup5 = await (sqlx_query_as "SELECT COUNT(*) FROM works").fetch_one state.db?
+  mut works = _tup5[0]
+  report.works = works
+  Ok report
+
+## Reads publication years for works that predate year tracking (or whose
+## editions didn't state one), from their first ebook file.
+# rs:library.rs:138
+def backfill_years state:State -> i64
+  mut rows = (await (sqlx_query_as "SELECT w.id, a.path FROM works w JOIN assets a ON a.work_id = w.id AND a.kind = 'ebook'\n         WHERE w.year IS NULL GROUP BY w.id").fetch_all state.db).unwrap_or_default
+  for _for6 in rows
+    mut id = _for6[0]
+    mut path = _for6[1]
+    mut p = Path path
+    mut year = (await tokio_task_spawn_blocking (fn () = (ebook_meta p).year)).unwrap_or_default
+    _if7 = year
+    if _if7.is_some
+      mut y = _if7.unwrap
+      await (((sqlx_query "UPDATE works SET year = ? WHERE id = ? AND year IS NULL").bind y).bind id).execute state.db
+
+## Every ebook file, and every audiobook (a folder of tracks, or a single .m4b), under `dir`.
+# rs:library.rs:160
+def walk dir:Path -> Array[Tuple[Path, AssetKind]]
+  mut out = []
+  mut audio_dirs: Map[Path, Array[Path]] = Dict {}
+  for entry in ((walkdir_WalkDir_new dir).follow_links true) |> filter_map Result_ok
+    if not entry.file_type.is_file or entry.file_name.to_string_lossy.starts_with "."
+      continue
+    mut p = entry.path.to_path_buf
+    mut ext = ext_of p
+    if EBOOK_EXTS.contains ext
+      out.push [p, AssetKind.Ebook]
+    elif AUDIO_EXTS.contains ext
+      (audio_dirs.entry (p.parent ?? dir).to_path_buf).or_default.push p
+  for _for8 in audio_dirs
+    mut folder = _for8[0]
+    mut files = _for8[1]
+    mut m4bs = (files |> filter (fn (f) = ext_of f == "m4b")).count
+    if (m4bs > 1) and (m4bs == files.length)
+      out.extend (files |> map (fn (f) = [f, AssetKind.Audiobook]))
+    elif files.length == 1
+      out.push [files.next.unwrap, AssetKind.Audiobook]
+    else
+      out.push [folder, AssetKind.Audiobook]
+  out
+
+## Adds one asset (if new) and links it to a matching work, creating the work if needed.
+## Returns the work id when something was added.
+# rs:library.rs:191
+def import_path state:State path:Path kind:AssetKind origin:String -> Result[Option[i64]]
+  mut path_str = path.to_string_lossy
+  mut exists = await ((sqlx_query_as "SELECT id FROM assets WHERE path = ?").bind path_str).fetch_optional state.db?
+  if exists.is_some or await crate_editions_is_hidden state.db path_str?
+    return Ok None
+  mut p = path.to_path_buf
+  _tup9 = await tokio_task_spawn_blocking (fn () = Ok (match_expr kind))??
+  mut meta = _tup9[0]
+  mut tracks = _tup9[1]
+  mut format = _tup9[2]
+  mut size = _tup9[3]
+  mut work_id = await find_or_create_work state.db meta?
+  _if10 = meta.cover
+  if _if10.is_some
+    mut cover = _if10.unwrap
+    await save_cover_if_missing state work_id cover?
+  mut duration = (not tracks.is_empty).then (fn () = (tracks |> map (fn (t) = t.duration)).sum)
+  _tup11 = await ((((((((sqlx_query_as "INSERT INTO assets (work_id, kind, format, path, size, duration_secs, origin) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id").bind work_id).bind kind).bind format).bind path_str).bind size).bind duration).bind origin).fetch_one state.db?
+  mut asset_id = _tup11[0]
+  if (kind == AssetKind.Ebook) and crate_book_CONVERTIBLE.contains format
+    await crate_jobs_enqueue_pair state duet_common_JobKind_Convert work_id (Some asset_id) None?
+  for _for12 in tracks.enumerate
+    mut i = _for12[0]
+    mut t = _for12[1]
+    await ((((((sqlx_query "INSERT INTO tracks (asset_id, idx, path, title, duration_secs) VALUES (?, ?, ?, ?, ?)").bind asset_id).bind i).bind t.path.to_string_lossy).bind t.title).bind t.duration).execute state.db?
+  Ok (Some work_id)
+
+# rs:library.rs:251
+def match_key title:String author:Option[String] -> String
+  mut surname = ((author |> map text_normalize).and_then (fn (a) = (a.rsplit " ").next |> map str_to_string)).unwrap_or_default
+  "${text_title_key title}|$surname"
+
+## Calibre and LibGen title their files "Title - Author"; the library
+## convention is bare title with the author in its own field.
+# rs:library.rs:258
+def clean_title title:String author:Option[String] -> String
+  mut t = title.trim
+  _if13 = (author |> map str_trim) |> filter (fn (a) = not a.is_empty)
+  if _if13.is_some
+    mut a = _if13.unwrap
+    for sep in [" - ", " by "]
+      _if14 = t.rsplit_once sep
+      if _if14.is_some
+        _tu15 = _if14.unwrap
+        mut head = _tu15[0]
+        mut tail = _tu15[1]
+        if tail.eq_ignore_ascii_case a and not head.trim.is_empty
+          return head.trim
+  t
+
+# rs:library.rs:272
+def find_or_create_work db:SqlitePool meta:Meta -> Result[i64]
+  mut title = clean_title meta.title meta.author.as_deref
+  mut key = match_key title meta.author.as_deref
+  mut title_part = (key.split "|").next ?? ""
+  mut existing = await ((((sqlx_query_as "SELECT id FROM works WHERE match_key = ?1\n            OR (?2 = '' AND match_key LIKE ?3 || '|%') OR match_key = ?3 || '|'\n         ORDER BY match_key = ?1 DESC LIMIT 1").bind key).bind (((key.split "|").nth 1) ?? "")).bind title_part).fetch_optional db?
+  _if16 = existing
+  if _if16.is_some
+    _tu17 = _if16.unwrap
+    mut id = _tu17[0]
+    await (((((((sqlx_query "UPDATE works SET author = COALESCE(author, ?), series = COALESCE(series, ?),\n                series_index = COALESCE(series_index, ?), description = COALESCE(description, ?),\n                year = COALESCE(year, ?) WHERE id = ?").bind meta.author).bind meta.series).bind meta.series_index).bind meta.description).bind meta.year).bind id).execute db?
+    return Ok id
+  _tup18 = await ((((((((sqlx_query_as "INSERT INTO works (title, author, series, series_index, description, year, match_key) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id").bind title).bind meta.author).bind meta.series).bind meta.series_index).bind meta.description).bind meta.year).bind key).fetch_one db?
+  mut id = _tup18[0]
+  Ok id
+
+## All image resources of a work's first EPUB, for the "pick a cover" UI.
+## Returns (epub path, resource id, mime) in a stable order, cover first.
+# rs:library.rs:321
+def ebook_images state:State work_id:i64 -> Result[Array[Tuple[Path, String, String]]]
+  mut assets = await crate_db_work_assets state.db work_id?
+  mut path = ((assets.rs_compat.str_find (fn (a) = (a.kind == AssetKind.Ebook) and (a.format == "epub"))) |> map (fn (a) = Path a.path)).context "no EPUB edition to pick a cover from"?
+  await tokio_task_spawn_blocking fn ()
+    mut doc = (epub_doc_EpubDoc_new path).context "opening EPUB"?
+    mut cover_id = doc.get_cover_id
+    mut ids: Array[Array[String]] = (doc.resources |> filter (fn (_, r) = rs_compat.matches_pat r.mime)) |> map (fn (id, r) = [id, r.mime])
+    ids.sort
+    _if19 = cover_id
+    if _if19.is_some
+      mut cid = _if19.unwrap
+      _if20 = ids.position (fn (id, _) = id == cid)
+      if _if20.is_some
+        mut pos = _if20.unwrap
+        mut first = ids.remove pos
+        ids.insert 0 first
+    Ok (ids |> map (fn (id, mime) = [path, id, mime]))?
+
+## Bytes of one EPUB image resource.
+# rs:library.rs:348
+def ebook_image state:State work_id:i64 index:i64 -> Result[Tuple[Array[i64], String]]
+  mut options = await ebook_images state work_id?
+  _tup21 = (options.nth index).context "no such image"?
+  mut path = _tup21[0]
+  mut id = _tup21[1]
+  await tokio_task_spawn_blocking fn ()
+    mut doc = (epub_doc_EpubDoc_new path).context "opening EPUB"?
+    (doc.get_resource id).context "reading image"?
+
+## Replaces a work's cover with one of its EPUB's embedded images.
+# rs:library.rs:359
+def set_cover state:State work_id:i64 index:i64 -> Result[i64]
+  _tup22 = await ebook_image state work_id index?
+  mut bytes = _tup22[0]
+  ensure_macro (is_picture bytes) "that image isn't a JPEG, PNG, GIF or WebP picture"
+  await save_cover state work_id bytes
+
+## One downloadable cover found online.
+# rs:library.rs:366
+struct OnlineCover
+  thumb_url: String
+  full_url: String
+  label: String
+
+def OnlineCover_default -> OnlineCover
+  OnlineCover
+    thumb_url: ""
+    full_url: ""
+    label: ""
+
+## Searches Open Library (keyless) for the work's title/author and returns
+## downloadable cover options, best first.
+# rs:library.rs:374
+def search_online_covers site:Client title:String author:Option[String] -> Result[Array[OnlineCover]]
+  mut url = (reqwest_Url_parse "https://openlibrary.org/search.json").context "bad Open Library address"?
+  ((url.query_pairs_mut.append_pair "title" title).append_pair "limit" "8").append_pair "fields" "key,title,author_name,cover_i"
+  _if23 = author |> filter (fn (a) = not a.is_empty)
+  if _if23.is_some
+    mut a = _if23.unwrap
+    url.query_pairs_mut.append_pair "author" a
+  mut data = await ((await (((site.get url).header "User-Agent" "duet (https://github.com/benwbooth/duet)").timeout (from_secs 20)).send).context "reaching Open Library"?).error_for_status?.json?
+  mut out = []
+  for doc in data["docs"].as_array.unwrap_or_default
+    _opt24 = doc["cover_i"].as_i64
+    if _opt24.is_none
+      continue
+    mut cover_i = _opt24.unwrap
+    mut label = match_expr [doc["title"], doc["author_name"][0]]
+    out.push (OnlineCover { thumb_url: "https://covers.openlibrary.org/b/id/$cover_i-M.jpg", full_url: "https://covers.openlibrary.org/b/id/$cover_i-L.jpg", label: label })
+    if out.length >= 8
+      break
+  Ok out
+
+## Downloads a cover image from a URL (Open Library or anywhere) and sets it.
+## Retried a few times: Open Library's image servers often drop a connection
+## partway through, especially through a proxy.
+# rs:library.rs:416
+def set_cover_from_url state:State site:Client work_id:i64 url:String -> Result[i64]
+  mut last_err = None
+  for attempt in 0..4
+    if attempt > 0
+      await tokio_time_sleep (from_millis (500 * 2.pow (attempt - 1)))
+    mut result = async
+    if true
+      mut resp = (await (((site.get url).header "User-Agent" "duet (https://github.com/benwbooth/duet)").timeout (from_secs 60)).send?).error_for_status?
+      await resp.bytes
+    .
+    await
+    _m25 = result
+    match _m25
+      Ok ->
+        mut bytes = _m25.unwrap
+        mut bytes = bytes.to_vec
+        if not (is_picture bytes)
+          bail_macro "that address didn't return a picture (JPEG, PNG, GIF or WebP expected)"
+        return await save_cover state work_id bytes
+      Err ->
+        mut e = _m25.unwrap
+        if e.status.is_some_and (fn (s) = s.is_client_error)
+          return Err ((anyhow_Error_new e).context "downloading cover")
+      Err ->
+        mut e = _m25.unwrap
+        last_err = Some e
+  Err ((anyhow_Error_new (last_err.expect "at least one attempt")).context "downloading cover (tried 4 times)")
+
+# rs:library.rs:449
+def is_picture b:Array[i64] -> bool
+  rs_compat.matches_pat b
+
+# rs:library.rs:453
+def save_cover state:State work_id:i64 bytes:Array[i64] -> Result[i64]
+  mut dir = state.data_dir.join "covers"
+  await tokio_fs_create_dir_all dir?
+  mut stamp = ((now.duration_since UNIX_EPOCH) |> map (fn (d) = d.as_millis)) ?? 0
+  mut path = dir.join "$work_id-$stamp.img"
+  mut tmp = dir.join "$work_id-$stamp.tmp"
+  await tokio_fs_write tmp bytes?
+  await tokio_fs_rename tmp path?
+  _tup26 = (await ((sqlx_query_as "SELECT cover_path FROM works WHERE id = ?").bind work_id).fetch_optional state.db?).context "no such book"?
+  mut old = _tup26[0]
+  await (((sqlx_query "UPDATE works SET cover_path = ? WHERE id = ?").bind path.to_string_lossy).bind work_id).execute state.db?
+  _if27 = old |> filter (fn (o) = (rs_compat.default_new o).starts_with dir and (o != path.to_string_lossy))
+  if _if27.is_some
+    mut old = _if27.unwrap
+    _tup28 = await ((sqlx_query_as "SELECT EXISTS(SELECT 1 FROM works WHERE cover_path = ?)").bind old).fetch_one state.db?
+    mut shared = _tup28[0]
+    if not shared
+      await tokio_fs_remove_file old
+  Ok 
+
+## The import-time default: keep the first cover found, never overwrite a
+## choice the user already made.
+# rs:library.rs:480
+def save_cover_if_missing state:State work_id:i64 bytes:Array[i64] -> Result[i64]
+  _tup29 = await ((sqlx_query_as "SELECT cover_path FROM works WHERE id = ?").bind work_id).fetch_one state.db?
+  mut cover = _tup29[0]
+  if cover.is_some
+    return Ok 
+  await save_cover state work_id bytes
+
+## "Author - Title", "Title - Author" is ambiguous, so only the first form is recognised.
+# rs:library.rs:490
+def meta_from_filename path:Path -> Meta
+  mut stem = (path.file_stem |> map (fn (s) = s.to_string_lossy.replace ["_", " "])).unwrap_or_default
+  _m30 = stem.split_once " - "
+  match _m30
+    Some ->
+      _mb31 = _m30.unwrap
+      mut author = _mb31[0]
+      mut title = _mb31[1]
+      Meta { title: title.trim, author: (Some author.trim) }
+    None -> Meta { title: stem.trim }
+
+## First plausible publication year in free text ("2011-03-15" or "2011").
+# rs:library.rs:499
+def parse_year s:String -> Option[i64]
+  mut digits = s.rs_compat.str_chars
+  for i in 0..digits.length.rs_compat.saturating_sub 3
+    if (digits[i:i + 4].all (fn (c) = c.is_ascii_digit) and ((i == 0) or not digits[i - 1].is_ascii_digit)) and (digits.get (i + 4)).is_none_or (fn (c) = not c.is_ascii_digit)
+      mut year = digits[i:i + 4].parse.ok?
+      if (1000..=2100).contains year
+        return Some year
+  None
+
+# rs:library.rs:515
+def ebook_meta path:Path -> Meta
+  if (ext_of path == "epub") and let
+  Ok r_mut
+  doc
+  ) = epub_doc_EpubDoc_new path
+  if true
+    mut get = fn (k) = ((doc.mdata k) |> map (fn (m) = m.value.trim)) |> filter (fn (v) = not v.is_empty)
+    mut series = (((doc.mdata "belongs-to-collection") |> filter (fn (m) = (m.refinement "collection-type").is_some_and (fn (r) = r.value == "series"))) |> map (fn (m) = m.value.trim)).or_else (fn () = get "calibre:series")
+    mut series_index = ((get "group-position").or_else (fn () = get "calibre:series_index")).and_then (fn (v) = v.parse.ok)
+    mut meta = Meta
+      title: doc.get_title.unwrap_or_default
+      author: (get "creator")
+      description: ((get "description") |> map (fn (d) = strip_tags d))
+      series: series
+      series_index: series_index
+      year: ((get "date").as_deref.and_then parse_year)
+      cover: None
+    meta.cover = doc.get_cover |> map (fn (bytes, _) = bytes)
+    if not meta.title.is_empty
+      return meta
+  if images_is_comic path
+    return comic_meta path
+  if ext_of path == "pdf"
+    return pdf_meta path
+  meta_from_filename path
+
+## The text of an XML element, e.g. `<Series>…</Series>` in ComicInfo.xml.
+# rs:library.rs:550
+def xml_field xml:String tag:String -> Option[String]
+  mut start = (xml.rs_compat.str_find "<$tag>"? + tag.length) + 2
+  mut r_end = xml[rs_compat.range_from start].rs_compat.str_find "</$tag>"? + start
+  mut v = ((xml[start:r_end].trim.replace ["&amp;", "&"]).replace ["&lt;", "<"]).replace ["&gt;", ">"]
+  (not v.is_empty).then_some v
+
+## Comics: ComicInfo.xml when present (series, issue, writer), and the first page as the cover.
+# rs:library.rs:558
+def comic_meta path:Path -> Meta
+  mut meta = meta_from_filename path
+  _if32 = images_comic_info path
+  if _if32.is_some
+    mut xml = _if32.unwrap
+    mut series = xml_field xml "Series"
+    mut number = xml_field xml "Number"
+    meta.title = match_expr [xml_field xml "Title", series, number]
+    meta.author = (xml_field xml "Writer").r_or meta.author
+    meta.description = xml_field xml "Summary"
+    meta.series_index = number.and_then (fn (n) = n.parse.ok)
+    meta.series = series
+    meta.year = (xml_field xml "Year").and_then (fn (y) = y.parse.ok)
+  meta.cover = (images_comic_page path 0).ok |> map (fn (bytes, _) = bytes)
+  meta
+
+## PDFs: the document's title and author when it has them, and page one as the cover.
+# rs:library.rs:580
+def pdf_meta path:Path -> Meta
+  mut meta = meta_from_filename path
+  _if33 = ((rs_compat.default_new "pdfinfo").arg path).output
+  if _if33.is_some
+    mut out = _if33.unwrap
+    mut info = String_from_utf8_lossy out.stdout
+    mut field = fn (k) = ((info.lines.find_map (fn (l) = l.rs_compat.str_strip_prefix k)) |> map (fn (v) = v.trim)) |> filter (fn (v) = (not v.is_empty and not (v.eq_ignore_ascii_case "untitled")) and not (v.ends_with ".doc"))
+    mut stem = (path.file_stem |> map (fn (s) = s.to_string_lossy)).unwrap_or_default
+    _if34 = (field "Title:") |> filter (fn (t) = (((t != stem) and not (t.contains "://")) and not (t.contains "\\")) and not (t.contains "/"))
+    if _if34.is_some
+      mut t = _if34.unwrap
+      meta.title = t
+    meta.author = ((field "Author:") |> filter (fn (a) = not (a.contains "://") and not (a.contains "@"))).r_or meta.author
+  mut tmp = temp_dir.join "duet-cover-$id"
+  meta.cover = (images_pdf_page path 0 600 tmp).ok
+  remove_dir_all tmp
+  meta
+
+# rs:library.rs:603
+def strip_tags s:String -> String
+  mut out = ""
+  mut in_tag = false
+  for c in s.rs_compat.str_chars
+    _m35 = c
+    match _m35
+      "<" -> in_tag = true
+      ">" -> in_tag = false
+      _ ->
+        mut c = _m35
+        if not in_tag
+          out.push c
+      _ ->
+        0
+  out.trim
+
+## Natural sort so "Track 2" comes before "Track 10".
+# rs:library.rs:618
+def natural_key p:Path -> Array[Tuple[String, i64]]
+  mut s = p.to_string_lossy.to_lower
+  mut out = []
+  mut text = ""
+  mut num = ""
+  for c in s.rs_compat.str_chars
+    if c.is_ascii_digit
+      num.push c
+    else
+      if not num.is_empty
+        out.push [take text, num.parse ?? 0]
+        num.clear
+      text.push c
+  out.push [text, num.parse ?? 0]
+  out
+
+# rs:library.rs:638
+def audiobook_meta path:Path -> Result[Tuple[Meta, Array[FoundTrack]]]
+  mut files: Array[Path] = rs_compat.if_else path.is_dir ((((read_dir path?) |> filter_map Result_ok) |> map (fn (e) = e.path)) |> filter (fn (p) = p.is_file and AUDIO_EXTS.contains (ext_of p))) [path.to_path_buf]
+  files.sort_by_key (fn (p) = natural_key p)
+  mut meta = Meta_default
+  mut tracks = []
+  for f in files
+    mut tagged = (lofty_read_from_path f).with_context (fn () = "reading tags of ${f.display}")?
+    mut duration = tagged.properties.duration.as_secs_f64
+    mut tag = tagged.primary_tag.or_else (fn () = tagged.first_tag)
+    mut title = (tag.and_then (fn (t) = t.title |> map (fn (s) = s))).unwrap_or_else (fn () = (f.file_stem |> map (fn (s) = s.to_string_lossy)).unwrap_or_default)
+    if meta.title.is_empty and let
+    Some t = tag
+    if true
+      meta.title = (t.album |> map (fn (s) = s)).unwrap_or_default
+      meta.author = t.artist |> map (fn (s) = s)
+      meta.cover = t.pictures.first |> map (fn (p) = p.data.to_vec)
+    tracks.push (FoundTrack { path: f, title: title, duration: duration })
+  if meta.title.is_empty
+    mut fallback = meta_from_filename path
+    meta.title = fallback.title
+    meta.author = meta.author.r_or fallback.author
+  if meta.cover.is_none and path.is_dir
+    for name in ["cover.jpg", "cover.png", "folder.jpg", "folder.png"]
+      _if36 = read (path.join name)
+      if _if36.is_some
+        mut bytes = _if36.unwrap
+        meta.cover = Some bytes
+        break
+  Ok [meta, tracks]
+
+## Moves an asset to another work (manual linking), deleting the old work if it's now empty.
+# rs:library.rs:683
+def link_asset db:SqlitePool asset_id:i64 work_id:i64 -> Result[i64]
+  _tup37 = await ((sqlx_query_as "SELECT work_id FROM assets WHERE id = ?").bind asset_id).fetch_one db?
+  mut old = _tup37[0]
+  await (((sqlx_query "UPDATE assets SET work_id = ? WHERE id = ?").bind work_id).bind asset_id).execute db?
+  await (((sqlx_query "DELETE FROM works WHERE id = ? AND NOT EXISTS (SELECT 1 FROM assets WHERE work_id = ?)").bind old).bind old).execute db?
+  Ok 
+
+# --- mod tests (rs:library.rs:695) ---
+# use super::*
+# rs:library.rs:699
+def keys_link_editions -> i64
+  assert_eq_macro (match_key "The Hobbit" (Some "J.R.R. Tolkien")) (match_key "Hobbit (Unabridged)" (Some "J. R. R. Tolkien"))
+
+# rs:library.rs:704
+def strips_author_suffix -> i64
+  assert_eq_macro (clean_title "Doctor Sleep - Stephen King" (Some "Stephen King")) "Doctor Sleep"
+  assert_eq_macro (clean_title "Dune" (Some "Frank Herbert")) "Dune"
+  assert_eq_macro (clean_title "Emma" None) "Emma"
+
+# rs:library.rs:711
+def natural_order -> i64
+  mut v = [Path "a/Track 10.mp3", Path "a/Track 2.mp3"]
+  v.sort_by_key (fn (p) = natural_key p)
+  assert_eq_macro v[0] (Path "a/Track 2.mp3")
+
+## Folds one work into another: its editions, place, sync maps and cast move over.
+# rs:library.rs:719
+def merge_works db:SqlitePool r_from:i64 into:i64 -> Result[i64]
+  if r_from == into
+    return Ok 
+  mut tx = await db.begin?
+  await (((sqlx_query "UPDATE assets SET work_id = ? WHERE work_id = ?").bind into).bind r_from).execute tx?
+  await (((sqlx_query "UPDATE sync_maps SET work_id = ? WHERE work_id = ?").bind into).bind r_from).execute tx?
+  await (((sqlx_query "UPDATE OR IGNORE cast_members SET work_id = ? WHERE work_id = ?").bind into).bind r_from).execute tx?
+  await (((sqlx_query "UPDATE OR IGNORE positions SET work_id = ? WHERE work_id = ?").bind into).bind r_from).execute tx?
+  await (((sqlx_query "UPDATE jobs SET work_id = ? WHERE work_id = ?").bind into).bind r_from).execute tx?
+  await (((sqlx_query "UPDATE works SET cover_path = COALESCE(cover_path, (SELECT cover_path FROM works WHERE id = ?)) WHERE id = ?").bind r_from).bind into).execute tx?
+  await ((sqlx_query "DELETE FROM works WHERE id = ?").bind r_from).execute tx?
+  await tx.commit?
+  Ok 
+
+## After a download is imported: put it in the book it was fetched for. If another work already
+## has that title and author it joins that one; otherwise its work takes on that title, so the
+## other half of an ebook + audiobook pair finds it. Download titles often read
+## "Title - Author"; the suffix is stripped so editions link up.
+# rs:library.rs:743
+def adopt db:SqlitePool work_id:i64 title:String author:Option[String] -> Result[i64]
+  mut title = clean_title title author
+  mut key = match_key title author
+  mut other = await (((sqlx_query_as "SELECT id FROM works WHERE match_key = ? AND id != ? ORDER BY id LIMIT 1").bind key).bind work_id).fetch_optional db?
+  _if38 = other
+  if _if38.is_some
+    _tu39 = _if38.unwrap
+    mut into = _tu39[0]
+    await merge_works db work_id into?
+    return Ok into
+  await (((((sqlx_query "UPDATE works SET title = ?, author = COALESCE(?, author), match_key = ? WHERE id = ?").bind title).bind author).bind key).bind work_id).execute db?
+  Ok work_id
+

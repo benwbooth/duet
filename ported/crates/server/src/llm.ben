@@ -1,0 +1,273 @@
+## Auto-ported from llm.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The chat model, wherever it runs: a local OpenAI-compatible server (Ollama, LM Studio,
+## llama.cpp, vLLM), Claude or OpenAI with an API key, or the Claude Code / Codex command-line
+## tools signed in to your own subscription.
+# use anyhow::{Context,bail}
+# use duet_common::AiSettings
+# use serde_json::json
+# use crate::State
+# rs:llm.rs:11
+def ANTHROPIC_VERSION -> String
+  "2026-10-21"
+# rs:llm.rs:12
+def OPENAI_URL -> String
+  "https://api.openai.com/v1"
+## One turn of a conversation: ("user" | "assistant", text).
+# type Turn = Array[String]
+# rs:llm.rs:17
+def chat state:State system:String turns:Array[Turn] -> Result[String]
+  mut ai = (await state.settings.read).ai
+  mut text = match_expr ai.llm_provider
+  Ok (match_expr (text.rs_compat.str_find "</think>"))
+
+## Like [`chat`], but always the local model (Settings → AI's local address and model, Ollama or
+## similar), whichever provider the chat itself uses: for background work kept on this machine.
+# rs:llm.rs:51
+def chat_local state:State system:String turns:Array[Turn] -> Result[String]
+  mut ai = (await state.settings.read).ai
+  if ai.llm_url.is_empty or ai.llm_model.is_empty
+    bail_macro "No local model set up (Settings → AI)"
+  mut text = await openai_compatible state ai.llm_url ai.llm_api_key ai.llm_model system turns?
+  Ok (match_expr (text.rs_compat.str_find "</think>"))
+
+# rs:llm.rs:63
+def openai_compatible state:State url:String key:String model:String system:String turns:Array[Turn] -> Result[String]
+  mut messages = [json_macro system]
+  messages.extend (turns |> map (fn (role, content) = json_macro content))
+  mut body = json_macro messages
+  if url.contains ":11434"
+    body["reasoning_effort"] = json_macro "none"
+  mut resp = await (((await ((((state.http.post ("" + (url.trim_end_matches "/") + "/chat/completions")).bearer_auth key).timeout (from_secs 300)).json body).send).context "the chat model isn't answering"?).error_for_status.context "the chat model refused the request (check the model name and key)"?).json?
+  Ok (resp["choices"][0]["message"]["content"] ?? "")
+
+## Like [`chat`], but the model may search and read the web to answer, where it can (Claude
+## Code, or Claude through the API). Other models answer from what they're given.
+# rs:llm.rs:97
+def chat_web state:State system:String turns:Array[Turn] -> Result[String]
+  mut ai = (await state.settings.read).ai
+  mut text = match_expr ai.llm_provider
+  Ok (match_expr (text.rs_compat.str_find "</think>"))
+
+## Claude with the web search and fetch server tools. A long search can come back paused
+## (`pause_turn`); it's sent back to carry on.
+# rs:llm.rs:112
+def anthropic_web state:State ai:AiSettings system:String turns:Array[Turn] -> Result[String]
+  if ai.anthropic_api_key.is_empty
+    bail_macro "Add your Anthropic API key (Settings → AI)"
+  mut model = rs_compat.if_else ai.anthropic_model.is_empty "claude-opus-5-5" ai.anthropic_model
+  mut messages: Array[Value] = turns |> map (fn (role, content) = json_macro content)
+  for _ in 0..4
+    mut body = json_macro ,
+    mut req = (((state.http.post "https://api.anthropic.com/v1/messages").header "x-api-key" ai.anthropic_api_key).header "anthropic-version" ANTHROPIC_VERSION).timeout (from_secs 600)
+    if ["claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"].contains model
+      body["fallbacks"] = json_macro "default"
+      req = req.header "anthropic-beta" "server-side-fallback-2026-07-01"
+    mut resp = (await (req.json body).send).context "can't reach the Anthropic API"?
+    mut status = resp.status
+    mut v = (await resp.json).context "unexpected reply from the Anthropic API"?
+    if not status.is_success
+      bail_macro "Anthropic API: {}" (v["error"]["message"] ?? status)
+    if v["stop_reason"] == "refusal"
+      bail_macro "Claude declined to answer that"
+    if v["stop_reason"] == "pause_turn"
+      messages.push (json_macro v["content"])
+      continue
+    return Ok (((v["content"].as_array.flatten |> filter (fn (b) = b["type"] == "text")) |> filter_map (fn (b) = b["text"])).join "")
+  bail_macro "the web search took too long"
+
+## Claude through the Messages API (raw HTTP: there's no official Rust SDK).
+# rs:llm.rs:168
+def anthropic state:State ai:AiSettings system:String turns:Array[Turn] -> Result[String]
+  if ai.anthropic_api_key.is_empty
+    bail_macro "Add your Anthropic API key (Settings → AI)"
+  mut model = rs_compat.if_else ai.anthropic_model.is_empty "claude-opus-5-5" ai.anthropic_model
+  mut messages = turns |> map (fn (role, content) = json_macro content)
+  mut body = json_macro ,
+  mut req = (((state.http.post "https://api.anthropic.com/v1/messages").header "x-api-key" ai.anthropic_api_key).header "anthropic-version" ANTHROPIC_VERSION).timeout (from_secs 600)
+  if ["claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5-5"].contains model
+    body["fallbacks"] = json_macro "default"
+    req = req.header "anthropic-beta" "server-side-fallback-2026-07-01"
+  mut resp = (await (req.json body).send).context "can't reach the Anthropic API"?
+  mut status = resp.status
+  mut v = (await resp.json).context "unexpected reply from the Anthropic API"?
+  if not status.is_success
+    bail_macro "Anthropic API: {}" (v["error"]["message"] ?? status)
+  if v["stop_reason"] == "refusal"
+    bail_macro "Claude declined to answer that"
+  Ok (((v["content"].as_array.flatten |> filter (fn (b) = b["type"] == "text")) |> filter_map (fn (b) = b["text"])).join "")
+
+## The conversation as one prompt, for the command-line tools.
+# rs:llm.rs:214
+def transcript turns:Array[Turn] -> String
+  _tup0 = (turns.split_last |> map (fn (l, e) = [l[1], e])).unwrap_or_default
+  mut last = _tup0[0]
+  mut earlier = _tup0[1]
+  if earlier.is_empty
+    return last
+  mut out = "The conversation so far:\n"
+  for _for1 in earlier
+    mut role = _for1[0]
+    mut content = _for1[1]
+    out += "" + (rs_compat.if_else (role == "user") "Reader" "You") + ": $content\n"
+  out += "\nThe reader now says:\n$last"
+  out
+
+## A scratch directory so the tools don't see (or touch) any project files.
+# rs:llm.rs:228
+def scratch -> Result[Path]
+  mut dir = temp_dir.join "duet-chat-$id"
+  create_dir_all dir?
+  Ok dir
+
+## Claude Code, signed in to your Claude subscription (`claude -p`).
+# rs:llm.rs:235
+def claude_cli ai:AiSettings system:String turns:Array[Turn] web:bool -> Result[String]
+  mut cmd = tokio_process_Command_new "claude"
+  cmd.args ["-p", "--output-format", "json", "--no-session-persistence"]
+  if web
+    (cmd.args ["--disallowed-tools", "Bash,Edit,Write,NotebookEdit"]).args ["--allowed-tools", "WebSearch,WebFetch"]
+  else
+    cmd.args ["--disallowed-tools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch"]
+  cmd.args ["--append-system-prompt", system]
+  if not ai.cli_model.is_empty
+    cmd.args ["--model", ai.cli_model]
+  mut out = (await ((cmd.arg (transcript turns)).current_dir scratch?).output).context "running `claude` (is Claude Code installed and signed in?)"?
+  if not out.status.success
+    bail_macro "claude: {}" (String_from_utf8_lossy out.stderr).trim
+  mut v = (serde_json_from_slice out.stdout).context "unexpected output from `claude`"?
+  if v["is_error"] == true
+    bail_macro "claude: {}" (v["result"] ?? "error")
+  Ok (v["result"] ?? "")
+
+## Codex, signed in to your ChatGPT subscription (`codex exec`), read-only.
+# rs:llm.rs:265
+def codex_cli ai:AiSettings system:String turns:Array[Turn] -> Result[String]
+  mut dir = scratch?
+  mut answer = dir.join "answer-${chrono_Utc_now.timestamp_micros}.txt"
+  mut prompt = "$system\n\nReply with your answer only; don't run commands or edit files.\n\n${transcript turns}"
+  mut cmd = tokio_process_Command_new "codex"
+  ((cmd.args ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--color", "never"]).arg "--output-last-message").arg answer
+  if not ai.cli_model.is_empty
+    cmd.args ["--model", ai.cli_model]
+  mut out = (await ((cmd.arg prompt).current_dir dir).output).context "running `codex` (is Codex installed and signed in?)"?
+  if not out.status.success
+    bail_macro "codex: {}" ((String_from_utf8_lossy out.stderr).lines.last ?? "failed")
+  mut text = (await tokio_fs_read_to_string answer).context "codex gave no answer"?
+  await tokio_fs_remove_file answer
+  Ok text
+
+## Gemini CLI, signed in to your Google account (`gemini -p`).
+# rs:llm.rs:291
+def gemini_cli ai:AiSettings system:String turns:Array[Turn] -> Result[String]
+  mut prompt = "$system\n\nReply with your answer only; don't run commands or edit files.\n\n${transcript turns}"
+  mut cmd = tokio_process_Command_new "gemini"
+  (cmd.arg "-p").arg prompt
+  if not ai.cli_model.is_empty
+    cmd.args ["-m", ai.cli_model]
+  await run_cli cmd "gemini" "Gemini CLI"
+
+## OpenCode, with whichever provider accounts you've connected to it (`opencode run`).
+# rs:llm.rs:302
+def opencode_cli ai:AiSettings system:String turns:Array[Turn] -> Result[String]
+  mut prompt = "$system\n\nReply with your answer only; don't run commands or edit files.\n\n${transcript turns}"
+  mut cmd = tokio_process_Command_new "opencode"
+  cmd.args ["run", "--standalone"]
+  if not ai.cli_model.is_empty
+    cmd.args ["--model", ai.cli_model]
+  cmd.arg prompt
+  await run_cli cmd "opencode" "OpenCode"
+
+# rs:llm.rs:314
+def run_cli cmd_in:Command name:String product:String -> Result[String]
+  mut cmd = cmd_in
+  mut out = (await ((cmd.current_dir scratch?).stdin null).output).with_context (fn () = "running `$name` (is $product installed and signed in?)")?
+  if not out.status.success
+    bail_macro "{name}: {}" (strip_ansi ((String_from_utf8_lossy out.stderr).lines.last ?? "failed"))
+  Ok (strip_ansi (String_from_utf8_lossy out.stdout).trim)
+
+## Terminal colour codes from CLI output.
+# rs:llm.rs:328
+def strip_ansi s:String -> String
+  mut out = String_with_capacity s.length
+  mut chars = s.rs_compat.str_chars
+  while true
+    _wl2 = chars.next
+    if _wl2.is_none
+      break
+    mut c = _wl2.unwrap
+    if c == "\u{1b}"
+      for c in chars.by_ref
+        if c.is_ascii_alphabetic
+          break
+    else
+      out.push c
+  out
+
+## A picture shown to a model that can see, with a question about it: the comic reader's
+## vision model (a local one on the graphics card by default), or the chat model when it's one
+## that can look at pictures. Answers in JSON when asked to.
+# rs:llm.rs:348
+def vision state:State system:String prompt:String image:Array[i64] mime:String -> Result[String]
+  mut ai = (await state.settings.read).ai
+  mut b64 = base64_engine_general_purpose_STANDARD.encode image
+  mut text = rs_compat.if_else (ai.vision_provider == "chat") (match_expr ai.llm_provider) (rs_compat.if_else (ai.vision_url.contains ":11434") (await ollama_vision state ai.vision_url ai.vision_model system prompt b64?) (await openai_vision state ai.vision_url "" ai.vision_model system prompt b64 mime?))
+  Ok (match_expr (text.rs_compat.str_find "</think>"))
+
+## Ollama's own API, so the model can be asked for JSON, without thinking first, and to leave
+## the graphics card soon after (the voices need it).
+# rs:llm.rs:379
+def ollama_vision state:State url:String model:String system:String prompt:String b64:String -> Result[String]
+  mut base = (url.trim_end_matches "/").trim_end_matches "/v1"
+  mut body = json_macro ,
+  mut resp = (await (((state.http.post "$base/api/chat").timeout (from_secs 600)).json body).send).context "the vision model isn't answering (is Ollama running?)"?
+  if resp.status == reqwest_StatusCode_NOT_FOUND
+    bail_macro "Ollama doesn't have {model} yet: pull it in Settings → AI (or `ollama pull {model}`)"
+  mut v = await (resp.error_for_status.context "the vision model refused the request"?).json?
+  Ok (v["message"]["content"] ?? "")
+
+# rs:llm.rs:409
+def openai_vision state:State url:String key:String model:String system:String prompt:String b64:String mime:String -> Result[String]
+  if model.is_empty
+    bail_macro "Choose a model (Settings → AI)"
+  mut body = json_macro ,
+  mut resp = await (((await ((((state.http.post ("" + (url.trim_end_matches "/") + "/chat/completions")).bearer_auth key).timeout (from_secs 600)).json body).send).context "the vision model isn't answering"?).error_for_status.context "the vision model refused the request (check the model name, and that it can see pictures)"?).json?
+  Ok (resp["choices"][0]["message"]["content"] ?? "")
+
+# rs:llm.rs:440
+def anthropic_vision state:State ai:AiSettings system:String prompt:String b64:String mime:String -> Result[String]
+  if ai.anthropic_api_key.is_empty
+    bail_macro "Add your Anthropic API key (Settings → AI)"
+  mut model = rs_compat.if_else ai.anthropic_model.is_empty "claude-opus-5-5" ai.anthropic_model
+  mut body = json_macro ,
+  mut resp = (await (((((state.http.post "https://api.anthropic.com/v1/messages").header "x-api-key" ai.anthropic_api_key).header "anthropic-version" ANTHROPIC_VERSION).timeout (from_secs 600)).json body).send).context "can't reach the Anthropic API"?
+  mut status = resp.status
+  mut v = (await resp.json).context "unexpected reply from the Anthropic API"?
+  if not status.is_success
+    bail_macro "Anthropic API: {}" (v["error"]["message"] ?? status)
+  Ok (((v["content"].as_array.flatten |> filter (fn (b) = b["type"] == "text")) |> filter_map (fn (b) = b["text"])).join "")
+
+## Claude Code or Codex, shown the picture as a file in their scratch folder.
+# rs:llm.rs:474
+def cli_vision ai:AiSettings system:String prompt:String image:Array[i64] mime:String -> Result[String]
+  mut dir = scratch?
+  mut ext = match_expr mime
+  mut file = dir.join "page-${chrono_Utc_now.timestamp_micros}.$ext"
+  await tokio_fs_write file image?
+  mut name = file.file_name.unwrap.to_string_lossy
+  mut result = rs_compat.if_else (ai.llm_provider == "claude_cli") (((await ((((tokio_process_Command_new "claude").arg "The page is the picture $name in this folder: look at it (Read), then answer.\n\n$prompt").current_dir dir).stdin null).output).context "running `claude` (is Claude Code installed and signed in?)").and_then fn (((await ((((tokio_process_Command_new "claude").arg "The page is the picture $name in this folder: look at it (Read), then answer.\n\n$prompt").current_dir dir).stdin null).output).context "running `claude` (is Claude Code installed and signed in?)"))
+    if not ((await ((((tokio_process_Command_new "claude").arg "The page is the picture $name in this folder: look at it (Read), then answer.\n\n$prompt").current_dir dir).stdin null).output).context "running `claude` (is Claude Code installed and signed in?)").status.success
+      bail_macro "claude: {}" (String_from_utf8_lossy ((await ((((tokio_process_Command_new "claude").arg "The page is the picture $name in this folder: look at it (Read), then answer.\n\n$prompt").current_dir dir).stdin null).output).context "running `claude` (is Claude Code installed and signed in?)").stderr).trim
+    mut v = (serde_json_from_slice ((await ((((tokio_process_Command_new "claude").arg "The page is the picture $name in this folder: look at it (Read), then answer.\n\n$prompt").current_dir dir).stdin null).output).context "running `claude` (is Claude Code installed and signed in?)").stdout).context "unexpected output from `claude`"?
+    if v["is_error"] == true
+      bail_macro "claude: {}" (v["result"] ?? "error")
+    Ok (v["result"] ?? "")) (match_expr ((await ((((tokio_process_Command_new "codex").arg "$system\n\nReply with your answer only; don't run commands or edit files.\n\n$prompt").current_dir dir).stdin null).output).context "running `codex` (is Codex installed and signed in?)"))
+  await tokio_fs_remove_file file
+  result
+

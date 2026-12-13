@@ -1,0 +1,165 @@
+## Pure-BenLang Duet HTTP client library & offline-keep manifest (replaces crates/client & iOS FFI bridge).
+import error
+from error import IoError
+import ffi
+import fs
+import json
+import models
+import string
+
+struct HttpClientResp
+  ok: bool
+  status: i64
+  body: String
+  err: String
+
+def _libc sym:String -> i64
+  unsafe
+    h = ffi.dlopen ""
+    ffi.dlsym h sym
+
+def _i32_sext v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def tcp_connect host:String port:i64 -> i64 ! IoError
+  unsafe
+    fn_socket = _libc "socket"
+    fn_inet_pton = _libc "inet_pton"
+    fn_connect = _libc "connect"
+    fn_close = _libc "close"
+    fd = _i32_sext (ffi.call3 fn_socket 2 1 0)
+    if fd < 0
+      fail "socket() failed"
+    addr = ffi.alloc 16
+    ffi.memset addr 0 16
+    ffi.write_u8 addr 0 2
+    ffi.write_u8 addr 1 0
+    ffi.write_u8 addr 2 ((port >> 8) & 255)
+    ffi.write_u8 addr 3 (port & 255)
+    hptr = ffi.cstr host
+    _ = ffi.call3 fn_inet_pton 2 hptr (addr + 4)
+    cr = _i32_sext (ffi.call3 fn_connect fd addr 16)
+    ffi.free addr
+    if cr < 0
+      _ = ffi.call1 fn_close fd
+      fail "connect() failed"
+    fd
+
+def _fd_write_all fd:i64 data:String -> bool
+  unsafe
+    fn_write = _libc "write"
+    n = data.length
+    if n == 0
+      return true
+    buf = ffi.alloc n
+    mut i: i64 = 0
+    while i < n
+      ffi.write_u8 buf i (str_byte_at data i)
+      i += 1
+    mut sent: i64 = 0
+    while sent < n
+      w = ffi.call3 fn_write fd (buf + sent) (n - sent)
+      if w <= 0
+        ffi.free buf
+        return false
+      sent += w
+    ffi.free buf
+    true
+
+def _fd_read_all fd:i64 -> String
+  unsafe
+    fn_read = _libc "read"
+    buf = ffi.alloc 65536
+    mut out = ""
+    mut total: i64 = 0
+    while total < 1048576
+      n = ffi.call3 fn_read fd buf 65536
+      if n <= 0
+        break
+      mut i: i64 = 0
+      while i < n
+        out += str_from_byte (ffi.read_u8 buf i)
+        i += 1
+      total += n
+    ffi.free buf
+    out
+
+def _fd_close fd:i64 -> ()
+  if fd >= 0
+    unsafe
+      fn_close = _libc "close"
+      _ = ffi.call1 fn_close fd
+
+def http_request host:String port:i64 method:String path:String body:String="" -> HttpClientResp
+  cres = tcp_connect host port
+  if cres.is_err
+    return HttpClientResp { ok: false, status: 0, body: "", err: "offline: connect failed" }
+  fd = cres.unwrap
+  mut req = "$method $path HTTP/1.1\r\nHost: $host:$port\r\nConnection: close\r\n"
+  if not body.is_empty
+    req += "Content-Type: application/json\r\nContent-Length: ${body.length}\r\n"
+  req += "\r\n$body"
+  wrote = _fd_write_all fd req
+  if not wrote
+    _fd_close fd
+    return HttpClientResp { ok: false, status: 0, body: "", err: "write failed" }
+  raw = _fd_read_all fd
+  _fd_close fd
+  if raw.is_empty
+    return HttpClientResp { ok: false, status: 0, body: "", err: "empty response" }
+  sep = raw.index_of "\r\n\r\n"
+  mut head = raw
+  mut rbody = ""
+  if sep >= 0
+    head = raw[0:sep]
+    rbody = raw[sep + 4:]
+  lines = head.split "\r\n"
+  mut status: i64 = 0
+  if not lines.is_empty
+    words = lines[0].split " "
+    if words.length >= 2
+      status = words[1].to_i64 ?? 0
+  HttpClientResp { ok: status >= 200 and status < 400, status: status, body: rbody, err: "" }
+
+def fetch_version host:String port:i64 -> HttpClientResp
+  http_request host port "GET" "/api/version" ""
+
+def fetch_library host:String port:i64 -> HttpClientResp
+  http_request host port "GET" "/api/library" ""
+
+def fetch_work host:String port:i64 work_id:i64 -> HttpClientResp
+  http_request host port "GET" "/api/works/$work_id" ""
+
+def save_remote_position host:String port:i64 work_id:i64 pos:models.Position -> HttpClientResp
+  payload = json.obj [
+    json.kv_int "chapter" pos.chapter,
+    json.kv_int "sentence" pos.sentence,
+    json.kv_int "track" pos.track,
+    json.kv_int "seconds" pos.seconds,
+    json.kv_int "fraction_pct" pos.fraction_pct
+  ]
+  http_request host port "PUT" "/api/works/$work_id/position" payload
+
+def search_discover host:String port:i64 query:String -> HttpClientResp
+  qt = query.trim
+  q = string.replace qt " " "%20"
+  http_request host port "GET" "/api/discover?q=$q" ""
+
+## Offline book-keep manifest helpers (matching crates/client offline cache semantics).
+def keep_book_manifest cache_dir:String work_id:i64 title:String author:String -> bool
+  _ = fs.mkdir_p "${cache_dir}/kept"
+  p = "${cache_dir}/kept/${work_id}.json"
+  body = json.obj [
+    json.kv_int "id" work_id,
+    json.kv "title" title,
+    json.kv "author" author,
+    json.kv_bool "kept" true
+  ]
+  res = fs.write_text p body
+  res.is_ok
+
+def is_book_kept cache_dir:String work_id:i64 -> bool
+  fs.path_exists "${cache_dir}/kept/${work_id}.json"

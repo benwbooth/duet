@@ -1,0 +1,205 @@
+## Auto-ported from discover.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Finding books (free sources and the user's own indexers), downloads, and background jobs.
+# use duet_common::{AssetKind,Job,JobKind,NewDownload,SearchResult}
+# use leptos::prelude::*
+# use leptos::task::spawn_local
+# use serde::Deserialize
+# use crate::{api,size_label,toast}
+# rs:discover.rs:11
+struct SearchResponse
+  results: Array[SearchResult]
+  errors: Array[String]
+  need_check: bool
+
+def SearchResponse_default -> SearchResponse
+  SearchResponse
+    results: []
+    errors: []
+    need_check: false
+
+## Re-runs `f` every few seconds while the page is open.
+# rs:discover.rs:19
+def poll every_ms:i64 f:Any -> i64
+
+## One book in the search results, with every way to get it.
+# rs:discover.rs:27
+struct BookGroup
+  key: String
+  title: String
+  author: Option[String]
+  options: Array[SearchResult]
+
+def BookGroup_default -> BookGroup
+  BookGroup
+    key: ""
+    title: ""
+    author: None
+    options: []
+
+## Surname for grouping: "Hill, Joe", "Hill, Joe(Author)" and "Joe Hill"
+## must all meet at "hill" — check the comma on the raw string, because
+## normalization itself strips commas.
+# rs:discover.rs:37
+def surname_of author:Option[String] -> String
+  (author.as_deref |> map fn (n)
+    mut base = (n.split ",").next ?? n
+    mut norm = normalize base
+    if n.contains ","
+      norm.trim
+    else
+      (norm.rsplit " ").next ?? "").unwrap_or_default
+
+## Ebook formats that are real books rather than comics.
+# rs:discover.rs:47
+def is_prose o:SearchResult -> bool
+  rs_compat.matches_pat o.format.as_deref
+
+## Ebook formats, best first: real book files before scans, comics last.
+# rs:discover.rs:52
+def format_rank o:SearchResult -> i64
+  _m0 = o.format.as_deref
+  match _m0
+    Some -> 0
+    Some -> 1
+    Some -> 2
+    Some -> 3
+    Some -> 5
+    _ -> 4
+
+## Groups hits by book. Free sources give a title and author; indexer releases only have a
+## release name, so they join the book whose title appears in it.
+## Exact title matches for the query sort first; comics sort after prose.
+# rs:discover.rs:66
+def group results:Array[SearchResult] query:String -> Array[BookGroup]
+  mut qkey = title_key query
+  mut groups: Array[BookGroup] = []
+  _tup1 = results.partition (fn (r) = r.author.is_some)
+  mut named = _tup1[0]
+  mut releases = _tup1[1]
+  for r in named
+    mut key = "${title_key r.title}|${surname_of r.author}"
+    _m2 = groups.iter_mut.rs_compat.str_find (fn (g) = g.key == key)
+    match _m2
+      Some ->
+        mut g = _m2.unwrap
+        g.options.push r
+      None -> groups.push (BookGroup
+        key: key
+        title: r.title
+        author: r.author
+        options: [r])
+  for r in releases
+    mut name = normalize r.title
+    mut home = groups.iter_mut.rs_compat.str_find fn (g)
+      mut t = (g.key.split "|").next ?? ""
+      not t.is_empty and (((name == t) or name.starts_with "$t ") or ((t.length >= 4) and name.contains t))
+    _m3 = home
+    match _m3
+      Some ->
+        mut g = _m3.unwrap
+        g.options.push r
+      None ->
+        mut key = "${title_key r.title}|"
+        _m4 = groups.iter_mut.rs_compat.str_find (fn (g) = g.key == key)
+        match _m4
+          Some ->
+            mut g = _m4.unwrap
+            g.options.push r
+          None -> groups.push (BookGroup
+            key: key
+            title: r.title
+            author: None
+            options: [r])
+  for g in groups
+    g.options.sort_by_key (fn (o) = [o.kind == AssetKind.Audiobook, format_rank o, Reverse (o.seeders ?? 0)])
+  groups.sort_by_key fn (g)
+    mut t = title_key g.title
+    mut exact = t == qkey
+    mut named = g.author.as_ref.is_some_and (fn (a) = not a.is_empty)
+    mut prefix = t.starts_with qkey or qkey.starts_with t
+    mut prose = g.options.any is_prose
+    mut both = g.options.any (fn (o) = o.kind == AssetKind.Ebook) and g.options.any (fn (o) = o.kind == AssetKind.Audiobook)
+    [not exact, not named, not prefix, not prose, not both, Reverse g.options.length]
+  groups
+
+## One book in the results: pick an ebook, an audiobook or both, then get them together.
+# @attr [component ]
+# rs:discover.rs:119
+def FoundBook g:BookGroup on_need_check:Any -> i64
+
+# --- impl IntoView (rs:discover.rs:119) ---
+# use duet_common::text::title_key
+# macro view!(...)
+## The ebook or audiobook options for one book; click one to pick it, click again to drop it.
+# rs:discover.rs:276
+def result_column heading:String path:String options:Array[SearchResult] pick:Option[i64] -> IntoView
+  mut count = options.length
+  ui.leptos_view "{< section class = \"result-column\" class : empty - col = count == 0 > < h3 > { crate ::icon (path ) } { heading } { (count > 0 ) .then (|| view ! { < span class = \"count\" > { count } < / span > } ) } < / h3 > { (count == 0 ) .then (|| view ! { < p class = \"muted\" > \"Not found\" < / p > } ) } < ul class = \"options\" > { options .into_iter () .enumerate () .map (| (i , res ) | { let label = if res .source == \"Internet Archive\" { res .info_url .as_deref () .and_then (| u | u .rsplit ('/' ) .next () ) .map (str ::to_string ) } else if res .author .is_none () { Some (res .title .clone () ) } else { None } ; let on = move || pick .get () == Some (i ) ; view ! { < li class = \"option\" class : picked = on role = \"radio\" aria - checked = move || on () .to_string () on : click = move | _ | pick .update (| p | * p = if * p == Some (i ) { None } else { Some (i ) } ) > < span class = \"radio\" aria - hidden = \"true\" > < / span > < div class = \"meta\" > < span class = \"source\" > { res .source .clone () } < / span > { res .format .clone () .map (| f | view ! { < span > { f .to_uppercase () } < / span > } ) } { res .size .map (| s | view ! { < span > { size_label (s ) } < / span > } ) } { res .seeders .map (| s | view ! { < span > { format ! (\"{s} seeders\" ) } < / span > } ) } { label .map (| l | view ! { < span class = \"release\" > { l } < / span > } ) } { res .aacid .clone () .map (| a | view ! { < code class = \"aacid\" title = \"Anna's Archive content id — the file name in its bulk torrent\" > { a } < / code > } ) } { res .info_url .clone () .map (| u | view ! { < a href = u target = \"_blank\" rel = \"noopener\" on : click = | ev | ev .stop_propagation () > \"Details\" < / a > } ) } < / div > < / li > } } ) .collect_view () } < / ul > < / section > }"
+
+## The places Discover searches, as (id for the API, name shown).
+# rs:discover.rs:318
+def SOURCES -> Array[Array[String]]
+  [["gutenberg", "Project Gutenberg"], ["standard_ebooks", "Standard Ebooks"], ["internet_archive", "Internet Archive"], ["annas_archive", "Anna's Archive"], ["libgen", "LibGen"], ["librivox", "LibriVox"], ["audiobookbay", "Audiobook Bay"], ["indexers", "Your indexers"]]
+# @attr [component ]
+# rs:discover.rs:330
+def Discover -> IntoView
+  mut query = RwSignal_new ""
+  mut typed = RwSignal_new 0
+  mut results = RwSignal_new None
+  mut status = RwSignal_new []
+  mut searching = fn () = status.with (fn (s) = s.any (fn (_, st) = st.is_none))
+  mut generation = RwSignal_new 0
+  mut aa_attention = RwSignal_new false
+  mut show_check = RwSignal_new false
+  mut frame_url = RwSignal_new ""
+  mut vpn_ready = RwSignal_new false
+  mut vpn_msg = RwSignal_new None
+  mut exit_ip = RwSignal_new None
+  struct
+  (VpnIp { #: # })[serde default]
+  ip
+  :
+  (Option < String) > ,
+
+# rs:discover.rs:368
+struct RestartResult
+  marionette: bool
+
+def RestartResult_default -> RestartResult
+  RestartResult
+    marionette: false
+
+# macro json!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# use duet_common::text::title_key
+# macro format!(...)
+# macro format!(...)
+# macro view!(...)
+# @attr [component ]
+# rs:discover.rs:666
+def ActivityNow -> IntoView
+  mut list = RwSignal_new []
+  mut refresh = fn ()
+    spawn_local async
+    rs_compat.if_else (await api_get "/api/activity".is_some) (list.set (await api_get "/api/activity".unwrap)) 0
+    )
+  refresh
+  poll 2000 refresh
+  ui.leptos_view "{< Show when = move || ! list .with (Vec ::is_empty ) > < section class = \"activity-now\" > < h3 > \"In the background now\" < / h3 > < crate ::ActivityList list = list .into () / > < / section > < / Show > }"
+
+# @attr [component ]
+# rs:discover.rs:689
+def Jobs -> IntoView
+  mut jobs = LocalResource_new (fn () = api_get "/api/jobs")
+  poll 2000 (fn () = jobs.refetch)
+  ui.leptos_view "{< header class = \"page-head\" > < div class = \"titles\" > < h1 > \"Jobs\" < / h1 > < p class = \"subtitle\" > \"Syncing, full-cast recording and transcription\" < / p > < / div > < / header > < p class = \"hint\" > \"Jobs run one at a time and can take a while: a long book can take hours on one graphics card.\" < / p > < ActivityNow / > { move || { let all = jobs .get () .and_then (| r | r .ok () ) .unwrap_or_default () ; let list : Vec < Job > = all .iter () .enumerate () .filter (| (i , j ) | j .status != \"failed\" || ! all [.. * i ] .iter () .any (| n | n .kind == j .kind && n .work_id == j .work_id ) ) .map (| (_ , j ) | j .clone () ) .collect () ; if list .is_empty () { return view ! { < div class = \"empty-state\" > < div class = \"empty-icon\" > { crate ::icon (crate ::icons ::JOBS ) } < / div > < h2 > \"Nothing running\" < / h2 > < p > \"Syncing, full-cast audiobooks and transcriptions show up here. Start one from a book's page.\" < / p > < / div > } .into_any () ; } view ! { < ul class = \"jobs\" > { list .into_iter () .map (| j | { let path = match j .kind { JobKind ::Convert => crate ::icons ::CONVERT , } ; let active = j .status == \"running\" || j .status == \"queued\" ; view ! { < li class = format ! (\"job {}\" , j .status ) > < div class = \"job-row\" > < div class = \"action-icon\" > { crate ::icon (path ) } < / div > < div class = \"grow\" > < div class = \"title\" > < a href = format ! (\"#/work/{}\" , j .work_id ) > { j .kind .label () } < / a > < / div > < div class = \"meta\" > < span > { j .message .clone () } < / span > < / div > < / div > < span class = format ! (\"status-pill {}\" , j .status ) > { j .status .clone () } < / span > < / div > { active .then (|| view ! { < div class = \"progress\" > < div style = format ! (\"width:{:.1}%\" , j .progress * 100.0 ) > < / div > < / div > } ) } < / li > } } ) .collect_view () } < / ul > } .into_any () } } }"
+

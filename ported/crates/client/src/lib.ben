@@ -1,0 +1,679 @@
+## Auto-ported from lib.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## duet for native apps (the iOS app in acorn): the library, one open book
+## ([`DuetBook`]: chapters, what's being said when, where a sentence is in the
+## recording, saving your place), and books kept on the device to read and
+## hear offline. The reading logic is duet-common's, the same the web reader
+## uses; this crate only fetches, keeps and answers.
+# use duet_common::reading::{self,SyncIndex}
+# use duet_common::{Asset,AssetKind,BookLayout,Chapter,Position,ReadMode,SyncMap,WorkDetail,WorkSummary}
+# use std::path::{Path,PathBuf}
+# use std::sync::{Arc,Mutex,OnceLock}
+# use std::time::Duration
+# macro setup_scaffolding!(...)
+# rs:lib.rs:18
+enum DuetError
+  Offline { message: String }
+  Failed { message: String }
+
+# rs:lib.rs:25
+def failed e:Display -> DuetError
+  DuetError.Failed { message: e }
+
+# rs:lib.rs:29
+def runtime -> Runtime
+  # rs:lib.rs:30
+  RT = OnceLock_new
+  RT.get_or_init fn ()
+    rustls_crypto_ring_default_provider.install_default
+    ((tokio_runtime_Builder_new_multi_thread.worker_threads 2).thread_name "duet-client").enable_all.build.expect "tokio runtime"
+
+# rs:lib.rs:41
+struct BookSummary
+  id: i64
+  title: String
+  author: String
+  series: String
+  series_index: Option[f64]
+  year: Option[i64]
+  has_ebook: bool
+  has_audiobook: bool
+  has_sync: bool
+  cover_url: String
+  progress: f64
+  kept: bool
+
+def BookSummary_default -> BookSummary
+  BookSummary
+    id: 0
+    title: ""
+    author: ""
+    series: ""
+    series_index: None
+    year: None
+    has_ebook: false
+    has_audiobook: false
+    has_sync: false
+    cover_url: ""
+    progress: 0.0
+    kept: false
+
+# rs:lib.rs:59
+struct Edition
+  id: i64
+  kind: String
+  format: String
+  origin: String
+  label: String
+  duration: f64
+  tracks: i64
+
+def Edition_default -> Edition
+  Edition
+    id: 0
+    kind: ""
+    format: ""
+    origin: ""
+    label: ""
+    duration: 0.0
+    tracks: 0
+
+# rs:lib.rs:72
+struct TocItem
+  title: String
+  chapter: i64
+  depth: i64
+
+def TocItem_default -> TocItem
+  TocItem
+    title: ""
+    chapter: 0
+    depth: 0
+
+# rs:lib.rs:80
+struct TrackItem
+  index: i64
+  title: String
+  duration: f64
+  url: String
+
+def TrackItem_default -> TrackItem
+  TrackItem
+    index: 0
+    title: ""
+    duration: 0.0
+    url: ""
+
+# rs:lib.rs:90
+struct Place
+  chapter: i64
+  sentence: i64
+  track: i64
+  seconds: f64
+  fraction: f64
+
+def Place_default -> Place
+  Place
+    chapter: 0
+    sentence: 0
+    track: 0
+    seconds: 0.0
+    fraction: 0.0
+
+# rs:lib.rs:100
+struct BookInfo
+  id: i64
+  title: String
+  author: String
+  series: String
+  description: String
+  year: Option[i64]
+  cover_url: String
+  editions: Array[Edition]
+  ebook: Option[i64]
+  audio: Option[i64]
+  mode: String
+  chapters: i64
+  pages: i64
+  toc: Array[TocItem]
+  tracks: Array[TrackItem]
+  synced: bool
+  place: Place
+  kept: bool
+
+def BookInfo_default -> BookInfo
+  BookInfo
+    id: 0
+    title: ""
+    author: ""
+    series: ""
+    description: ""
+    year: None
+    cover_url: ""
+    editions: []
+    ebook: None
+    audio: None
+    mode: ""
+    chapters: 0
+    pages: 0
+    toc: []
+    tracks: []
+    synced: false
+    kept: false
+
+# rs:lib.rs:124
+struct ChapterDoc
+  index: i64
+  html: String
+  sentences: i64
+  base_url: String
+
+def ChapterDoc_default -> ChapterDoc
+  ChapterDoc
+    index: 0
+    html: ""
+    sentences: 0
+    base_url: ""
+
+## The sentence being spoken, and its word when word times are known (-1 not).
+# rs:lib.rs:136
+struct Spoken
+  chapter: i64
+  sentence: i64
+  word: i64
+  start: f64
+  r_end: f64
+
+def Spoken_default -> Spoken
+  Spoken
+    chapter: 0
+    sentence: 0
+    word: 0
+    start: 0.0
+    r_end: 0.0
+
+# rs:lib.rs:146
+struct AudioPlace
+  track: i64
+  seconds: f64
+  exact: bool
+
+def AudioPlace_default -> AudioPlace
+  AudioPlace
+    track: 0
+    seconds: 0.0
+    exact: false
+
+## Told about a download's progress.
+# trait KeepListener (rs:lib.rs:155)
+# rs:lib.rs:160
+def edition_label a:Asset -> String
+  mut what = match_expr [a.kind, a.origin]
+  mut size = rs_compat.if_else (a.kind == AssetKind.Audiobook) (a.duration_secs |> map (fn (d) = " · ${d / 3600.0}h ${(d / 60.0) % 60}m")).unwrap_or_default ""
+  "$what$size"
+
+# rs:lib.rs:178
+struct DuetClient
+  base: String
+  http: Client
+  dir: Path
+
+def DuetClient_default -> DuetClient
+  DuetClient
+    base: ""
+    dir: ""
+
+# --- impl DuetClient (rs:lib.rs:186) ---
+# rs:lib.rs:189
+def DuetClient_new base_url:String data_dir:String -> DuetClient
+  runtime
+  mut http = ((reqwest_Client_builder.connect_timeout (rs_compat.Duration_from_secs 10)).timeout (rs_compat.Duration_from_secs 60)).build.expect "http client"
+  mut dir = (Path data_dir).join "books"
+  create_dir_all dir
+  Arc_new (DuetClient { base: (base_url.trim_end_matches "/"), http: http, dir: dir })
+
+# rs:lib.rs:197
+def DuetClient_base_url self:DuetClient -> String
+  self.base
+
+# rs:lib.rs:202
+def DuetClient_library self:DuetClient -> Result[Array[BookSummary], DuetError]
+  mut kept = self.kept_ids
+  _m0 = await self.get_json "/api/library"
+  match _m0
+    Ok ->
+      mut works = _m0.unwrap
+      Ok (works |> map (fn (w) = self.summary w kept))
+    Err ->
+      mut e = _m0.unwrap
+      mut local = (kept |> filter_map (fn (id) = read_json ((self.dir.join id).join "work.json"))) |> map fn (d)
+        mut progress = ((read_json ((self.dir.join d.id).join "position.json")) |> map (fn (p) = p.fraction)) ?? 0.0
+        mut s = WorkSummary
+          id: d.id
+          title: d.title
+          author: d.author
+          series: d.series
+          series_index: d.series_index
+          year: d.year
+          has_ebook: (d.assets.any (fn (a) = a.kind == AssetKind.Ebook))
+          has_audiobook: (d.assets.any (fn (a) = a.kind == AssetKind.Audiobook))
+          has_narration: false
+          has_cast: false
+          has_sync: d.has_sync
+          cover_url: d.cover_url
+          progress: (Some progress)
+        self.summary s kept
+      if local.is_empty
+        Err e
+      else
+        Ok local
+
+# rs:lib.rs:236
+def DuetClient_open self:DuetClient work:i64 -> Result[DuetBook, DuetError]
+  await DuetBook_open self work None None
+
+# rs:lib.rs:241
+def DuetClient_open_with self:DuetClient work:i64 ebook:i64 audio:i64 -> Result[DuetBook, DuetError]
+  await DuetBook_open self work ((ebook > 0).then_some ebook) ((audio > 0).then_some audio)
+
+# rs:lib.rs:246
+def DuetClient_scan self:DuetClient -> Result[i64, DuetError]
+  mut resp = (await (self.http.post (self.url "/api/library/scan")).send).map_err offline?
+  if resp.status.is_success
+    Ok 
+  else
+    Err (failed resp.status)
+
+# rs:lib.rs:251
+def DuetClient_is_kept self:DuetClient work:i64 -> bool
+  ((self.dir.join work).join "complete").exists
+
+# rs:lib.rs:257
+def DuetClient_keep self:DuetClient work:i64 listener:KeepListener -> i64
+  runtime.spawn async
+  rs_compat.if_else (await self.download work listener).is_some (listener.progress work 0 0 true e) 0
+  )
+
+# rs:lib.rs:267
+def DuetClient_forget self:DuetClient work:i64 -> i64
+  remove_dir_all (self.dir.join work)
+
+# --- impl DuetClient (rs:lib.rs:272) ---
+# rs:lib.rs:273
+def DuetClient_url self:DuetClient path:String -> String
+  if path.starts_with "http"
+    path
+  else
+    "${self.base}$path"
+
+# rs:lib.rs:277
+def DuetClient_get_json self:DuetClient path:String -> Result[T, DuetError]
+  mut resp = (await (self.http.get (self.url path)).send).map_err offline?
+  if not resp.status.is_success
+    return Err (failed "${resp.status} ($path)")
+  (await resp.json).map_err failed
+
+# rs:lib.rs:285
+def DuetClient_get_bytes self:DuetClient path:String -> Result[Array[i64], DuetError]
+  (await self.get_typed path) |> map (fn (b, _) = b)
+
+# rs:lib.rs:290
+def DuetClient_get_typed self:DuetClient path:String -> Result[Tuple[Array[i64], String], DuetError]
+  mut resp = (await ((self.http.get (self.url path)).timeout (rs_compat.Duration_from_secs 1800)).send).map_err offline?
+  if not resp.status.is_success
+    return Err (failed "${resp.status} ($path)")
+  mut kind = ((resp.headers.get reqwest_header_CONTENT_TYPE).and_then (fn (v) = v.to_str.ok)) ?? ""
+  Ok [((await resp.bytes).map_err offline?).to_vec, kind]
+
+# rs:lib.rs:299
+def DuetClient_kept_ids self:DuetClient -> Array[i64]
+  ((read_dir self.dir).flatten.flatten |> filter (fn (e) = (e.path.join "complete").exists)) |> filter_map (fn (e) = e.file_name.to_str?.parse.ok)
+
+# rs:lib.rs:309
+def DuetClient_summary self:DuetClient w:WorkSummary kept:Array[i64] -> BookSummary
+  mut is_kept = kept.contains w.id
+  mut local_cover = (self.dir.join w.id).join "cover.jpg"
+  mut cover_url = rs_compat.if_else (is_kept and local_cover.exists) (file_url local_cover) (w.cover_url.as_deref |> map (fn (u) = self.url u)).unwrap_or_default
+  BookSummary
+    id: w.id
+    title: w.title
+    author: w.author.unwrap_or_default
+    series: w.series.unwrap_or_default
+    series_index: w.series_index
+    year: w.year
+    has_ebook: w.has_ebook
+    has_audiobook: w.has_audiobook
+    has_sync: w.has_sync
+    cover_url: cover_url
+    progress: (w.progress ?? 0.0)
+    kept: is_kept
+
+# rs:lib.rs:329
+def DuetClient_download self:DuetClient work:i64 listener:KeepListener -> Result[i64, DuetError]
+  mut book = await DuetBook_open self work None None?
+  mut dir = self.dir.join work
+  remove_file (dir.join "complete")
+  (create_dir_all (dir.join "res")).map_err failed?
+  (create_dir_all (dir.join "audio")).map_err failed?
+  _tup1 = [(book.state.lock.unwrap).detail, (book.state.lock.unwrap).layout, (book.state.lock.unwrap).sync_map, (book.state.lock.unwrap).ebook, (book.state.lock.unwrap).audio]
+  mut detail = _tup1[0]
+  mut layout = _tup1[1]
+  mut sync_map = _tup1[2]
+  mut ebook = _tup1[3]
+  mut audio = _tup1[4]
+  write_json (dir.join "work.json") detail
+  write_json (dir.join "editions.json") (json_macro (audio.as_ref |> map (fn (a) = a.id)))
+  _if2 = layout
+  if _if2.is_some
+    mut l = _if2.unwrap
+    write_json (dir.join "layout.json") l
+  _if3 = sync_map
+  if _if3.is_some
+    mut m = _if3.unwrap
+    write_json (dir.join "sync.json") m
+  _if4 = detail.cover_url
+  if _if4.is_some
+    mut cover = _if4.unwrap
+    _if5 = await self.get_bytes cover
+    if _if5.is_some
+      mut bytes = _if5.unwrap
+      write (dir.join "cover.jpg") bytes
+  mut chapters = match_expr [ebook, layout]
+  mut tracks = (audio.as_ref |> map (fn (a) = a.tracks)).unwrap_or_default
+  mut total = chapters + tracks.length
+  mut done = 0
+  listener.progress work done total false ""
+  _if6 = ebook
+  if _if6.is_some
+    mut e = _if6.unwrap
+    for n in 0..chapters
+      mut ch = await self.get_json "/api/assets/${e.id}/chapters/$n"?
+      mut prefix = "/api/assets/${e.id}/res/"
+      mut html = ch.html
+      for path in resource_paths ch.html prefix
+        mut local = (dir.join "res").join (path.replace ["%20", " "])
+        if not local.exists
+          _if7 = await self.get_bytes "$prefix$path"
+          if _if7.is_some
+            mut bytes = _if7.unwrap
+            _if8 = local.parent
+            if _if8.is_some
+              mut p = _if8.unwrap
+              create_dir_all p
+            write local bytes
+      html = html.replace [prefix, "res/"]
+      write_json (dir.join "chapter-$n.json") (Chapter { index: ch.index, html: html, sentences: ch.sentences })
+      done += 1
+      listener.progress work done total false ""
+  for t in tracks
+    if (kept_track dir t.index).is_none
+      _tup9 = await self.get_typed t.url?
+      mut bytes = _tup9[0]
+      mut kind = _tup9[1]
+      mut ext = match_expr kind
+      mut file = (dir.join "audio").join "${t.index}.$ext"
+      mut tmp = file.with_extension "part"
+      (write tmp bytes).map_err failed?
+      (rename tmp file).map_err failed?
+    done += 1
+    listener.progress work done total false ""
+  (write (dir.join "complete") "").map_err failed?
+  listener.progress work total total true ""
+  Ok 
+
+# rs:lib.rs:409
+def offline e:Error -> DuetError
+  DuetError.Offline { message: e.without_url }
+
+# rs:lib.rs:413
+def read_json path:Path -> Option[T]
+  (read_to_string path).ok.and_then (fn (t) = (serde_json_from_str t).ok)
+
+# rs:lib.rs:417
+def write_json path:Path value:T -> i64
+  _if10 = serde_json_to_string value
+  if _if10.is_some
+    mut text = _if10.unwrap
+    mut tmp = path.with_extension "tmp"
+    if (write tmp text).is_some
+      rename tmp path
+
+## A kept track's file ("3.mp3", "3.m4a"…).
+# rs:lib.rs:427
+def kept_track dir:Path index:i64 -> Option[Path]
+  mut prefix = "$index."
+  ((read_dir (dir.join "audio")).ok?.flatten |> map (fn (e) = e.path)).rs_compat.str_find (fn (p) = (p.file_name.and_then (fn (n) = n.to_str)).is_some_and (fn (n) = n.starts_with prefix and not (n.ends_with ".part")))
+
+# rs:lib.rs:434
+def file_url p:Path -> String
+  "file://" + (p.to_string_lossy.replace [" ", "%20"]) + ""
+
+## The resource paths a chapter's HTML points at (after `prefix`).
+# rs:lib.rs:439
+def resource_paths html:String prefix:String -> Array[String]
+  mut out = []
+  mut rest = html
+  while true
+    _wl11 = rest.rs_compat.str_find prefix
+    if _wl11.is_none
+      break
+    mut i = _wl11.unwrap
+    rest = rest[rs_compat.range_from (i + prefix.length)]
+    mut r_end = (rest.rs_compat.str_find ["\"", "'", ")", " ", "?", "#"]) ?? rest.length
+    mut path = rest[0:r_end]
+    if (not path.is_empty and not (path.contains "..")) and not (out.any (fn (p) = p == path))
+      out.push path
+  out
+
+# rs:lib.rs:455
+struct BookState
+  detail: WorkDetail
+  ebook: Option[Asset]
+  audio: Option[Asset]
+  layout: Option[BookLayout]
+  sync_map: Option[SyncMap]
+  index: SyncIndex
+  sentences: Map[i64, i64]
+  place: Position
+  last_saved: Option[Instant]
+
+def BookState_default -> BookState
+  BookState
+    ebook: None
+    audio: None
+    layout: None
+    sync_map: None
+    last_saved: None
+
+# rs:lib.rs:469
+struct DuetBook
+  client: DuetClient
+  work: i64
+  local: Option[Path]
+  state: BookState
+
+def DuetBook_default -> DuetBook
+  DuetBook
+    work: 0
+    local: None
+
+# --- impl DuetBook (rs:lib.rs:477) ---
+# rs:lib.rs:478
+def DuetBook_open client:DuetClient work:i64 want_e:Option[i64] want_a:Option[i64] -> Result[DuetBook, DuetError]
+  mut dir = client.dir.join work
+  mut kept = (dir.join "complete").exists
+  mut online = await client.get_json "/api/works/$work"
+  _tup12 = match_expr online
+  mut detail = _tup12[0]
+  mut local = _tup12[1]
+  mut kept_editions = local.as_ref.and_then (fn (d) = read_json (d.join "editions.json"))
+  mut kept_e = kept_editions.as_ref.and_then (fn (v) = v["ebook"].as_i64)
+  mut kept_a = kept_editions.as_ref.and_then (fn (v) = v["audio"].as_i64)
+  _tup13 = reading_opening_editions detail [None, None]
+  mut open_e = _tup13[0]
+  mut open_a = _tup13[1]
+  mut pick = fn (want, kind) = want.and_then (fn (w) = detail.assets.rs_compat.str_find (fn (a) = (a.id == w) and (a.kind == kind)))
+  mut ebook = pick ((want_e.r_or kept_e).r_or open_e) AssetKind.Ebook
+  mut pairs = (await client.get_json "/api/works/$work/sync").unwrap_or_default
+  mut audio = ((pick (want_a.r_or kept_a) AssetKind.Audiobook).or_else (fn () = (reading_pick_audio detail.assets (ebook.as_ref |> map (fn (e) = e.id)) pairs) |> filter (fn (_) = (want_a.is_none and kept_a.is_none) and open_a.is_some))).or_else (fn () = pick open_a AssetKind.Audiobook)
+  mut use_local = local.as_ref |> filter (fn (_) = (ebook.as_ref |> map (fn (e) = e.id) == kept_e) or (audio.as_ref |> map (fn (a) = a.id) == kept_a))
+  mut layout = match_expr ebook
+  mut sync_map = match_expr [ebook, audio]
+  mut server_place = detail.position
+  mut local_place = local.as_ref.and_then (fn (d) = read_json (d.join "position.json"))
+  mut place = match_expr [server_place, local_place]
+  mut index = SyncIndex_new (sync_map.as_ref |> map (fn (m) = m.spans)).unwrap_or_default
+  Ok (Arc_new (DuetBook
+    client: client
+    work: work
+    local: use_local
+    state: (rs_compat.mutex_new (BookState
+    detail: detail
+    ebook: ebook
+    audio: audio
+    layout: layout
+    sync_map: sync_map
+    index: index
+    sentences: rs_compat.default_val
+    place: place
+    last_saved: None))))
+
+# rs:lib.rs:531
+def DuetBook_track_url self:DuetBook audio:Asset index:i64 -> String
+  _if14 = self.local.as_ref.and_then (fn (d) = kept_track d index)
+  if _if14.is_some
+    mut f = _if14.unwrap
+    return file_url f
+  ((audio.tracks.get index) |> map (fn (t) = self.client.url t.url)).unwrap_or_default
+
+# --- impl DuetBook (rs:lib.rs:540) ---
+# rs:lib.rs:541
+def DuetBook_info self:DuetBook -> BookInfo
+  mut st = self.state.lock.unwrap
+  mut d = st.detail
+  mut tracks = (st.audio.as_ref |> map fn (a)
+    a.tracks.enumerate |> map fn (i, t)
+      TrackItem
+        index: i
+        title: t.title
+        duration: t.duration_secs
+        url: (self.track_url a i)).unwrap_or_default
+  mut cover = (self.local.as_ref |> map (fn (l) = l.join "cover.jpg")) |> filter (fn (p) = p.exists)
+  BookInfo
+    id: d.id
+    title: d.title
+    author: d.author.unwrap_or_default
+    series: d.series.unwrap_or_default
+    description: d.description.unwrap_or_default
+    year: d.year
+    cover_url: ((cover |> map (fn (c) = file_url c)).or_else (fn () = d.cover_url.as_deref |> map (fn (u) = self.client.url u))).unwrap_or_default
+    editions: (d.assets |> map fn (a)
+    Edition
+      id: a.id
+      kind: a.kind
+      format: a.format
+      origin: a.origin
+      label: (edition_label a)
+      duration: (a.duration_secs ?? 0.0)
+      tracks: a.tracks.length)
+    ebook: (st.ebook.as_ref |> map (fn (a) = a.id))
+    audio: (st.audio.as_ref |> map (fn (a) = a.id))
+    mode: (match_expr (st.layout.as_ref |> map (fn (l) = l.mode)))
+    chapters: ((st.layout.as_ref |> map (fn (l) = l.chapters)) ?? 0)
+    pages: ((st.layout.as_ref |> map (fn (l) = l.pages)) ?? 0)
+    toc: (st.layout.as_ref |> map (fn (l) = l.toc |> map (fn (t) = TocItem { title: t.title, chapter: t.chapter, depth: t.depth }))).unwrap_or_default
+    tracks: tracks
+    synced: (not st.index.is_empty)
+    place: (place st.place)
+    kept: self.local.is_some
+
+# rs:lib.rs:591
+def DuetBook_chapter self:DuetBook n:i64 -> Result[ChapterDoc, DuetError]
+  mut ebook = self.state.lock.unwrap.ebook.ok_or_else (fn () = failed "No ebook")?
+  _tup15 = match_expr (self.local.as_ref.and_then (fn (d) = (read_json (d.join "chapter-$n.json")) |> map (fn (c) = [c, d])))
+  mut ch = _tup15[0]
+  mut base = _tup15[1]
+  self.state.lock.unwrap.sentences.insert ch.index ch.sentences
+  Ok (ChapterDoc
+    index: ch.index
+    html: ch.html
+    sentences: ch.sentences
+    base_url: base)
+
+# rs:lib.rs:602
+def DuetBook_spoken_at self:DuetBook track:i64 seconds:f64 -> Option[Spoken]
+  mut st = self.state.lock.unwrap
+  mut sp = st.index.at track seconds?
+  mut word = rs_compat.if_else sp.words.is_empty -1 (sp.words.partition_point (fn (w) = w <= (seconds + 0.02)) - 1)
+  Some (Spoken
+    chapter: sp.chapter
+    sentence: sp.sentence
+    word: word
+    start: sp.start
+    r_end: sp.r_end)
+
+# rs:lib.rs:610
+def DuetBook_audio_for self:DuetBook chapter:i64 sentence:i64 -> Option[AudioPlace]
+  mut st = self.state.lock.unwrap
+  _if16 = st.index.of chapter sentence
+  if _if16.is_some
+    mut sp = _if16.unwrap
+    return Some (AudioPlace { track: sp.track, seconds: sp.start, exact: true })
+  mut audio = st.audio.as_ref?
+  mut lengths = audio.tracks |> map (fn (t) = t.duration_secs)
+  mut n = (st.sentences.get chapter) ?? sentence + 1
+  if st.index.is_empty
+    mut title = ((st.layout.as_ref.and_then (fn (l) = l.toc.rs_compat.str_find (fn (t) = t.chapter == chapter))) |> map (fn (t) = t.title)).unwrap_or_default
+    mut track = reading_track_for_chapter title audio.tracks?
+    return Some (AudioPlace { track: track, seconds: ((lengths[track] * (sentence as f64)) / (n.rs_compat.max_i64 1 as f64)), exact: false })
+  (st.index.estimate chapter sentence n lengths) |> map (fn (t, s) = AudioPlace { track: t, seconds: s, exact: false })
+
+# rs:lib.rs:629
+def DuetBook_set_place self:DuetBook chapter:i64 sentence:i64 track:i64 seconds:f64 now:bool -> i64
+  _tup17 = rs_compat.if_else (now or (self.state.lock.unwrap).last_saved.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 5)) ((self.state.lock.unwrap).last_saved = Some now) 0 (self.state.lock.unwrap).place (now or (self.state.lock.unwrap).last_saved.is_none_or (fn (t) = t.elapsed > rs_compat.Duration_from_secs 5))
+  mut position = _tup17[0]
+  mut send = _tup17[1]
+  _if18 = self.local
+  if _if18.is_some
+    mut d = _if18.unwrap
+    write_json (d.join "position.json") position
+  if send
+    mut me = self
+    runtime.spawn async
+    (await ((me.client.http.put (me.client.url "/api/works/${me.work}/position")).json position).send) = await ((me.client.http.put (me.client.url "/api/works/${me.work}/position")).json position).send
+    )
+
+# rs:lib.rs:651
+def DuetBook_place self:DuetBook -> Place
+  place self.state.lock.unwrap.place
+
+# rs:lib.rs:656
+def DuetBook_make_default self:DuetBook edition:i64 -> i64
+  _tup19 = [self.client, self.work]
+  mut client = _tup19[0]
+  mut work = _tup19[1]
+  runtime.spawn async
+  (await ((client.http.put (client.url "/api/works/$work/default-edition")).json (json_macro edition)).send) = await ((client.http.put (client.url "/api/works/$work/default-edition")).json (json_macro edition)).send
+  )
+
+# rs:lib.rs:664
+def place p:Position -> Place
+  Place
+    chapter: p.chapter
+    sentence: p.sentence
+    track: p.track
+    seconds: p.seconds
+    fraction: p.fraction
+
+# --- mod tests (rs:lib.rs:669) ---
+# use super::*
+# rs:lib.rs:673
+def finds_resources -> i64
+  mut html = "<img src=\"/api/assets/4/res/OEBPS/img%201.jpg\"><img src='/api/assets/4/res/a.png?x'>"
+  assert_eq_macro (resource_paths html "/api/assets/4/res/") ["OEBPS/img%201.jpg", "a.png"]
+

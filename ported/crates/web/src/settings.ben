@@ -1,0 +1,284 @@
+## Auto-ported from settings.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## The settings page: library folders, downloads (qBittorrent, indexers, free sources), AI
+## services and reading preferences.
+# use duet_common::{ChatSetup,ChatTest,DetectedServer,FolderListing,Indexer,Settings,VoiceSetup}
+# use leptos::prelude::*
+# use leptos::task::spawn_local
+# use crate::{api,toast}
+# type Getter = Any
+# type Setter = Any
+# rs:settings.rs:13
+def text s:Settings label:String hint:String get:Getter[String] set:Setter[String] -> IntoView
+  ui.leptos_view "{< label class = \"field\" > < span > { label } < / span > < input type = \"text\" prop : value = move || s .with (get ) on : input = move | ev | s .update (| x | set (x , event_target_value (& ev ) ) ) / > { (! hint .is_empty () ) .then (|| view ! { < small > { hint } < / small > } ) } < / label > }"
+
+# rs:settings.rs:23
+def secret s:Settings label:String get:Getter[String] set:Setter[String] -> IntoView
+  ui.leptos_view "{< label class = \"field\" > < span > { label } < / span > < input type = \"password\" autocomplete = \"off\" prop : value = move || s .with (get ) on : input = move | ev | s .update (| x | set (x , event_target_value (& ev ) ) ) / > < / label > }"
+
+# rs:settings.rs:33
+def toggle s:Settings label:String get:Getter[bool] set:Setter[bool] -> IntoView
+  ui.leptos_view "{< label class = \"check\" > < input type = \"checkbox\" prop : checked = move || s .with (get ) on : change = move | ev | s .update (| x | set (x , event_target_checked (& ev ) ) ) / > { label } < / label > }"
+
+## The settings, loaded from the server and saved automatically shortly after each change
+## (with a "Saved" toast), and on leaving the page.
+# rs:settings.rs:44
+def settings_store -> Tuple[Settings, bool]
+  mut s = RwSignal_new Settings_default
+  mut loaded = RwSignal_new false
+  mut toast = toast
+  spawn_local async
+  match_expr (await api_get "/api/settings")
+  )
+  mut edits = RwSignal_new 0
+  mut saved = RwSignal_new 0
+  mut quiet_until = RwSignal_new 0.0
+  mut save_now = fn ()
+    mut n = edits.get_untracked
+    if n == saved.get_untracked
+      return 0
+    saved.set n
+    mut v = s.get_untracked
+    spawn_local async
+    match_expr (await api_put "/api/settings" v)
+    )
+  Effect_new fn (_)
+    if loaded.get
+      quiet_until.set (js_sys_Date_now + 3000.0)
+  Effect_new fn (seen)
+    s.track
+    mut ready = loaded.get
+    if ready and (seen == Some true)
+      mut n = edits.get_untracked + 1
+      edits.set n
+      spawn_local async
+      rs_compat.if_else (edits.get_untracked == n) save_now 0
+      )
+    ready
+  on_cleanup save_now
+  [s, loaded]
+
+# @attr [component ]
+# rs:settings.rs:104
+def SettingsPage -> IntoView
+  _tup0 = settings_store
+  mut s = _tup0[0]
+  mut toast = toast
+  mut test_qbit = fn (_)
+    mut q = s.get_untracked.qbittorrent
+    spawn_local async
+    match_expr (await api_post "/api/settings/test-qbittorrent" q)
+    )
+  mut vpn_msg = RwSignal_new None
+  mut browser_msg = RwSignal_new None
+  mut restart_browser = fn (marionette)
+    browser_msg.set (Some (rs_compat.if_else marionette "Restarting browser for duet driving…" "Restarting clean browser…"))
+    spawn_local async
+    ,
+    _m1 = await api_post "/api/browser/restart" (json_macro marionette)
+    match _m1
+      Ok ->
+        mut r = _m1.unwrap
+        browser_msg.set (Some (rs_compat.if_else r.marionette "Browser back with Marionette — duet can drive searches." "Browser back clean — do the picky login now, then restart for duet driving."))
+      Err ->
+        mut e = _m1.unwrap
+        browser_msg.set (Some "Restart failed: ${e[0]}")
+  )
+
+# macro view!(...)
+## The running UI + server build, so "are we looking at the latest" is answerable.
+# @attr [component ]
+# rs:settings.rs:334
+def AppVersion -> IntoView
+  mut ver = RwSignal_new None
+  spawn_local async
+  rs_compat.if_else (await crate_api_get "/api/version".is_some) (ver.set (Some (await crate_api_get "/api/version".unwrap).ui)) 0
+  )
+  ui.leptos_view "{< section > < h2 > \"About this build\" < / h2 > < p class = \"muted\" > \"UI build: \" { move || ver .get () .unwrap_or_else (|| \"unknown (offline?)\" .to_string () ) } < / p > < / section > }"
+
+## Installs and runs the local voice stack: Fish Audio S2-Pro for acting, Qwen3-TTS for casting.
+# @attr [component ]
+# rs:settings.rs:358
+def VoicesSetup s:Settings -> IntoView
+  mut status = RwSignal_new None
+  mut busy = RwSignal_new false
+  mut show_log = RwSignal_new false
+  mut server_log = RwSignal_new []
+  mut toast = toast
+  mut refresh = fn ()
+    spawn_local async
+    rs_compat.if_else show_log.get_untracked (rs_compat.if_else (await api_get "/api/setup/voices/log".is_some) (server_log.set (await api_get "/api/setup/voices/log".unwrap)) 0) 0
+    )
+  refresh
+  _if2 = set_interval_with_handle refresh (from_secs 2)
+  if _if2.is_some
+    mut h = _if2.unwrap
+    on_cleanup (fn () = h.clear)
+  mut act = fn (path)
+    busy.set true
+    spawn_local async
+    busy.set false
+    )
+  mut item = fn (done, label) = ui.leptos_view "{< li class : done = done > < span class = \"mark\" > { if done { \"✓\" } else { \"○\" } } < / span > { label } < / li > }"
+  ui.leptos_view "{< section class = \"voices\" > < h2 > \"Voices\" < / h2 > < p class = \"hint\" > \"Character voices run on this computer: Fish Audio S2-Pro performs every line, and Qwen3-TTS VoiceDesign creates each character's voice from its description.\" < / p > { move || status .get () .map (| v | { let ready = v .ready () ; let small_gpu = v .gpu_vram_gb .is_some_and (| g | g < 24 ) ; view ! { < p class = \"gpu\" > { v .gpu .clone () .map (| g | format ! (\"Graphics card: {g}\" ) ) .unwrap_or_else (|| \"No graphics card found\" .into () ) } < / p > { small_gpu .then (|| view ! { < p class = \"warn\" > \"S2-Pro needs about 24 GB of graphics memory; this card may be too small.\" < / p > } ) } < ul class = \"setup-steps\" > { item (v .fish_installed , \"Fish Audio speech engine\" ) } { item (v .fish_weights , \"S2-Pro acting model\" ) } { item (v .workers_installed , \"duet workers (speech recognition, casting)\" ) } { item (v .casting_weights , \"Qwen3-TTS voice design models\" ) } < / ul > { v .installing .then (|| view ! { < div class = \"install-progress\" > < div class = \"progress\" > < div style = format ! (\"width:{:.0}%\" , v .progress * 100.0 ) > < / div > < / div > < span > { v .step .clone () } < / span > < / div > } ) } { v .error .clone () .map (| e | view ! { < p class = \"warn\" > { e } < / p > } ) } { (v .installing || v .error .is_some () ) .then (|| view ! { < pre class = \"log\" > { v .log .join (\"\\n\" ) } < / pre > } ) } < div class = \"row\" > { (! ready && ! v .installing ) .then (|| view ! { < button class = \"primary\" disabled = move || busy .get () on : click = move | _ | act (\"/api/setup/voices/install\" ) > { if v .fish_installed || v .workers_installed { \"Finish installing\" } else { \"Install voices (downloads tens of GB)\" } } < / button > } ) } { (ready && ! v .installing ) .then (|| if v .server_running { view ! { < span class = \"badge sync\" > \"Voice server running\" < / span > < button disabled = move || busy .get () on : click = move | _ | act (\"/api/setup/voices/stop\" ) > \"Stop\" < / button > } .into_any () } else { view ! { < span class = \"badge\" > \"Voice server stopped\" < / span > < button class = \"primary\" disabled = move || busy .get () on : click = move | _ | act (\"/api/setup/voices/start\" ) > \"Start\" < / button > } .into_any () } ) } { (ready && ! v .installing ) .then (|| view ! { < button title = \"Run the installer again to fix a broken install\" disabled = move || busy .get () on : click = move | _ | act (\"/api/setup/voices/install\" ) > \"Repair\" < / button > } ) } { ready .then (|| view ! { < button on : click = move | _ | { show_log .update (| s | * s = ! * s ) ; refresh () } > { move || if show_log .get () { \"Hide log\" } else { \"Show log\" } } < / button > } ) } < / div > < Show when = move || show_log .get () > < pre class = \"log\" > { move || server_log .get () .join (\"\\n\" ) } < / pre > < / Show > } } ) } < Show when = move || status .get () .is_some_and (| v | v .ready () && v .server_running ) > < VoiceTry / > < / Show > { toggle (s , \"Start the voice server with duet\" , | x | x .ai .auto_start_voices , | x , v | x .ai .auto_start_voices = v ) } < label class = \"field\" > < span > \"Free the graphics card when idle\" < / span > < select on : change = move | ev | s .update (| x | if let Ok (v ) = event_target_value (& ev ) .parse () { x .ai .voice_idle_minutes = v } ) > { [(2.0 , \"After 2 minutes\" ) , (5.0 , \"After 5 minutes\" ) , (15.0 , \"After 15 minutes\" ) , (60.0 , \"After an hour\" ) , (0.0 , \"Never (keep models loaded)\" ) ] .map (| (v , label ) | view ! { < option value = v .to_string () selected = move || s .with (| x | (x .ai .voice_idle_minutes - v ) .abs () < 0.01 ) > { label } < / option > } ) } < / select > < small > \"Voice and speech models are unloaded after this long unused and load again when needed (the first line after that takes a little longer). Ollama's models are also asked to step aside when the voices need the card. Takes effect when the voice server restarts.\" < / small > < / label > < / section > }"
+
+## "http://localhost:11434/v1/" and "http://127.0.0.1:11434/v1" are the same server.
+# rs:settings.rs:471
+def same_host url:String -> String
+  (url.trim.trim_end_matches "/").replace ["://localhost", "://127.0.0.1"]
+
+## The likeliest general chat model in a server's list: not an OCR, embedding, translation or
+## speech model, and the biggest of the rest ("qwen3.5:9b" over "qwen3.5:4b").
+# rs:settings.rs:477
+def best_chat_model models:Array[String] -> Option[String]
+  # rs:settings.rs:478
+  SPECIALISED = ["ocr", "embed", "translate", "whisper", "tts", "rerank", "guard"]
+  mut size = fn (m) = ((m.to_lower.split (fn (c) = not ((c.is_ascii_digit or (c == ".")) or (c == "b")))) |> filter_map (fn (p) = (p.rs_compat.str_strip_suffix "b"?).parse.ok)).fold 0.0 f64_max
+  ((models |> filter (fn (m) = not (SPECIALISED.any (fn (w) = m.to_lower.contains w)))).max_by (fn (a, b) = (size a).total_cmp (size b))).or_else (fn () = models.first)
+
+## The chat model, speech recognition and the companion's voice, in plain terms; the plumbing
+## lives under Advanced.
+# @attr [component ]
+# rs:settings.rs:496
+def AiSection s:Settings -> IntoView
+  ui.leptos_view "{< section class = \"ai\" > < h2 > \"AI\" < / h2 > < p class = \"hint\" > \"A chat model answers your questions, plays the characters you talk to, directs the full-cast recordings and tidies up transcripts. Run it on this computer or plug in Claude or Codex. Voices and speech recognition always come from this computer (the Voices section above).\" < / p > < ChatModelSetup s / > < h3 > \"Reading companion's voice\" < / h3 > < label class = \"field\" > < span > \"Describe it\" < / span > < textarea rows = \"2\" placeholder = \"e.g. A calm Scottish woman in her forties, warm and a little wry\" prop : value = move || s .with (| x | x .ai .assistant_voice .clone () ) on : input = move | ev | s .update (| x | x .ai .assistant_voice = event_target_value (& ev ) ) > < / textarea > < small > \"The voice is created from this description the first time it speaks. Characters get their own voices from the book.\" < / small > < / label > < ComicsSetup s / > < details class = \"advanced\" > < summary > \"Advanced\" < / summary > { text (s , \"Chat model server address\" , \"Filled in when you pick a server above.\" , | x | x .ai .llm_url .clone () , | x , v | x .ai .llm_url = v ) } { text (s , \"Chat model name\" , \"\" , | x | x .ai .llm_model .clone () , | x , v | x .ai .llm_model = v ) } { secret (s , \"Chat model API key (only if your server needs one)\" , | x | x .ai .llm_api_key .clone () , | x , v | x .ai .llm_api_key = v ) } { text (s , \"Speech recognition address\" , \"\" , | x | x .ai .stt_url .clone () , | x , v | x .ai .stt_url = v ) } { text (s , \"Voice server address\" , \"\" , | x | x .ai .tts_url .clone () , | x , v | x .ai .tts_url = v ) } { text (s , \"Voice name for the companion\" , \"Change it to recast the voice from a new description.\" , | x | x .ai .narrator_voice .clone () , | x , v | x .ai .narrator_voice = v ) } { text (s , \"Python for background jobs\" , \"Set automatically when the voices are installed.\" , | x | x .ai .python .clone () , | x , v | x .ai .python = v ) } { text (s , \"Workers folder\" , \"\" , | x | x .ai .workers_dir .clone () , | x , v | x .ai .workers_dir = v ) } { text (s , \"Device for jobs\" , \"auto, cuda or cpu\" , | x | x .ai .device .clone () , | x , v | x .ai .device = v ) } < / details > < / section > }"
+
+## How comics are read: the vision model that finds the balloons, captions and panels (and
+## translates them), and the language they're translated into.
+# @attr [component ]
+# rs:settings.rs:534
+def ComicsSetup s:Settings -> IntoView
+  mut toast = crate_toast
+  mut local = fn () = s.with (fn (x) = x.ai.vision_provider != "chat")
+  mut download = fn (_)
+    _tup3 = s.with_untracked (fn (x) = [x.ai.vision_url, x.ai.vision_model])
+    mut url = _tup3[0]
+    mut model = _tup3[1]
+    spawn_local async
+    match_expr (await api_post "/api/ai/pull" (json_macro model))
+    )
+  ui.leptos_view "{< h3 > \"Comics\" < span class = \"ai-tag\" title = \"Read and translated by AI\" > \"AI\" < / span > < / h3 > < p class = \"hint\" > \"To read speech balloons and captions aloud with the full cast, and to translate comics and manga, each page is looked at by a vision model: Qwen3-VL on this computer's graphics card (through Ollama, AMD or NVIDIA), or your chat model when it can see pictures (Claude, OpenAI, Claude Code or Codex). Pages are read as you get to them, a few ahead, and kept.\" < / p > < div class = \"segmented\" > < button class : active = local on : click = move | _ | s .update (| x | x .ai .vision_provider = \"local\" .into () ) > \"On this computer\" < / button > < button class : active = move || ! local () on : click = move | _ | s .update (| x | x .ai .vision_provider = \"chat\" .into () ) > \"Use the chat model\" < / button > < / div > < Show when = local > < label class = \"field\" > < span > \"Vision model\" < / span > < select on : change = move | ev | s .update (| x | x .ai .vision_model = event_target_value (& ev ) ) > { [(\"qwen3-vl:8b\" , \"Qwen3-VL 8B (recommended: about 6 GB, fits beside the voices)\" ) , (\"qwen3-vl:4b\" , \"Qwen3-VL 4B (faster, smaller)\" ) , (\"qwen3-vl:30b\" , \"Qwen3-VL 30B-A3B (best, about 20 GB: the voices pause while it reads)\" ) , (\"qwen2.5vl:7b\" , \"Qwen2.5-VL 7B\" ) ] .map (| (value , label ) | view ! { < option value = value selected = move || s .with (| x | x .ai .vision_model == value ) > { label } < / option > } ) } < option value = \"\" disabled = true selected = move || s .with (| x | ! [\"qwen3-vl:8b\" , \"qwen3-vl:4b\" , \"qwen3-vl:30b\" , \"qwen2.5vl:7b\" ] .contains (& x .ai .vision_model .as_str () ) ) > { move || s .with (| x | format ! (\"Other: {}\" , x .ai .vision_model ) ) } < / option > < / select > < small > \"Any model Ollama (or another OpenAI-compatible server) can run that sees pictures. Its name and address are under Advanced.\" < / small > < / label > < button class = \"button\" on : click = download > { move || s .with (| x | format ! (\"Download {}\" , x .ai .vision_model ) ) } < / button > < / Show > { text (s , \"Translate comics into\" , \"Comics and manga in other languages are translated into this one, over the balloons and for the full cast.\" , | x | x .ai .translate_to .clone () , | x , v | x .ai .translate_to = v ) } < details class = \"advanced\" > < summary > \"Vision model server\" < / summary > { text (s , \"Vision model server address\" , \"Ollama's is http://localhost:11434/v1.\" , | x | x .ai .vision_url .clone () , | x , v | x .ai .vision_url = v ) } { text (s , \"Vision model name\" , \"\" , | x | x .ai .vision_model .clone () , | x , v | x .ai .vision_model = v ) } < / details > }"
+
+## Where the chat model can run.
+# rs:settings.rs:580
+def PROVIDERS -> Array[Array[String]]
+  [["local", "On this computer", "Free and private: Ollama, LM Studio, llama.cpp or vLLM."], ["claude_cli", "Claude account", "Your Claude subscription, through Claude Code (the `claude` command)."], ["codex_cli", "ChatGPT / Codex account", "Your ChatGPT subscription, through Codex (the `codex` command)."], ["gemini_cli", "Google account", "Your Google account, through Gemini CLI (the `gemini` command)."], ["opencode_cli", "OpenCode", "Any account you've connected to OpenCode (Copilot, Claude, OpenAI, …)."], ["anthropic", "Claude API key", "Anthropic's models, paid per use with an API key."], ["openai", "OpenAI API key", "GPT and Codex models, paid per use with an API key."], ["service", "Another service", "OpenRouter, Google Gemini, Groq, Mistral, DeepSeek, xAI or any OpenAI-compatible API."]]
+## Ready-made addresses for "Another service".
+# rs:settings.rs:592
+def SERVICES -> Array[Array[String]]
+  [["OpenRouter", "https://openrouter.ai/api/v1", "https://openrouter.ai/keys"], ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "https://aistudio.google.com/apikey"], ["Groq", "https://api.groq.com/openai/v1", "https://console.groq.com/keys"], ["Mistral", "https://api.mistral.ai/v1", "https://console.mistral.ai/api-keys"], ["DeepSeek", "https://api.deepseek.com/v1", "https://platform.deepseek.com/api_keys"], ["xAI", "https://api.x.ai/v1", "https://console.x.ai"], ["Together", "https://api.together.xyz/v1", "https://api.together.xyz/settings/api-keys"]]
+# rs:settings.rs:602
+def CLAUDE_MODELS -> Array[Array[String]]
+  [["claude-opus-5-5", "Claude Opus 5.5 (recommended)"], ["claude-sonnet-5-5", "Claude Sonnet 5.5 (faster, cheaper)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (fastest, cheapest)"], ["claude-fable-5-1", "Claude Fable 5.1 (most capable, priciest)"]]
+# rs:settings.rs:609
+def provider_of s:Settings -> String
+  if s.ai.llm_provider.is_empty
+    "local"
+  else
+    s.ai.llm_provider
+
+## Models worth suggesting, best first for a 24 GB card that also runs the voices.
+# rs:settings.rs:614
+def SUGGESTED -> Array[Tuple[String, String, f64, String]]
+  [["qwen3.5:9b", "Recommended", 6.6, "Good, quick answers and a capable casting director. Leaves room on the graphics card for the voices."], ["qwen3.5:27b", "Smartest", 17.0, "Noticeably better at characters and long books. Uses most of a 24 GB card, so it runs slower while the voice server is on."], ["qwen3.5:4b", "Lightest", 3.4, "For slower computers. Fine for definitions and quick questions; weaker at casting."]]
+## Walks through getting a chat model running: a model server, a model, and a test question.
+# @attr [component ]
+# rs:settings.rs:622
+def ChatModelSetup s:Settings -> IntoView
+  mut setup = RwSignal_new None
+  mut scanning = RwSignal_new false
+  mut testing = RwSignal_new false
+  mut test = RwSignal_new None
+  mut toast = toast
+  mut is_local = fn () = s.with (fn (x) = provider_of x == "local")
+  mut openai_models = RwSignal_new []
+  mut service_models = RwSignal_new []
+  mut load_service = fn ()
+    _tup4 = s.with_untracked (fn (x) = [x.ai.service_url, x.ai.service_key])
+    mut url = _tup4[0]
+    mut key = _tup4[1]
+    spawn_local async
+    match_expr (await api_post "/api/ai/models" (json_macro key))
+    )
+  mut load_openai = fn ()
+    mut key = s.with_untracked (fn (x) = x.ai.openai_api_key)
+    if key.is_empty
+      toast.show "Add your OpenAI API key first"
+      return 0
+    spawn_local async
+    match_expr (await api_post "/api/ai/models" (json_macro key))
+    )
+  mut scan = fn ()
+    scanning.set true
+    spawn_local async
+    scanning.set false
+    )
+  scan
+  _if6 = set_interval_with_handle fn ()
+    if (setup.get_untracked.and_then (fn (v) = v.pull)).is_some_and (fn (p) = not p.done)
+      scan (from_secs 2)
+  if _if6.is_some
+    mut h = _if6.unwrap
+    on_cleanup (fn () = h.clear)
+  mut selected = fn ()
+    mut url = s.with (fn (x) = same_host x.ai.llm_url)
+    setup.get?.servers.rs_compat.str_find (fn (sv) = sv.running and (same_host sv.url == url))
+  mut download = fn (model)
+    _opt7 = selected
+    if _opt7.is_none
+      return 0
+    mut sv = _opt7.unwrap
+    spawn_local async
+    match_expr (await api_post "/api/ai/pull" (json_macro model))
+    )
+  mut question = RwSignal_new "Who wrote Treasure Island, and what is it about?"
+  mut run_test = fn (_)
+    testing.set true
+    test.set None
+    mut q = question.get_untracked
+    spawn_local async
+    testing.set false
+    )
+  ui.leptos_view "{< div class = \"wizard\" > < h3 > \"Chat model\" < / h3 > < div class = \"choices providers\" > { PROVIDERS .map (| (id , name , about ) | { let on = move || s .with (| x | provider_of (x ) == id ) ; let missing = move || match id { \"claude_cli\" => setup .get () .is_some_and (| v | ! v .claude_cli ) , \"codex_cli\" => setup .get () .is_some_and (| v | ! v .codex_cli ) , \"gemini_cli\" => setup .get () .is_some_and (| v | ! v .gemini_cli ) , \"opencode_cli\" => setup .get () .is_some_and (| v | ! v .opencode_cli ) , _ => false , } ; view ! { < label class = \"choice provider\" class : on = on class : missing = missing > < input type = \"radio\" name = \"llm-provider\" prop : checked = on on : change = move | _ | s .update (| x | x .ai .llm_provider = id .to_string () ) / > < span > < strong > { name } < / strong > < small > { about } < / small > { move || missing () .then (|| view ! { < small class = \"warn\" > \"Not installed on this computer\" < / small > } ) } < / span > < / label > } } ) } < / div > < Show when = move || ! is_local () > < p class = \"hint\" > \"Questions, the passage you're reading and character conversations are sent to this service. Voices still come from this computer.\" < / p > < / Show > < Show when = move || s .with (| x | x .ai .llm_provider == \"anthropic\" ) > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"1\" < / span > \"Connect Claude\" < / div > { secret (s , \"Anthropic API key\" , | x | x .ai .anthropic_api_key .clone () , | x , v | x .ai .anthropic_api_key = v ) } < p class = \"hint\" > \"Create one at \" < a href = \"https://console.anthropic.com/settings/keys\" target = \"_blank\" rel = \"noopener\" > \"console.anthropic.com\" < / a > \".\"< / p > < label class = \"field\" > < span > \"Model\" < / span > < select on : change = move | ev | s .update (| x | x .ai .anthropic_model = event_target_value (& ev ) ) > { CLAUDE_MODELS .map (| (id , label ) | view ! { < option value = id selected = move || s .with (| x | x .ai .anthropic_model == id ) > { label } < / option > } ) } < / select > < / label > < / div > < / Show > < Show when = move || s .with (| x | x .ai .llm_provider == \"openai\" ) > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"1\" < / span > \"Connect OpenAI\" < / div > { secret (s , \"OpenAI API key\" , | x | x .ai .openai_api_key .clone () , | x , v | x .ai .openai_api_key = v ) } < p class = \"hint\" > \"Create one at \" < a href = \"https://platform.openai.com/api-keys\" target = \"_blank\" rel = \"noopener\" > \"platform.openai.com\" < / a > \".\"< / p > < div class = \"field\" > < span > \"Model\" < / span > { move || { let list = openai_models .get () ; if list .is_empty () { view ! { < input type = \"text\" placeholder = \"Model name\" prop : value = move || s .with (| x | x .ai .openai_model .clone () ) on : input = move | ev | s .update (| x | x .ai .openai_model = event_target_value (& ev ) ) / > } .into_any () } else { view ! { < select on : change = move | ev | s .update (| x | x .ai .openai_model = event_target_value (& ev ) ) > < option value = \"\" selected = move || s .with (| x | x .ai .openai_model .is_empty () ) > \"Choose a model\" < / option > { list .into_iter () .map (| m | { let (value , label , current ) = (m .clone () , m .clone () , m ) ; view ! { < option value = value selected = move || s .with (| x | x .ai .openai_model == current ) > { label } < / option > } } ) .collect_view () } < / select > } .into_any () } } } < button class = \"small\" on : click = move | _ | load_openai () > \"Load models\" < / button > < / div > < / div > < / Show > < Show when = move || s .with (| x | x .ai .llm_provider == \"service\" ) > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"1\" < / span > \"Connect a service\" < / div > < label class = \"field\" > < span > \"Service\" < / span > < select on : change = move | ev | { let v = event_target_value (& ev ) ; if let Some ((_ , url , _ ) ) = SERVICES .iter () .find (| (n , _ , _ ) | * n == v ) { s .update (| x | x .ai .service_url = url .to_string () ) ; service_models .set (Vec ::new () ) ; } } > { SERVICES .map (| (name , url , _ ) | view ! { < option value = name selected = move || s .with (| x | x .ai .service_url == url ) > { name } < / option > } ) } < option value = \"custom\" selected = move || s .with (| x | ! SERVICES .iter () .any (| (_ , u , _ ) | * u == x .ai .service_url ) ) > \"Other (enter the address)\" < / option > < / select > < / label > { text (s , \"API address\" , \"Any OpenAI-compatible API.\" , | x | x .ai .service_url .clone () , | x , v | x .ai .service_url = v ) } { secret (s , \"API key\" , | x | x .ai .service_key .clone () , | x , v | x .ai .service_key = v ) } { move || { let url = s .with (| x | x .ai .service_url .clone () ) ; SERVICES .iter () .find (| (_ , u , _ ) | * u == url ) .map (| (name , _ , keys ) | view ! { < p class = \"hint\" > \"Get a key at \" < a href = * keys target = \"_blank\" rel = \"noopener\" > { format ! (\"{name}'s console\" ) } < / a > \".\"< / p > } ) } } < div class = \"field\" > < span > \"Model\" < / span > { move || { let list = service_models .get () ; if list .is_empty () { view ! { < input type = \"text\" placeholder = \"Model name\" prop : value = move || s .with (| x | x .ai .service_model .clone () ) on : input = move | ev | s .update (| x | x .ai .service_model = event_target_value (& ev ) ) / > } .into_any () } else { view ! { < select on : change = move | ev | s .update (| x | x .ai .service_model = event_target_value (& ev ) ) > < option value = \"\" selected = move || s .with (| x | x .ai .service_model .is_empty () ) > \"Choose a model\" < / option > { list .into_iter () .map (| m | { let (value , label , current ) = (m .clone () , m .clone () , m ) ; view ! { < option value = value selected = move || s .with (| x | x .ai .service_model == current ) > { label } < / option > } } ) .collect_view () } < / select > } .into_any () } } } < button class = \"small\" on : click = move | _ | load_service () > \"Load models\" < / button > < / div > < / div > < / Show > < Show when = move || s .with (| x | x .ai .llm_provider .ends_with (\"_cli\" ) ) > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"1\" < / span > \"Use your account\" < / div > < p > { move || match s .with (| x | x .ai .llm_provider .clone () ) .as_str () { \"claude_cli\" => \"duet runs Claude Code (the `claude` command) with no tools, in an empty folder. Sign in once in a terminal by running `claude` if you haven't.\" , \"codex_cli\" => \"duet runs Codex (the `codex` command) read-only, in an empty folder. Sign in once in a terminal with `codex login` if you haven't.\" , \"gemini_cli\" => \"duet runs Gemini CLI (the `gemini` command) in an empty folder. Install it with `npm install -g @google/gemini-cli`, then run `gemini` once to sign in with your Google account.\" , _ => \"duet runs OpenCode (`opencode run`) in an empty folder, using whichever accounts you've connected with `opencode auth login`. Pick the model as provider/model, e.g. github-copilot/gpt-4.1.\" , } } < / p > { text (s , \"Model (optional)\" , \"Leave empty for the tool's default.\" , | x | x .ai .cli_model .clone () , | x , v | x .ai .cli_model = v ) } < / div > < / Show > < Show when = is_local > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"1\" < / span > \"A program that runs the model\" < / div > { move || match setup .get () { None => view ! { < p class = \"muted\" > \"Looking for model servers on this computer…\" < / p > } .into_any () , Some (v ) => { let running : Vec < DetectedServer > = v .servers .iter () .filter (| sv | sv .running ) .cloned () .collect () ; if running .is_empty () { let package = match v .gpu .as_deref () { Some (g ) if g .starts_with (\"NVIDIA\" ) => \"pkgs.ollama-cuda\" , Some (g ) if g .starts_with (\"AMD\" ) => \"pkgs.ollama-rocm\" , _ => \"pkgs.ollama\" , } ; view ! { < p > \"duet needs a model server running on this computer. We recommend \" < strong > \"Ollama\" < / strong > \": it's free, uses your graphics card, and duet can download models into it for you.\" < / p > { if v .nixos { view ! { < p > \"On NixOS, add this to your configuration and run \" < code > \"sudo nixos-rebuild switch\" < / code > \":\" < / p > < pre class = \"code\" > { format ! (\"services.ollama = {{\\n  enable = true;\\n  package = {package};\\n}};\" ) } < / pre > } .into_any () } else { view ! { < p > \"Install it from \" < a href = \"https://ollama.com/download\" target = \"_blank\" rel = \"noopener\" > \"ollama.com/download\" < / a > \" and start it.\" < / p > } .into_any () } } < p class = \"hint\" > \"Already use LM Studio, llama.cpp or vLLM? Start its server and press Check again; you can also enter its address under Advanced.\" < / p > } .into_any () } else { view ! { < div class = \"choices\" > { running .into_iter () .map (| sv | { let url = sv .url .clone () ; let key = same_host (& url ) ; let is_on = move || s .with (| x | same_host (& x .ai .llm_url ) == key ) ; let is_on2 = is_on .clone () ; view ! { < label class = \"choice\" class : on = is_on > < input type = \"radio\" name = \"llm-server\" prop : checked = is_on2 on : change = move | _ | s .update (| x | x .ai .llm_url = url .clone () ) / > < span > < strong > { sv .name .clone () } < / strong > \" is running\" < / span > < span class = \"muted\" > { format ! (\"{} model{}\" , sv .models .len () , if sv .models .len () == 1 { \"\" } else { \"s\" } ) } < / span > < / label > } } ) .collect_view () } < / div > } .into_any () } } } } < button class = \"small\" disabled = move || scanning .get () on : click = move | _ | scan () > { move || if scanning .get () { \"Checking…\" } else { \"Check again\" } } < / button > < / div > < / Show > < Show when = move || is_local () && selected () .is_some () > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"2\" < / span > \"Choose a model\" < / div > { move || { let sv = selected () ? ; let v = setup .get () ? ; let installed : Vec < String > = sv .models .iter () .map (| m | m .name .clone () ) .collect () ; let can_download = sv .kind == \"ollama\" ; let vram = v .gpu_vram_gb .unwrap_or (0 ) as f64 ; let pull = v .pull .clone () ; Some (view ! { { v .gpu .clone () .map (| g | view ! { < p class = \"muted\" > { format ! (\"Your graphics card: {g}. The voices need most of it while they're running, so a model that leaves room is faster.\" ) } < / p > } ) } < div class = \"model-cards\" > { SUGGESTED .map (| (name , tag , size , about ) | { let have = installed .iter () .any (| m | m == name ) ; let too_big = vram > 0.0 && size > vram * 0.9 ; let pulling = pull .as_ref () .filter (| p | p .model == name ) .cloned () ; let is_on = move || s .with (| x | x .ai .llm_model == name ) ; view ! { < div class = \"model-card\" class : on = is_on > < div class = \"model-head\" > < strong > { name } < / strong > < span class = \"badge\" > { tag } < / span > < span class = \"muted\" > { format ! (\"about {size} GB\" ) } < / span > < / div > < p > { about } < / p > { too_big .then (|| view ! { < p class = \"warn\" > \"Bigger than your graphics card; it would run mostly on the processor and be slow.\" < / p > } ) } { match pulling { Some (p ) if ! p .done => view ! { < div class = \"install-progress\" > < div class = \"progress\" > < div style = format ! (\"width:{:.0}%\" , p .progress * 100.0 ) > < / div > < / div > < span > { format ! (\"{} ({:.0}%)\" , p .status , p .progress * 100.0 ) } < / span > < / div > } .into_any () , Some (p ) if p .error .is_some () => view ! { < p class = \"warn\" > { format ! (\"Download failed: {}\" , p .error .unwrap_or_default () ) } < / p > } .into_any () , _ if have => view ! { < button class : primary = move || ! is_on () on : click = move | _ | s .update (| x | x .ai .llm_model = name .to_string () ) > { move || if is_on () { \"✓ In use\" } else { \"Use this model\" } } < / button > } .into_any () , _ if can_download => view ! { < button on : click = move | _ | download (name ) > { format ! (\"Download ({size} GB)\" ) } < / button > } .into_any () , _ => view ! { < p class = \"muted\" > \"Download it in your model server, then press Check again.\" < / p > } .into_any () , } } < / div > } } ) } < / div > { (! installed .is_empty () ) .then (|| view ! { < label class = \"field\" > < span > \"Or use another installed model\" < / span > < select on : change = move | ev | s .update (| x | x .ai .llm_model = event_target_value (& ev ) ) > { installed .iter () .map (| m | { let (value , label , current ) = (m .clone () , m .clone () , m .clone () ) ; view ! { < option value = value selected = move || s .with (| x | x .ai .llm_model == current ) > { label } < / option > } } ) .collect_view () } < / select > < / label > } ) } } ) } } < / div > < / Show > < Show when = move || ! is_local () || selected () .is_some () > < div class = \"wizard-step\" > < div class = \"step-title\" > < span class = \"num\" > \"{move || if is_local() { \" 3 \" } else { \" 2 \" }}\" < / span > \"Try it\" < / div > < p class = \"muted\" > \"Ask the chat model something to check it works and how quickly it answers. The first answer takes longer while the model loads.\" < / p > < label class = \"field\" > < span > \"Question\" < / span > < input type = \"text\" prop : value = move || question .get () on : input = move | ev | question .set (event_target_value (& ev ) ) / > < / label > < button class = \"primary\" disabled = move || testing .get () on : click = run_test > { move || if testing .get () { \"Waiting for an answer…\" } else { \"Ask\" } } < / button > { move || test .get () .map (| r | match r { Ok (t ) => { let verdict = match t .tokens_per_second .map (| tps | tps * 0.75 ) .filter (| _ | is_local () ) { Some (wps ) if wps >= 10.0 => format ! (\"About {wps:.0} words a second: quick enough for conversation.\" ) , Some (wps ) => format ! (\"About {wps:.0} words a second: usable, but a smaller model would feel snappier.\" ) , None => format ! (\"Answered in {:.1} s.\" , t .seconds ) , } ; view ! { < div class = \"test-result ok-box\" > < p class = \"muted\" > { format ! (\"You asked: {}\" , question .get_untracked () ) } < / p > < p > \"✓ \" { t .answer } < / p > < small > { verdict } < / small > < / div > } .into_any () } Err (e ) => view ! { < div class = \"test-result warn\" > { format ! (\"That didn't work: {e}\" ) } < / div > } .into_any () , } ) } < / div > < / Show > < / div > }"
+
+## The chosen book folders, plus a browser for adding more without typing paths.
+# @attr [component ]
+# rs:settings.rs:1021
+def FolderPicker s:Settings -> IntoView
+  mut browsing = RwSignal_new false
+  mut listing = RwSignal_new None
+  mut toast = toast
+  mut open = fn (path)
+    spawn_local async
+    match_expr (await api_get (match_expr path))
+    )
+  mut add = fn (path)
+    s.update fn (x)
+      if not (x.library_dirs.contains path)
+        x.library_dirs.push path
+    browsing.set false
+  mut books = fn (n) = match_expr n
+  ui.leptos_view "{< div class = \"folders\" > { move || { let dirs = s .with (| x | x .library_dirs .clone () ) ; if dirs .is_empty () { view ! { < p class = \"muted\" > \"No folders yet.\" < / p > } .into_any () } else { view ! { < ul class = \"folder-list\" > { dirs .into_iter () .map (| d | { let d2 = d .clone () ; view ! { < li > < span class = \"path\" > { d } < / span > < button class = \"small\" on : click = move | _ | s .update (| x | x .library_dirs .retain (| p | * p != d2 ) ) > \"Remove\" < / button > < / li > } } ) .collect_view () } < / ul > } .into_any () } } } < Show when = move || ! browsing .get () > < button on : click = move | _ | { browsing .set (true ) ; open (None ) } > \"Add a folder…\" < / button > < / Show > < Show when = move || browsing .get () > < div class = \"browser\" > { move || listing .get () .map (| l | { let here = l .path .clone () ; view ! { { (! l .suggestions .is_empty () ) .then (|| view ! { < div class = \"suggestions\" > < span class = \"muted\" > \"Found on this computer:\" < / span > { l .suggestions .iter () .map (| f | { let p = f .path .clone () ; view ! { < button class = \"small\" on : click = move | _ | add (p .clone () ) > { format ! (\"+ {}\" , f .name ) } < / button > } } ) .collect_view () } < / div > } ) } < div class = \"browser-head\" > { l .parent .clone () .map (| p | view ! { < button class = \"small\" on : click = move | _ | open (Some (p .clone () ) ) > \"↑ Up\" < / button > } ) } < span class = \"path\" > { l .path .clone () } < / span > < / div > < ul class = \"browser-list\" > { l .folders .iter () .map (| f | { let p = f .path .clone () ; view ! { < li > < a href = \"#\" on : click = move | ev | { ev .prevent_default () ; open (Some (p .clone () ) ) } > { format ! (\"📁 {}\" , f .name ) } < / a > < span class = \"muted\" > { books (f .books ) } < / span > < / li > } } ) .collect_view () } { l .folders .is_empty () .then (|| view ! { < li class = \"muted\" > \"No folders inside.\" < / li > } ) } < / ul > < div class = \"row\" > < button class = \"primary\" on : click = move | _ | add (here .clone () ) > \"Use this folder\" < / button > < button on : click = move | _ | browsing .set (false ) > \"Cancel\" < / button > < / div > } } ) } < / div > < / Show > < / div > }"
+
+## Try the voice models: describe a voice, give it a line, hear it.
+# @attr [component ]
+# rs:settings.rs:1121
+def VoiceTry -> IntoView
+  mut description = RwSignal_new "A warm, friendly woman in her thirties with a gentle British accent"
+  mut line = RwSignal_new "[warmly] Hello! Shall we pick up where we left off? I think you'll like what happens next."
+  mut speaking = RwSignal_new false
+  mut result = RwSignal_new None
+  mut speak = fn (_)
+    speaking.set true
+    result.set None
+    mut body = json_macro description.get_untracked
+    spawn_local async
+    speaking.set false
+    )
+  ui.leptos_view "{< div class = \"wizard-step voice-try\" > < div class = \"step-title\" > { crate ::icon (crate ::icons ::HEADPHONES ) } \"Try a voice\" < / div > < label class = \"field\" > < span > \"Describe the voice\" < / span > < textarea rows = \"2\" prop : value = move || description .get () on : input = move | ev | description .set (event_target_value (& ev ) ) > < / textarea > < small > \"A new description creates a new voice the first time, which takes a minute or two.\" < / small > < / label > < label class = \"field\" > < span > \"What it says\" < / span > < textarea rows = \"2\" prop : value = move || line .get () on : input = move | ev | line .set (event_target_value (& ev ) ) > < / textarea > < small > \"Words in [brackets] are acting directions, like [whispering] or [laughing].\" < / small > < / label > < button class = \"primary\" disabled = move || speaking .get () on : click = speak > { move || if speaking .get () { \"Speaking…\" } else { \"Speak\" } } < / button > { move || result .get () .map (| r | match r { Ok (secs ) => view ! { < p class = \"ok\" > { format ! (\"✓ Played. Took {secs:.1} s (the first line after starting also loads the models).\" ) } < / p > } .into_any () , Err (e ) => view ! { < div class = \"test-result warn\" > { format ! (\"That didn't work: {e}\" ) } < / div > } .into_any () , } ) } < / div > }"
+

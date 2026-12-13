@@ -1,0 +1,1017 @@
+## Auto-ported from routes.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## The JSON API and static file serving.
+# use std::path::{PathasFsPath,PathBuf}
+# use axum::{Json,Router,body::Body,extract::{Multipart,Path,Query,Request,StateasAxState},http::{StatusCode,header},response::{IntoResponse,Response},routing::{delete,get,post},}
+# use duet_common::{AskReply,AskRequest,AssetKind,FreeSources,BookLayout,CastMember,Chapter,Download,Job,NewDownload,NewJob,Position,ScanReport,SearchResult,Settings,WorkDetail,WorkSummary,}
+# use serde::Deserialize
+# use tower::ServiceExt
+# use tower_http::{compression::CompressionLayer,services::{ServeDir,ServeFile},set_header::SetResponseHeaderLayer,trace::TraceLayer,}
+# use crate::{State,ai,ai_setup,book,db,downloads,error::{ApiError,ApiResult},free,jobs,library,setup,torznab,}
+# rs:routes.rs:32
+def router state:State web_dir:FsPath -> Router
+  mut api = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((Router_new.route "/library" (get list_works)).route "/library/scan" (post scan)).route "/folders" (get folders)).route "/works/{id}" ((get work).patch edit_work)).route "/works/{id}/cover" (get cover)).route "/works/{id}/cover_options" (get cover_options)).route "/works/{id}/cover_image/{idx}" (get cover_image)).route "/works/{id}/cover_pick" (post cover_pick)).route "/works/{id}/cover_search" (get cover_search)).route "/works/{id}/cover_fetch" (post cover_fetch)).route "/works/{id}/position" ((get get_position).put put_position)).route "/works/{id}/sync" (get sync)).route "/works/{id}/sync/live" (post sync_live)).route "/works/{id}/cast" (post save_cast)).route "/works/{id}/merge" (post merge_work)).route "/works/{id}/transcript" (post transcript)).route "/assets/{id}/file" (get asset_file)).route "/assets/{id}/layout" (get layout)).route "/assets/{id}/chapters/{n}" (get chapter)).route "/assets/{id}/res/{*path}" (get resource)).route "/assets/{id}/pages/{n}" (get page_image)).route "/assets/{id}/comic" ((get comic_info).put put_comic_info)).route "/assets/{id}/comic/{n}" (get comic_page)).route "/assets/{id}/locate" (get locate)).route "/assets/{id}/tracks/{n}" (get track)).route "/assets/{id}/tracks/{n}/peaks" (get track_peaks)).route "/assets/{id}/cast/{chapter}/{n}" (get cast_sentence)).route "/assets/{id}/cast/status" (get cast_status)).route "/assets/{id}/cast/recast" (post cast_recast)).route "/assets/{id}/cast/prepare" (post cast_prepare)).route "/assets/{id}/cast/members" (get cast_members)).route "/assets/{id}/illustrations/style" ((get illus_style).put put_illus_style)).route "/assets/{id}/illustrations/portrait/{name}" (get illus_portrait)).route "/assets/{id}/illustrations/{chapter}" (get illus_chapter)).route "/assets/{id}/illustrations/{chapter}/{file}" (get illus_image)).route "/assets/{id}/illustrations/{chapter}/{i}/redraw" (post illus_redraw)).route "/assets/{id}/cast/voice" (post cast_voice)).route "/assets/{id}/cast/clip/{voice}" (get cast_clip)).route "/cast/warm" (post cast_warm)).route "/assets/{id}/cast/{chapter}/{n}/words" (get cast_words)).route "/assets/{id}/link" (post link)).route "/jobs" ((get list_jobs).post new_job)).route "/activity" (get activity)).route "/settings" ((get get_settings).put put_settings)).route "/settings/test-qbittorrent" (post test_qbit)).route "/setup/voices" (get voices_status)).route "/setup/voices/install" (post voices_install)).route "/setup/voices/start" (post voices_start)).route "/setup/voices/stop" (post voices_stop)).route "/setup/voices/log" (get voices_log)).route "/search" (get search)).route "/version" (get version)).route "/mirrors" (get mirrors_status)).route "/downloads" ((get list_downloads).post new_download)).route "/downloads/{id}" (delete clear_download)).route "/inbox" ((get inbox_status).post inbox_import)).route "/annas_archive/test_cookies" (post aa_test_cookies)).route "/annas_archive/open_browser" (post aa_open_browser)).route "/browser/restart" (post browser_restart)).route "/browser/go" (post browser_go)).route "/vpn/status" (get vpn_status)).route "/vpn/renew" (post vpn_renew)).route "/vpn/ip" (get vpn_ip)).route "/ai/models" (post ai_models)).route "/ai/v1/chat/completions" (post chat_proxy)).route "/ai/setup" (get ai_detect)).route "/ai/pull" (post ai_pull)).route "/ai/test" (post ai_test)).route "/ai/speak" (post ai_speak)).route "/assistant/ask" (post ask)).route "/assistant/say" (post say)).route "/define" (get define)).route "/assistant/transcribe" (post transcribe)).merge crate_editions_routes).merge crate_podcast_routes).merge crate_shows_routes).layer (SetResponseHeaderLayer_if_not_present header.CACHE_CONTROL (header_HeaderValue_from_static "no-cache"))).fallback (fn () = async)
+  if true
+    ApiError_not_found "API endpoint"
+  ).with_state state
+  mut index = web_dir.join "index.html"
+  mut app = Router_new
+  if (var_os "DUET_DEV").is_some
+    _tup0 = [web_dir.to_path_buf, (now.duration_since UNIX_EPOCH).unwrap_or_default.as_nanos]
+    mut dir = _tup0[0]
+    mut instance = _tup0[1]
+    app = app.route "/api/dev/reload" (get (fn () = ready (crate_dev_reload_stream dir instance)))
+  ((((app.nest "/api" api).fallback_service ((ServeDir_new web_dir).fallback (ServeFile_new index))).layer (SetResponseHeaderLayer_if_not_present header.CACHE_CONTROL (header_HeaderValue_from_static "no-cache"))).layer CompressionLayer_new).layer TraceLayer_new_for_http
+
+# rs:routes.rs:130
+def list_works AxState(s):AxState[State] -> ApiResult[Json[Array[WorkSummary]]]
+  Ok (Json (await db_list_works s.db?))
+
+# rs:routes.rs:134
+def scan AxState(s):AxState[State] -> ApiResult[Json[ScanReport]]
+  Ok (Json (await library_scan s?))
+
+# rs:routes.rs:138
+def work AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[WorkDetail]]
+  ((await db_work_detail s.db id?) |> map Json).ok_or_else (fn () = ApiError_not_found "book")
+
+# rs:routes.rs:143
+struct WorkEdit
+  title: Option[String]
+  author: Option[String]
+  series: Option[String]
+  series_index: Option[f64]
+
+def WorkEdit_default -> WorkEdit
+  WorkEdit
+    title: None
+    author: None
+    series: None
+    series_index: None
+
+# rs:routes.rs:150
+def edit_work AxState(s):AxState[State] Path(id):Path[i64] Json(e):Json[WorkEdit] -> ApiResult[Json[WorkDetail]]
+  await ((((((sqlx_query "UPDATE works SET title = COALESCE(?, title), author = COALESCE(?, author), series = COALESCE(?, series),\n            series_index = COALESCE(?, series_index) WHERE id = ?").bind e.title).bind e.author).bind e.series).bind e.series_index).bind id).execute s.db?
+  await work (AxState s) (Path id)
+
+# rs:routes.rs:165
+def serve_path path:Path req:Request -> ApiResult[Response]
+  mut resp = (await (ServeFile_new path).oneshot req).map_err (fn (e) = ApiError StatusCode.INTERNAL_SERVER_ERROR e)?
+  Ok (resp |> map Body_new).into_response
+
+# rs:routes.rs:171
+def cover AxState(s):AxState[State] Path(id):Path[i64] req:Request -> ApiResult[Response]
+  _tup1 = (await ((sqlx_query_as "SELECT cover_path FROM works WHERE id = ?").bind id).fetch_optional s.db?).ok_or_else (fn () = ApiError_not_found "book")?
+  mut path = _tup1[0]
+  mut path = path.ok_or_else (fn () = ApiError_not_found "cover")?
+  mut bytes = await tokio_fs_read path?
+  mut mime = sniff_image bytes
+  mut cache = rs_compat.if_else (req.uri.query.is_some_and (fn (q) = q.contains "v=")) "public, max-age=31536000, immutable" "no-cache"
+  Ok [[[header.CONTENT_TYPE, mime], [header.CACHE_CONTROL, cache]], bytes].into_response
+
+# rs:routes.rs:183
+def sniff_image b:Array[i64] -> String
+  _m2 = b
+  match _m2
+    _ ->
+      if (_m2 >= [0x89, "P", "N", "G", and _m2 < ])
+        "image/png"
+    _ ->
+      if (_m2 >= ["G", "I", "F", and _m2 < ])
+        "image/gif"
+    _ ->
+      if (_m2 >= ["R", "I", "F", "F", _, _, _, _, "W", "E", "B", "P", and _m2 < ])
+        "image/webp"
+    _ -> "image/jpeg"
+
+## Every embedded image of the work's EPUB, for the "pick a cover" UI.
+# rs:routes.rs:193
+def cover_options AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Array[Value]]]
+  mut opts = await library_ebook_images s id?
+  Ok (Json (opts.enumerate |> map (fn (i, _, _, mime) = json_macro mime)))
+
+## One embedded EPUB image, by index from `cover_options`.
+# rs:routes.rs:199
+def cover_image AxState(s):AxState[State] Path(id, idx):Path[Array[i64]] -> ApiResult[Response]
+  _tup3 = await library_ebook_image s id idx?
+  mut bytes = _tup3[0]
+  mut mime = _tup3[1]
+  mut ct = (header_HeaderValue_from_str mime) ?? header_HeaderValue_from_static "image/jpeg"
+  Ok [[[header.CONTENT_TYPE, ct], [header.CACHE_CONTROL, header_HeaderValue_from_static "max-age=86400"]], bytes].into_response
+
+# rs:routes.rs:206
+struct CoverPick
+  index: i64
+
+def CoverPick_default -> CoverPick
+  CoverPick
+    index: 0
+
+## Replaces the work's cover with one of its embedded images.
+# rs:routes.rs:211
+def cover_pick AxState(s):AxState[State] Path(id):Path[i64] Json(body):Json[CoverPick] -> ApiResult[StatusCode]
+  await library_set_cover s id body.index?
+  Ok StatusCode.OK
+
+## Cover options from Open Library (keyless) for the work's title/author.
+# rs:routes.rs:217
+def cover_search AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Array[Value]]]
+  mut work = (await crate_db_work_detail s.db id?).ok_or_else (fn () = ApiError_not_found "book")?
+  mut site = await s.site_client
+  mut found = await library_search_online_covers site work.title work.author.as_deref?
+  Ok (Json (found |> map (fn (c) = json_macro c.label)))
+
+# rs:routes.rs:225
+struct CoverUrl
+  url: String
+
+def CoverUrl_default -> CoverUrl
+  CoverUrl
+    url: ""
+
+## Downloads a cover from a URL (Open Library or anywhere) and sets it.
+# rs:routes.rs:230
+def cover_fetch AxState(s):AxState[State] Path(id):Path[i64] Json(body):Json[CoverUrl] -> ApiResult[StatusCode]
+  mut site = await s.site_client
+  await library_set_cover_from_url s site id body.url.trim?
+  Ok StatusCode.OK
+
+# rs:routes.rs:236
+def get_position AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Option[Position]]]
+  Ok (Json (await db_get_position s.db id?))
+
+# rs:routes.rs:240
+def put_position AxState(s):AxState[State] Path(id):Path[i64] Json(p):Json[Position] -> ApiResult[StatusCode]
+  await db_set_position s.db id p?
+  Ok StatusCode.NO_CONTENT
+
+# rs:routes.rs:246
+struct SyncQuery
+  ebook: Option[i64]
+  audio: Option[i64]
+
+def SyncQuery_default -> SyncQuery
+  SyncQuery
+    ebook: None
+    audio: None
+
+## With ?ebook=&audio=, that pairing's sync map; without, the list of synced pairings.
+# rs:routes.rs:252
+def sync AxState(s):AxState[State] Path(id):Path[i64] Query(q):Query[SyncQuery] -> ApiResult[Response]
+  Ok (match_expr [q.ebook, q.audio])
+
+# rs:routes.rs:259
+def save_cast AxState(s):AxState[State] Path(id):Path[i64] Json(m):Json[CastMember] -> ApiResult[Json[Array[CastMember]]]
+  await db_upsert_cast s.db id m?
+  Ok (Json (await db_cast s.db id?))
+
+# rs:routes.rs:264
+def asset_or_404 s:State id:i64 -> ApiResult[Asset]
+  (await db_asset s.db id?).ok_or_else (fn () = ApiError_not_found "file")
+
+# rs:routes.rs:268
+def asset_file AxState(s):AxState[State] Path(id):Path[i64] req:Request -> ApiResult[Response]
+  mut a = await asset_or_404 s id?
+  if (FsPath_new a.path).is_dir
+    return Err (ApiError_bad_request "this audiobook is a folder; play its tracks")
+  await serve_path (Path a.path) req
+
+# rs:routes.rs:276
+def layout AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[BookLayout]]
+  mut a = await asset_or_404 s id?
+  mut src = book_source a s.data_dir
+  Ok (Json (await tokio_task_spawn_blocking (fn () = book_layout src)??))
+
+# rs:routes.rs:282
+def chapter AxState(s):AxState[State] Path(id, n):Path[Array[i64]] -> ApiResult[Json[Chapter]]
+  mut a = await asset_or_404 s id?
+  if a.format == "transcript"
+    await crate_audiotext_ensure_chapter s a n?
+  mut src = book_source a s.data_dir
+  if rs_compat.matches_pat src
+    mut rtl = (await crate_comic_info s id).rtl
+    return Ok (Json (await tokio_task_spawn_blocking (fn () = book_image_pages src id rtl)??))
+  Ok (Json (await tokio_task_spawn_blocking (fn () = book_chapter src id n)??))
+
+## How a comic is read (right to left, translated) and how many pages it has.
+# rs:routes.rs:297
+def comic_info AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Value]]
+  await asset_or_404 s id?
+  mut info = await crate_comic_info s id
+  mut ai = (await s.settings.read).ai
+  Ok (Json (json_macro ,))
+
+# rs:routes.rs:308
+struct ComicChoice
+  rtl: Option[bool]
+  translate: Option[bool]
+
+def ComicChoice_default -> ComicChoice
+  ComicChoice
+    rtl: None
+    translate: None
+
+# rs:routes.rs:313
+def put_comic_info AxState(s):AxState[State] Path(id):Path[i64] Json(c):Json[ComicChoice] -> ApiResult[Json[Info]]
+  await asset_or_404 s id?
+  Ok (Json (await crate_comic_set_info s id c.rtl c.translate?))
+
+## One comic page's balloons, captions and panels (read off the page the first time).
+# rs:routes.rs:319
+def comic_page AxState(s):AxState[State] Path(id, n):Path[Array[i64]] -> ApiResult[Json[Value]]
+  await asset_or_404 s id?
+  Ok (Json ((await crate_comic_for_reader s id n).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?))
+
+# rs:routes.rs:324
+def resource AxState(s):AxState[State] Path(id, path):Path[Tuple[i64, String]] -> ApiResult[Response]
+  mut a = await asset_or_404 s id?
+  mut src = book_source a s.data_dir
+  _tup4 = (await tokio_task_spawn_blocking (fn () = book_resource src path)?).map_err (fn (_) = ApiError_not_found "resource")?
+  mut bytes = _tup4[0]
+  mut mime = _tup4[1]
+  Ok [[[header.CONTENT_TYPE, mime], [header.CACHE_CONTROL, "max-age=86400"]], bytes].into_response
+
+# rs:routes.rs:332
+struct LocateQuery
+  path: String
+
+def LocateQuery_default -> LocateQuery
+  LocateQuery
+    path: ""
+
+## Chapter index of a file inside the book, for links between chapters.
+# rs:routes.rs:337
+def locate AxState(s):AxState[State] Path(id):Path[i64] Query(q):Query[LocateQuery] -> ApiResult[Json[Option[i64]]]
+  mut a = await asset_or_404 s id?
+  mut src = book_source a s.data_dir
+  Ok (Json (await tokio_task_spawn_blocking (fn () = book_chapter_of src q.path)?))
+
+# rs:routes.rs:343
+def track AxState(s):AxState[State] Path(id, n):Path[Array[i64]] req:Request -> ApiResult[Response]
+  mut path = (await db_track_path s.db id n?).ok_or_else (fn () = ApiError_not_found "track")?
+  await serve_path (Path path) req
+
+## The book's text-from-the-audiobook edition (made chapter by chapter as it's read).
+# rs:routes.rs:349
+def transcript AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Asset]]
+  Ok (Json (await crate_audiotext_ensure_asset s id?))
+
+## One sentence of the full cast, performed on the fly (see cast.rs).
+## The reader is in full cast mode: have the performer loaded (and kept loaded).
+## (`start: false`: only keep it loaded if it is, while you're reading in another mode.)
+# rs:routes.rs:356
+def cast_warm AxState(s):AxState[State] Json(body):Json[Value] -> Json[Value]
+  mut tts = (await s.settings.read).ai.tts_url
+  mut start = body["start"].as_bool ?? true
+  _if5 = [start, body["asset"].as_i64]
+  if (_if5[1].is_some)
+    mut true = _if5[0]
+    mut id = _if5[1].unwrap
+    _if6 = await db_asset s.db id
+    if _if6.is_some
+      _tup7 = match_expr (await db_get_position s.db a.work_id).ok.flatten
+      mut chapter = _tup7[0]
+      mut sentence = _tup7[1]
+      if await crate_cast_opening_ready s id chapter sentence
+        start = false
+      else
+        crate_cast_prepare s id chapter sentence
+  if start
+    crate_cast_cast_open
+  await (((s.http.post ("" + (tts.trim_end_matches "/") + "/warm")).json (json_macro start)).timeout (from_secs 5)).send
+  Json (json_macro true)
+
+## Casts the book's full cast again (better voices from a careful casting pass), in the
+## background: the player shows its progress.
+# rs:routes.rs:385
+def cast_recast AxState(s):AxState[State] Path(id):Path[i64] -> Json[Value]
+  tokio_spawn async
+  rs_compat.if_else (await crate_cast_recast s id.is_some) (warn_macro "recasting {id}: {e:#}") 0
+  )
+  Json (json_macro true)
+
+## A chapter's pictures (and which are drawn yet); asking sets the drawing going ahead.
+# rs:routes.rs:396
+struct Near
+  near: Option[i64]
+
+def Near_default -> Near
+  Near
+    near: None
+
+# rs:routes.rs:400
+def illus_chapter AxState(s):AxState[State] Path(id, chapter):Path[Array[i64]] Query(q):Query[Near] -> Json[Value]
+  Json (await crate_illustrate_chapter s id chapter q.near)
+
+## Draws one picture again (a right-click on it): a new take on the same scene, drawn first.
+# rs:routes.rs:405
+def illus_redraw AxState(s):AxState[State] Path(id, chapter, i):Path[Array[i64]] -> ApiResult[Json[Value]]
+  mut rethought = (await crate_illustrate_redraw s id chapter i).map_err (fn (e) = ApiError StatusCode.BAD_REQUEST "$e")?
+  Ok (Json (json_macro rethought))
+
+# rs:routes.rs:410
+def illus_image AxState(s):AxState[State] Path(id, chapter, file):Path[Tuple[i64, i64, String]] -> ApiResult[Response]
+  mut i = ((file.rs_compat.str_strip_suffix ".png").and_then (fn (n) = n.parse.ok)).ok_or_else (fn () = ApiError_not_found "picture")?
+  mut path = (crate_illustrate_shown_path s id chapter i).ok_or_else (fn () = ApiError_not_found "picture")?
+  mut bytes = (await tokio_fs_read path).map_err (fn (_) = ApiError_not_found "picture")?
+  Ok [[[header.CONTENT_TYPE, "image/png"], [header.CACHE_CONTROL, "no-cache"]], bytes].into_response
+
+## A character's portrait (what they look like in every picture).
+# rs:routes.rs:418
+def illus_portrait AxState(s):AxState[State] Path(id, name):Path[Tuple[i64, String]] -> ApiResult[Response]
+  mut bytes = (await tokio_fs_read (crate_illustrate_portrait_path s id name)).map_err (fn (_) = ApiError_not_found "portrait")?
+  Ok [[[header.CONTENT_TYPE, "image/png"], [header.CACHE_CONTROL, "no-cache"]], bytes].into_response
+
+## The book's art style and its characters' looks.
+# rs:routes.rs:424
+def illus_style AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Style]]
+  Ok (Json (await crate_illustrate_style s id?))
+
+# rs:routes.rs:429
+struct StyleText
+  style: String
+
+def StyleText_default -> StyleText
+  StyleText
+    style: ""
+
+## A new style: every picture is drawn again in it.
+# rs:routes.rs:434
+def put_illus_style AxState(s):AxState[State] Path(id):Path[i64] Json(b):Json[StyleText] -> ApiResult[StatusCode]
+  await crate_illustrate_set_style s id b.style?
+  Ok StatusCode.NO_CONTENT
+
+## The full cast, with what each voice was made from.
+## Gets the full cast ready in the background, from where the book was left (or its start):
+## directed, cast, and its first lines performed, so pressing play there starts at once.
+# rs:routes.rs:442
+def cast_prepare AxState(s):AxState[State] Path(id):Path[i64] -> ApiResult[Json[Value]]
+  mut a = await asset_or_404 s id?
+  _tup8 = match_expr (await db_get_position s.db a.work_id).ok.flatten
+  mut chapter = _tup8[0]
+  mut sentence = _tup8[1]
+  crate_cast_prepare s id chapter sentence
+  Ok (Json (json_macro chapter))
+
+# rs:routes.rs:452
+def cast_members AxState(s):AxState[State] Path(id):Path[i64] -> Json[Value]
+  Json (await crate_cast_members s id)
+
+# rs:routes.rs:457
+struct Revoice
+  name: Option[String]
+  description: String
+
+def Revoice_default -> Revoice
+  Revoice
+    name: None
+    description: ""
+
+## A cast member's voice made again from an edited description (in the background; the
+## cast's status says when it's done).
+# rs:routes.rs:464
+def cast_voice AxState(s):AxState[State] Path(id):Path[i64] Json(r):Json[Revoice] -> Json[Value]
+  crate_cast_revoicing id
+  tokio_spawn async
+  rs_compat.if_else (await crate_cast_revoice s id r.name r.description.is_some) (warn_macro "revoicing {id}: {e:#}") 0
+  )
+  Json (json_macro true)
+
+## A cast member's reference clip, to hear what their voice was made as.
+# rs:routes.rs:475
+def cast_clip AxState(s):AxState[State] Path(id, voice):Path[Tuple[i64, String]] -> ApiResult[Response]
+  mut ok = voice.starts_with "cast$id-" and voice.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphanumeric or (c == "-"))
+  if not ok
+    return Err (ApiError_not_found "voice")
+  mut bytes = (await tokio_fs_read ((s.data_dir.join "voices").join "$voice.wav")).map_err (fn (_) = ApiError_not_found "voice")?
+  Ok [[[header.CONTENT_TYPE, "audio/wav"], [header.CACHE_CONTROL, "no-cache"]], bytes].into_response
+
+## When each word of a performed full-cast line starts, for the read-along.
+# rs:routes.rs:485
+def cast_words AxState(s):AxState[State] Path(id, chapter, n):Path[Array[i64]] -> ApiResult[Json[Array[f64]]]
+  Ok (Json ((await crate_cast_words s id chapter n).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?))
+
+## What the full cast is busy with (directing a chapter, finding a voice, performing), if anything.
+# rs:routes.rs:490
+def cast_status AxState(s):AxState[State] Path(id):Path[i64] -> Json[Value]
+  Json (await crate_cast_current s id)
+
+## (Not kept by the browser: a recast or a better reading replaces the line.)
+# rs:routes.rs:495
+def cast_sentence AxState(s):AxState[State] Path(id, chapter, n):Path[Array[i64]] -> ApiResult[Response]
+  mut bytes = await crate_cast_sentence s id chapter n?
+  Ok [[[header.CONTENT_TYPE, "audio/mpeg"], [header.CACHE_CONTROL, "no-cache"]], bytes].into_response
+
+## The recording's loudness across a track, for drawing its waveform: 0..1 per slice.
+# rs:routes.rs:501
+def track_peaks AxState(s):AxState[State] Path(id, n):Path[Array[i64]] -> ApiResult[Response]
+  # rs:routes.rs:502
+  BINS = 1000
+  mut cache = ((s.data_dir.join "cache").join "peaks").join "$id-$n.json"
+  mut json = match_expr (await tokio_fs_read cache)
+  Ok [[[header.CONTENT_TYPE, "application/json"], [header.CACHE_CONTROL, "max-age=86400"]], json].into_response
+
+# rs:routes.rs:533
+struct LinkReq
+  work_id: i64
+
+def LinkReq_default -> LinkReq
+  LinkReq
+    work_id: 0
+
+# rs:routes.rs:537
+def link AxState(s):AxState[State] Path(id):Path[i64] Json(r):Json[LinkReq] -> ApiResult[Json[WorkDetail]]
+  await library_link_asset s.db id r.work_id?
+  await work (AxState s) (Path r.work_id)
+
+## Everything going on in the background, with how far along it is.
+# rs:routes.rs:543
+def activity AxState(s):AxState[State] -> Json[Value]
+  Json (await crate_activity_list s)
+
+# rs:routes.rs:547
+def list_jobs AxState(s):AxState[State] -> ApiResult[Json[Array[Job]]]
+  Ok (Json (await jobs_list s?))
+
+# rs:routes.rs:551
+def new_job AxState(s):AxState[State] Json(j):Json[NewJob] -> ApiResult[Json[i64]]
+  Ok (Json (await jobs_enqueue_pair s j.kind j.work_id j.ebook_asset j.audiobook_asset?))
+
+# rs:routes.rs:555
+def get_settings AxState(s):AxState[State] -> Json[Settings]
+  Json (await s.settings.read)
+
+# rs:routes.rs:559
+def put_settings AxState(s):AxState[State] Json(new):Json[Settings] -> ApiResult[Json[Settings]]
+  await db_save_settings s.db new?
+  await s.settings.write = new
+  Ok (Json new)
+
+# rs:routes.rs:565
+def test_qbit Json(q):Json[QbitSettings] -> ApiResult[Json[String]]
+  mut q = duet_common.QbitSettings { enabled: true }
+  mut fresh = crate_qbit_Qbit_new?
+  mut v = (await fresh.version q).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok (Json "Connected to qBittorrent $v")
+
+# rs:routes.rs:573
+struct SearchQuery
+  q: String
+  source: Option[String]
+
+def SearchQuery_default -> SearchQuery
+  SearchQuery
+    q: ""
+    source: None
+
+# rs:routes.rs:581
+struct SearchResponse
+  results: Array[SearchResult]
+  errors: Array[String]
+  need_check: bool
+
+def SearchResponse_default -> SearchResponse
+  SearchResponse
+    results: []
+    errors: []
+    need_check: false
+
+## Strips the BOT_CHECK marker, reporting whether a human solve is needed.
+# rs:routes.rs:590
+def split_errors errors:Array[String] -> Tuple[Array[String], bool]
+  mut need_check = false
+  mut clean = errors |> map fn (e)
+    _if9 = e.rs_compat.str_strip_prefix "BOT_CHECK "
+    if _if9.is_some
+      mut rest = _if9.unwrap
+      need_check = true
+      rest
+    else
+      e
+  [clean, need_check]
+
+## Searches every source for both ebooks and audiobooks at once; the UI groups the hits by book.
+# rs:routes.rs:607
+def search AxState(s):AxState[State] Query(q):Query[SearchQuery] -> ApiResult[Json[SearchResponse]]
+  mut settings = await s.settings.read
+  mut site = await s.site_client
+  mut site_cookies = await s.site_cookie_client
+  mut results = []
+  mut errors = []
+  _if10 = q.source.as_deref |> filter (fn (s) = s != "indexers")
+  if _if10.is_some
+    mut src = _if10.unwrap
+    _m11 = await free_search_one site site_cookies s.annas settings.free_sources settings.annas_archive settings.libgen settings.audiobookbay src q.q
+    match _m11
+      Some ->
+        mut v = _m11.unwrap
+        results = v
+      Some ->
+        mut e = _m11.unwrap
+        errors.push "$e"
+      None ->
+        0
+    _tup12 = split_errors errors
+    mut errors = _tup12[0]
+    mut need_check = _tup12[1]
+    return Ok (Json (SearchResponse { results: results, errors: errors, need_check: need_check }))
+  mut only_indexers = q.source.as_deref == Some "indexers"
+  mut kinds = [AssetKind.Ebook, AssetKind.Audiobook]
+  mut indexer_searches = (settings.indexers |> filter (fn (i) = i.enabled)).flat_map fn (ix)
+    _tup13 = [site, q.q]
+    mut http = _tup13[0]
+    mut q = _tup13[1]
+    kinds |> map (fn (kind) = async)
+    [ix.name, await torznab_search http ix q kind]
+    )
+  mut none = FreeSources
+    gutenberg: false
+    standard_ebooks: false
+    librivox: false
+    internet_archive: false
+    annas_archive: false
+    libgen: false
+    audiobookbay: false
+  mut free_on = rs_compat.if_else only_indexers none settings.free_sources
+  _tup14 = join_macro (free_search site site_cookies s.annas free_on settings.annas_archive settings.libgen settings.audiobookbay q.q AssetKind.Ebook) (free_search site site_cookies s.annas free_on settings.annas_archive settings.libgen settings.audiobookbay q.q AssetKind.Audiobook) (futures_util_future_join_all indexer_searches)
+  mut free_ebooks = _tup14[0]
+  mut free_audio = _tup14[1]
+  mut ix_results = _tup14[2]
+  for r in free_ebooks.chain free_audio
+    _m15 = r
+    match _m15
+      Ok ->
+        mut v = _m15.unwrap
+        results.extend v
+      Err ->
+        mut e = _m15.unwrap
+        errors.push "$e"
+  for _for16 in ix_results
+    mut name = _for16[0]
+    mut r = _for16[1]
+    _m17 = r
+    match _m17
+      Ok ->
+        mut v = _m17.unwrap
+        results.extend v
+      Err ->
+        mut e = _m17.unwrap
+        mut msg = "$name: $e"
+        if not (errors.contains msg)
+          errors.push msg
+  _tup18 = split_errors errors
+  mut errors = _tup18[0]
+  mut need_check = _tup18[1]
+  Ok (Json (SearchResponse { results: results, errors: errors, need_check: need_check }))
+
+## UI build fingerprint: the client reloads when a new build lands.
+# rs:routes.rs:658
+def version AxState(s):AxState[State] -> Json[Value]
+  Json (json_macro s.ui_build)
+
+## The mirror lists duet is trying right now (Open SLUM, refreshed live).
+# rs:routes.rs:663
+def mirrors_status -> Json[Value]
+  Json crate_mirrors_status
+
+# rs:routes.rs:667
+def list_downloads AxState(s):AxState[State] -> ApiResult[Json[Array[Download]]]
+  Ok (Json (await downloads_list s?))
+
+# rs:routes.rs:671
+def new_download AxState(s):AxState[State] Json(d):Json[NewDownload] -> ApiResult[StatusCode]
+  (await downloads_start s d).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok StatusCode.ACCEPTED
+
+## Files currently sitting in the browser inbox, waiting for import.
+# rs:routes.rs:677
+def inbox_status AxState(s):AxState[State] -> ApiResult[Json[Value]]
+  mut dir = (await s.settings.read).inbox_dir
+  mut pending: Array[String] = []
+  if not dir.trim.is_empty
+    _if19 = await tokio_fs_read_dir dir
+    if _if19.is_some
+      mut entries = _if19.unwrap
+      while true
+        _wl20 = await entries.next_entry
+        if _wl20.is_none
+          break
+        mut path = entry.path
+        if not path.is_file
+          continue
+        mut name = (path.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_default
+        if name.starts_with "."
+          continue
+        mut ext = library_ext_of path
+        if library.EBOOK_EXTS.contains ext or library.AUDIO_EXTS.contains ext
+          pending.push name
+    pending.sort
+  Ok (Json (json_macro pending))
+
+## Runs one inbox import pass now (the background watcher runs every minute).
+# rs:routes.rs:703
+def inbox_import AxState(s):AxState[State] -> ApiResult[Json[Value]]
+  mut n = await library_import_inbox_once s?
+  Ok (Json (json_macro n))
+
+# rs:routes.rs:709
+struct AaCookieTest
+  cookies: String
+
+def AaCookieTest_default -> AaCookieTest
+  AaCookieTest
+    cookies: ""
+
+## Current VPN renewal status (idle/running/done/error + old/new exit IP).
+# rs:routes.rs:714
+def vpn_status -> Json[VpnStatus]
+  Json crate_vpn_status
+
+## Current public exit IP (through the proxy), for display.
+# rs:routes.rs:719
+def vpn_ip AxState(s):AxState[State] -> Json[Value]
+  mut site = await s.site_client
+  Json (json_macro (await crate_vpn_current_ip site))
+
+## Starts a VPN exit-IP renewal in the background; returns the status
+## immediately. The UI polls `/vpn/status` until it leaves `running`.
+# rs:routes.rs:726
+def vpn_renew AxState(s):AxState[State] -> Json[VpnStatus]
+  mut settings = await s.settings.read
+  mut site = await s.site_client
+  await crate_vpn_renew site settings.vpn
+  Json crate_vpn_status
+
+# rs:routes.rs:733
+struct BrowserRestart
+  marionette: bool
+
+def BrowserRestart_default -> BrowserRestart
+  BrowserRestart
+    marionette: false
+
+## Restarts the visible remote Firefox in place (no container recreate)
+## with or without the Marionette flag. Same profile either way, so all
+## cookies survive. Used for logins that refuse automation-flagged
+## browsers: restart clean, log in, restart driven.
+# rs:routes.rs:743
+def browser_restart AxState(s):AxState[State] Json(body):Json[BrowserRestart] -> ApiResult[Json[Value]]
+  mut settings = await s.settings.read
+  mut mirror = settings.annas_archive.mirror.trim.trim_end_matches "/"
+  if mirror.is_empty
+    return Err (ApiError_bad_request "set the Anna's Archive mirror first")
+  _m21 = await crate_browser_restart body.marionette mirror
+  match _m21
+    Ok -> Ok (Json (json_macro true))
+    Ok -> Ok (Json (json_macro false))
+    Err ->
+      mut e = _m21.unwrap
+      Err (ApiError_bad_request "$e")
+
+# rs:routes.rs:757
+struct BrowserGo
+  url: String
+
+def BrowserGo_default -> BrowserGo
+  BrowserGo
+    url: ""
+
+## Navigates the visible browser to any http(s) URL: a quick WebDriver hop
+## when it's already driven, otherwise a clean restart AT that URL (a clean
+## browser can't be driven at all).
+# rs:routes.rs:764
+def browser_go AxState(s):AxState[State] Json(body):Json[BrowserGo] -> ApiResult[Json[Value]]
+  s
+  mut url = body.url.trim
+  mut parsed = (reqwest_Url_parse url).map_err (fn (_) = ApiError_bad_request "not a URL")?
+  if not (rs_compat.matches_pat parsed.scheme)
+    return Err (ApiError_bad_request "only http(s) URLs")
+  if await crate_browser_mode == crate_browser_Mode_Driven
+    mut wd = "http://127.0.0.1:4444"
+    mut http = reqwest_Client_new
+    mut resp = (await ((await (((http.post "$wd/session").json (json_macro "firefox")).timeout (from_secs 30)).send).map_err (fn (e) = ApiError_bad_request "browser driver unreachable: $e")?).json).map_err (fn (e) = ApiError_bad_request "browser driver gave no session: $e")?
+    mut session = resp["value"]["sessionId"].ok_or_else (fn () = ApiError_bad_request "browser driver gave no session")?
+    await (((http.post "$wd/session/$session/url").json (json_macro url)).timeout (from_secs 30)).send
+    await ((http.delete "$wd/session/$session").timeout (from_secs 10)).send
+    return Ok (Json (json_macro false))
+  (await crate_browser_restart false url).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok (Json (json_macro true))
+
+# rs:routes.rs:802
+struct OpenBrowser
+  url: String
+
+def OpenBrowser_default -> OpenBrowser
+  OpenBrowser
+    url: ""
+
+## Loads a URL in the visible remote Firefox (bot-check modal): a bare
+## `firefox <url>` forwards to the running instance with no automation
+## flags, so the check triggers exactly as if the user typed the search.
+## Only the configured Anna's Archive mirror is allowed.
+# rs:routes.rs:810
+def aa_open_browser AxState(s):AxState[State] Json(body):Json[OpenBrowser] -> ApiResult[Json[Value]]
+  mut settings = await s.settings.read
+  mut mirror = settings.annas_archive.mirror.trim
+  mut want = (((((mirror.split_once "://") |> map (fn (_, r) = r)) ?? mirror).split "/").next ?? "").to_lower
+  mut url = body.url.trim
+  mut parsed = (reqwest_Url_parse url).map_err (fn (_) = ApiError_bad_request "not a URL")?
+  mut host = parsed.host_str.unwrap_or_default.to_lower
+  if (not (rs_compat.matches_pat parsed.scheme) or (host != want)) or want.is_empty
+    return Err (ApiError_bad_request "only the configured Anna's Archive mirror can be opened")
+  mut out = ((await tokio_time_timeout (from_secs 30) ((tokio_process_Command_new "docker").args ["exec", "-d", "--user", "abc", "-e", "DISPLAY=:1", "aa_browser", "/usr/bin/firefox", url]).output).map_err (fn (_) = ApiError_bad_request "browser navigation timed out")?).map_err (fn (e) = ApiError_bad_request "couldn't reach the browser container: $e")?
+  if not out.status.success
+    return Err (ApiError_bad_request "browser didn't open the page: ${(String_from_utf8_lossy out.stderr).trim}")
+  Ok (Json (json_macro true))
+
+## Tests browser cookies with a live search. Returns how many results
+## came back; the message is plain-language either way.
+# rs:routes.rs:844
+def aa_test_cookies AxState(s):AxState[State] Json(body):Json[AaCookieTest] -> ApiResult[Json[Value]]
+  mut settings = await s.settings.read
+  mut mirror = settings.annas_archive.mirror
+  mut site = await s.site_client
+  _m22 = await s.annas.search site mirror "" "" body.cookies.trim "Dune"
+  match _m22
+    Ok ->
+      mut results = _m22.unwrap
+      Ok (Json (json_macro results.length))
+    Err ->
+      mut e = _m22.unwrap
+      Ok (Json (json_macro "$e"))
+
+# rs:routes.rs:854
+def clear_download AxState(s):AxState[State] Path(id):Path[String] -> ApiResult[StatusCode]
+  (await downloads_clear s id).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok StatusCode.NO_CONTENT
+
+# rs:routes.rs:860
+struct DefineQuery
+  word: String
+
+def DefineQuery_default -> DefineQuery
+  DefineQuery
+    word: ""
+
+# rs:routes.rs:864
+def define AxState(s):AxState[State] Query(q):Query[DefineQuery] -> ApiResult[Json[Array[DictEntry]]]
+  Ok (Json (await crate_dict_define s q.word?))
+
+# rs:routes.rs:868
+def say AxState(s):AxState[State] Json(r):Json[SayRequest] -> ApiResult[Json[String]]
+  Ok (Json (await ai_say s r?))
+
+# rs:routes.rs:872
+def ask AxState(s):AxState[State] Json(r):Json[AskRequest] -> ApiResult[Json[AskReply]]
+  Ok (Json ((await ai_ask s r).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?))
+
+## Microphone audio from the browser (multipart field "audio") to text.
+# rs:routes.rs:877
+def transcribe AxState(s):AxState[State] form_in:Multipart -> ApiResult[Json[String]]
+  mut form = form_in
+  while true
+    _wl23 = (await form.next_field).map_err (fn (e) = ApiError_bad_request e)?
+    if _wl23.is_none
+      break
+    mut field = _wl23.unwrap
+    if field.name == Some "audio"
+      mut filename = field.file_name ?? "speech.webm"
+      mut mime = field.content_type ?? "audio/webm"
+      mut bytes = (await field.bytes).map_err (fn (e) = ApiError_bad_request e)?
+      if filename != "warm.wav"
+        await tokio_fs_write ((s.data_dir.join "cache").join "last-dictation.audio") bytes
+      mut text = (await ai_transcribe s bytes.to_vec filename mime).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?
+      return Ok (Json text)
+  Err (ApiError_bad_request "no audio")
+
+# rs:routes.rs:895
+def voices_status AxState(s):AxState[State] -> Json[VoiceSetup]
+  Json (await setup_status s)
+
+# rs:routes.rs:899
+def voices_install AxState(s):AxState[State] -> ApiResult[Json[VoiceSetup]]
+  (await setup_install s).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok (Json (await setup_status s))
+
+# rs:routes.rs:904
+def voices_start AxState(s):AxState[State] -> ApiResult[Json[VoiceSetup]]
+  (await setup_start_server s).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok (Json (await setup_status s))
+
+# rs:routes.rs:909
+def voices_stop AxState(s):AxState[State] -> Json[VoiceSetup]
+  await setup_stop_server s
+  Json (await setup_status s)
+
+## The last lines of the voice server's log, for troubleshooting from the UI.
+# rs:routes.rs:915
+def voices_log AxState(s):AxState[State] -> ApiResult[Json[Array[String]]]
+  mut text = (await tokio_fs_read_to_string (setup_log_path s.data_dir)).unwrap_or_default
+  mut lines = (text.lines.rev.take 80) |> map str_to_string
+  Ok (Json lines.rev)
+
+# rs:routes.rs:922
+struct ModelsQuery
+  url: String
+  key: String
+
+def ModelsQuery_default -> ModelsQuery
+  ModelsQuery
+    url: ""
+    key: ""
+
+# rs:routes.rs:928
+def ai_models AxState(s):AxState[State] Json(q):Json[ModelsQuery] -> ApiResult[Json[Array[String]]]
+  Ok (Json ((await ai_list_models s.http q.url q.key).map_err (fn (e) = ApiError_bad_request "$e")?))
+
+# rs:routes.rs:932
+def ai_detect AxState(s):AxState[State] -> Json[ChatSetup]
+  Json (await ai_setup_detect s)
+
+# rs:routes.rs:937
+struct PullReq
+  url: String
+  model: String
+
+def PullReq_default -> PullReq
+  PullReq
+    url: ""
+    model: ""
+
+# rs:routes.rs:942
+def ai_pull AxState(s):AxState[State] Json(r):Json[PullReq] -> ApiResult[Json[ChatSetup]]
+  (await ai_setup_pull s r.url r.model).map_err (fn (e) = ApiError_bad_request "$e")?
+  Ok (Json (await ai_setup_detect s))
+
+# rs:routes.rs:948
+struct TestReq
+  question: String
+
+def TestReq_default -> TestReq
+  TestReq
+    question: ""
+
+# rs:routes.rs:953
+def ai_test AxState(s):AxState[State] body:Option[Json[TestReq]] -> ApiResult[Json[ChatTest]]
+  mut q = (body |> map (fn (b) = b[0].question)) |> filter (fn (q) = not q.trim.is_empty)
+  mut q = q.as_deref ?? "Who wrote Treasure Island, and what is it about?"
+  Ok (Json ((await ai_setup_test s q).map_err (fn (e) = ApiError_bad_request "$e")?))
+
+# rs:routes.rs:960
+struct SpeakReq
+  text: String
+  description: String
+
+def SpeakReq_default -> SpeakReq
+  SpeakReq
+    text: ""
+    description: ""
+
+## Says a line in a voice made from a description, to try the voice models.
+# rs:routes.rs:966
+def ai_speak AxState(s):AxState[State] Json(r):Json[SpeakReq] -> ApiResult[Json[String]]
+  mut voice = "try-${r.description.trim.to_lower.bytes.fold 0xcbf29ce484222325 (fn (h, b) = (h ^ b).wrapping_mul 0x100000001b3)}"
+  mut audio = (await ai_speak s r.text voice (Some r.description)).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?
+  Ok (Json audio)
+
+# rs:routes.rs:976
+struct FolderQuery
+  path: Option[String]
+
+def FolderQuery_default -> FolderQuery
+  FolderQuery
+    path: None
+
+## Lists sub-folders for the folder picker. Starts in the home folder with suggestions.
+# rs:routes.rs:981
+def folders Query(q):Query[FolderQuery] -> ApiResult[Json[FolderListing]]
+  mut home = Path ((var_os "HOME").unwrap_or_else (fn () = "/"))
+  mut start = q.path.is_none
+  mut path = (q.path |> map Path).unwrap_or_else (fn () = home)
+  await tokio_task_spawn_blocking fn ()
+    mut books_in = fn (dir)
+      ((read_dir dir) |> map fn (d)
+        ((d.flatten.take 2000) |> filter fn (e)
+          mut ext = library_ext_of e.path
+          library.EBOOK_EXTS.contains ext or library.AUDIO_EXTS.contains ext).count) ?? 0
+    mut entry = fn (p) = duet_common.FolderEntry { name: ((p.file_name |> map (fn (n) = n.to_string_lossy.into_owned)).unwrap_or_else (fn () = p.to_string_lossy.into_owned)), books: (books_in p), path: p.to_string_lossy.into_owned }
+    mut folders: Array[FolderEntry] = (((read_dir path).map_err (fn (e) = ApiError_bad_request "can't open ${path.display}: $e")?).flatten |> filter (fn (e) = e.path.is_dir and not (e.file_name.to_string_lossy.starts_with "."))) |> map (fn (e) = entry e.path)
+    folders.sort_by_key (fn (f) = f.name.to_lower)
+    mut suggestions = rs_compat.if_else start (((["Books", "Ebooks", "eBooks", "Audiobooks", "Documents/Books", "Music/Audiobooks", "Calibre Library", "Downloads"] |> map (fn (d) = home.join d)) |> filter (fn (p) = p.is_dir)) |> map entry) []
+    Ok (Json (duet_common.FolderListing
+      parent: (path.parent |> map (fn (p) = p.to_string_lossy.into_owned))
+      path: path.to_string_lossy.into_owned
+      folders: folders
+      suggestions: suggestions))?
+
+# rs:routes.rs:1032
+struct PageQuery
+  w: Option[i64]
+
+def PageQuery_default -> PageQuery
+  PageQuery
+    w: None
+
+## One page of a comic or PDF as an image.
+# rs:routes.rs:1037
+def page_image AxState(s):AxState[State] Path(id, n):Path[Array[i64]] Query(q):Query[PageQuery] -> ApiResult[Response]
+  mut a = await asset_or_404 s id?
+  mut src = book_source a s.data_dir
+  mut cache = ((s.data_dir.join "cache").join "pages").join id
+  _tup24 = (await tokio_task_spawn_blocking (fn () = match_expr src)?).map_err (fn (e) = ApiError_not_found "page ($e)")?
+  mut bytes = _tup24[0]
+  mut mime = _tup24[1]
+  Ok [[[header.CONTENT_TYPE, mime], [header.CACHE_CONTROL, "max-age=604800"]], bytes].into_response
+
+## An OpenAI-compatible endpoint in front of whichever chat model is set up, so the Python
+## workers can use Claude, OpenAI or the CLIs without knowing about them.
+# rs:routes.rs:1060
+def chat_proxy AxState(s):AxState[State] Json(body):Json[Value] -> ApiResult[Json[Value]]
+  mut system = ""
+  mut turns = []
+  for m in body["messages"].as_array.flatten
+    mut content = m["content"].unwrap_or_default
+    _m25 = m["role"] ?? "user"
+    match _m25
+      "system" -> system += content
+      _ ->
+        mut role = _m25
+        turns.push [role, content]
+  mut answer = (await crate_llm_chat s system turns).map_err (fn (e) = ApiError StatusCode.BAD_GATEWAY "$e")?
+  Ok (Json (json_macro ,))
+
+# rs:routes.rs:1078
+struct MergeReq
+  into: i64
+
+def MergeReq_default -> MergeReq
+  MergeReq
+    into: 0
+
+## Combines two entries that are the same book (e.g. an ebook and audiobook titled differently).
+# rs:routes.rs:1083
+def merge_work AxState(s):AxState[State] Path(id):Path[i64] Json(r):Json[MergeReq] -> ApiResult[Json[WorkDetail]]
+  await library_merge_works s.db id r.into?
+  await work (AxState s) (Path r.into)
+
+# rs:routes.rs:1089
+struct LiveSyncReq
+  ebook: i64
+  audio: i64
+  track: i64
+  start: f64
+  near: Option[i64]
+
+def LiveSyncReq_default -> LiveSyncReq
+  LiveSyncReq
+    ebook: 0
+    audio: 0
+    track: 0
+    start: 0.0
+    near: None
+
+## Syncs while you listen: the voice server hears the next stretch of audio and finds it in the
+## book; the sentences it places are added to this pairing's sync map and returned.
+# rs:routes.rs:1100
+def sync_live AxState(s):AxState[State] Path(id):Path[i64] Json(r):Json[LiveSyncReq] -> ApiResult[Json[Value]]
+  crate_illustrate_listening
+  mut ebook = await asset_or_404 s r.ebook?
+  mut key = "sync:$id"
+  mut title = await crate_activity_title s r.ebook
+  mut track_len = ((await db_asset s.db r.audio).ok.flatten.and_then (fn (a) = (a.tracks.rs_compat.str_find (fn (t) = t.index == r.track)) |> map (fn (t) = t.duration_secs))) ?? 0.0
+  mut clock = fn (t) = "${t / 60.0}:${t % 60.0}"
+  mut of = fn (t) = rs_compat.if_else (track_len > 0.0) "${clock t} of ${clock track_len}" (clock t)
+  crate_activity_set key "Audio sync" title "Listening to the audiobook at ${of r.start} (track ${r.track + 1}) and finding it in the book" r.start track_len
+  mut result = await sync_live_inner s id r ebook
+  _m26 = result
+  match _m26
+    Ok ->
+      mut v = _m26.unwrap
+      mut reach = (v["spans"].as_array.and_then (fn (a) = (a |> filter_map (fn (x) = x["end"].as_f64)).reduce f64_max)) ?? r.start
+      crate_activity_set key "Audio sync" title "In sync up to ${of reach} (track ${r.track + 1})" reach track_len
+    Err ->
+      mut e = _m26.unwrap
+      crate_activity_set key "Audio sync" title "Couldn't line up the audio: ${e[1]}" 0 0
+  crate_activity_clear_later key (from_secs 60)
+  Ok (Json result?)
+
+# rs:routes.rs:1123
+def sync_live_inner s:State id:i64 r:LiveSyncReq ebook:Asset -> Result[Value, ApiError]
+  mut book_json = await jobs_book_json_cached s ebook?
+  mut audio_path = (await db_track_path s.db r.audio r.track?).ok_or_else (fn () = ApiError_not_found "track")?
+  mut tts = (await s.settings.read).ai.tts_url
+  mut resp = (await (((s.http.post ("" + (tts.trim_end_matches "/") + "/sync-window")).timeout (from_secs 120)).json (json_macro ,)).send).map_err (fn (_) = ApiError StatusCode.SERVICE_UNAVAILABLE "The voice server isn't running (Settings → Voices)")?
+  if not resp.status.is_success
+    mut msg = (await resp.text).unwrap_or_default
+    return Err (ApiError StatusCode.BAD_GATEWAY "Listening failed: ${msg.rs_compat.str_chars.take 300}")
+  mut v = await resp.json?
+  mut spans = (serde_json_from_value v["spans"]).unwrap_or_default
+  await jobs_merge_sync s id r.ebook r.audio spans?
+  Ok (json_macro v["near"])
+

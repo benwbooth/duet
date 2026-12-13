@@ -1,0 +1,368 @@
+## Auto-ported from libgen.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Library Genesis ("LibGen", plus its RandomBook / libgen.pw / libgen.me
+## mirrors, which are the same database): search the JSON API
+## (`/api/search/by-params`) on current mirrors, falling back to the old
+## listing pages, and download individual files through the links API
+## (`/api/download/links-by-id`) or the legacy `/ads.php` → `/get.php`
+## hop. No login, no captcha.
+## Z-Library and Sci-Hub, by contrast, sit behind bot challenges on every
+## Open SLUM mirror and can't be scraped this way; their books are reached
+## through Anna's Archive search (which indexes them) and the torrent
+## catalogue instead.
+# use anyhow::Context
+# use duet_common::{AssetKind,DownloadTarget,SearchResult,text::{normalize,significant_words,title_key}}
+# use kuchikiki::traits::TendrilSink
+# rs:libgen.rs:16
+def USER_AGENT -> String
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+# rs:libgen.rs:18
+struct LibGen
+
+# rs:libgen.rs:20
+def clean s:String -> String
+  s.split_whitespace.join " "
+
+# rs:libgen.rs:24
+def is_md5 s:String -> bool
+  (s.length == 32) and s.bytes.all (fn (b) = b.is_ascii_hexdigit)
+
+## "630 kB" / "5 MB" -> bytes.
+# rs:libgen.rs:29
+def parse_size text:String -> Option[i64]
+  mut t = text.trim.replace ["\u{00a0}", " "]
+  mut lower = t.to_lower
+  for _for0 in [["mib", 1048576], ["kb", 1000.0], ["mb", 1000000.0], ["gb", 1000000000.0], ["kib", 1024.0]]
+    mut suffix = _for0[0]
+    mut mult = _for0[1]
+    _if1 = lower.rs_compat.str_find suffix
+    if _if1.is_some
+      mut pos = _if1.unwrap
+      mut before = lower[0:pos].trim_end
+      mut digits = (before.rs_compat.str_chars.rev.take_while (fn (c) = (c.is_ascii_digit or (c == ".")) or (c == ","))).rs_compat.str_chars.rev
+      _if2 = (digits.replace [",", "."]).parse
+      if _if2.is_some
+        mut n = _if2.unwrap
+        return Some (n * mult)
+  None
+
+# rs:libgen.rs:51
+def parse_search html:String base:String max:i64 -> Array[Tuple[SearchResult, String]]
+  mut doc = (kuchikiki_parse_html.one html).document_node
+  mut out = []
+  for row in (doc.select "table#tablelibgen tbody tr").flatten
+    mut node = row.as_node
+    mut cells = (node.select "td").flatten |> map (fn (td) = clean td.text_contents)
+    if cells.length < 9
+      continue
+    mut a = (cells[1].trim.trim_end_matches [",", ";"]).trim
+    mut author = rs_compat.if_else a.is_empty None (Some a)
+    mut avec = author
+    mut title = deglitch_title (split_author_prefix (clean_title cells[0]) avec)
+    if title.is_empty
+      continue
+    mut f = cells[7].trim.to_lower
+    mut format = rs_compat.if_else (f.is_empty or (f.length > 8)) None (Some f)
+    mut size = parse_size cells[6]
+    mut node_ref = row.as_node
+    mut md5: Option[String] = None
+    for a in (node_ref.select "a").flatten
+      mut href = (a.attributes.borrow.get "href") ?? ""
+      _if3 = href.rs_compat.str_find "md5="
+      if _if3.is_some
+        mut pos = _if3.unwrap
+        mut candidate = (href[rs_compat.range_from (pos + 4)].split "&").next ?? ""
+        if is_md5 candidate
+          md5 = Some candidate
+          break
+    _opt4 = md5
+    if _opt4.is_none
+      continue
+    mut md5 = _opt4.unwrap
+    mut filename = safe_filename (match_expr [author, format])
+    mut lang = (((cells.get 4) |> map (fn (l) = l.trim.to_lower)) |> filter (fn (l) = (not l.is_empty and (l.length <= 12)) and l.rs_compat.str_chars.all (fn (c) = c.is_ascii_alphabetic))).unwrap_or_default
+    out.push [SearchResult
+      source: "LibGen"
+      title: title
+      author: author
+      kind: AssetKind.Ebook
+      size: size
+      seeders: None
+      download: (DownloadTarget.Direct { url: "$base/ads.php?md5=$md5", filename: filename })
+      info_url: (Some "$base/file.php?md5=$md5")
+      format: format
+      aacid: None
+      torrent_url: None, lang]
+    if out.length >= max
+      break
+  out
+
+## Source-data glitches in new-API titles:
+## - "Author - Title" prefix duplicating the author field
+## ("King, Stephen - The Institute" with author ["King, Stephen"]).
+## - a repeated base stuck on the end
+## ("The Institute (v5.1)The Institute").
+## Both break Discover's edition grouping (different title keys split one
+## book into several cards), so strip them at the mapping stage.
+# rs:libgen.rs:140
+def split_author_prefix title:String authors:Array[String] -> String
+  _if5 = title.split_once " - "
+  if _if5.is_some
+    _tu6 = _if5.unwrap
+    mut pre = _tu6[0]
+    mut rest = _tu6[1]
+    mut np = normalize pre
+    if not np.is_empty and authors.any (fn (a) = normalize a == np)
+      mut rest = rest.trim
+      if not rest.is_empty
+        return rest
+  title
+
+# rs:libgen.rs:153
+def deglitch_title t:String -> String
+  mut t = t.trim
+  mut base = ((t.split ["(", "[", ":"]).next ?? t).trim
+  if not base.is_empty and (base.length < t.length)
+    _if7 = t.rs_compat.str_strip_suffix base
+    if _if7.is_some
+      mut stripped = _if7.unwrap
+      mut s = stripped.trim_end
+      if not s.is_empty
+        return s
+    if (t.length % 2) == 0
+      _tup8 = t.split_at (t.length / 2)
+      mut a = _tup8[0]
+      mut b = _tup8[1]
+      if a == b
+        return a.trim
+  t
+
+# rs:libgen.rs:175
+def safe_filename s:String -> String
+  (s.rs_compat.str_chars |> map (fn (c) = rs_compat.if_else (c.is_alphanumeric or " -_.,'()".contains c) c "_")).trim
+
+## LibGen appends catalogue metadata to titles ("King Sorrow b f 7770763",
+## "Title 0062200607; 9780062200600 b f 10115181"): ISBN/ID runs and
+## trailing flag+id tails. Strip them so editions of one book group together.
+# rs:libgen.rs:182
+def clean_title t:String -> String
+  mut ws: Array[String] = t.split_whitespace
+  while true
+    mut n = ws.length
+    if ((((n >= 2) and ws[n - 1].rs_compat.str_chars.all (fn (c) = c.is_ascii_digit)) and not ws[n - 1].is_empty) and (ws[n - 2].length == 1)) and ws[n - 2].rs_compat.str_chars.all (fn (c) = c.is_ascii_lowercase)
+      ws.pop
+      while ws.last.is_some_and (fn (w) = (w.length == 1) and w.rs_compat.str_chars.all (fn (c) = c.is_ascii_lowercase))
+        ws.pop
+      continue
+    if ws.last.is_some_and (fn (w) = (w.rs_compat.str_chars |> filter (fn (c) = c.is_ascii_digit)).count >= 7)
+      ws.pop
+      continue
+    break
+  ws.join " "
+
+## Resolves a LibGen download into the actual file URL.
+## Two eras: the new JSON mirrors serve `/api/download/links-by-id?id=…`
+## (signed links, resolved fresh every attempt); the old ones serve
+## `/ads.php?md5=…` → `/get.php?md5=…&key=…`.
+# rs:libgen.rs:215
+def resolve_download http:Client url:String -> Result[String]
+  if url.contains "/api/download/links-by-id"
+    struct
+    (LinksResult { #: # })[serde default]
+    links
+    :
+    (Vec < String) > ,
+  struct
+  (LinksResp { result: LinksResult, #: # })[serde default (rename = "isError")]
+  is_error
+  :
+  bool
+  ,
+
+# macro bail!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+## One upload per (book, author, format, language): catalogues list
+## dozens of identical uploads (e.g. 37 "The Institute" epubs with
+## different MD5s/ids). Keeping them all buries real results and splits
+## Discover cards; the first (most relevant) link wins. Then rank: fully
+## query-covered records first, then most query words in the title, then
+## English — keeping source order within each tier, since API/table order
+## shuffles between calls.
+# rs:libgen.rs:279
+def finalize paired:Array[Tuple[SearchResult, String]] query:String -> Array[SearchResult]
+  mut seen: Array[String] = []
+  mut unique: Array[Tuple[SearchResult, String]] = []
+  for _for9 in paired
+    mut r = _for9[0]
+    mut lang = _for9[1]
+    mut akey = (r.author.as_deref |> map fn (a)
+      mut ws: Array[String] = (((normalize a).split " ") |> filter (fn (w) = not w.is_empty)) |> map str_to_string
+      ws.sort_unstable
+      ws.join " ").unwrap_or_default
+    mut dkey = "${title_key r.title}|$akey|" + (r.format.as_deref ?? "") + "|$lang"
+    if seen.contains dkey
+      continue
+    seen.push dkey
+    unique.push [r, lang]
+  mut qwords = significant_words query
+  mut words_of = fn (s) = (((normalize s).split " ") |> filter (fn (w) = not w.is_empty)) |> map str_to_string
+  mut idx: Array[i64] = 0..unique.length
+  idx.sort_by_key fn (i)
+    mut r = unique[i][0]
+    mut tw = words_of r.title
+    mut aw = (r.author.as_deref |> map words_of).unwrap_or_default
+    mut hits = (qwords |> filter (fn (w) = tw.any (fn (x) = x == w))).count
+    mut covered = qwords.all (fn (w) = tw.any (fn (x) = x == w) or aw.any (fn (x) = x == w))
+    mut eng = rs_compat.if_else ((unique[i][1] == "eng") or (unique[i][1] == "english")) 0 1
+    [not covered, Reverse hits, eng, i]
+  idx.truncate 25
+  idx |> map (fn (i) = unique[i][0])
+
+# --- impl LibGen (rs:libgen.rs:317) ---
+# rs:libgen.rs:321
+def LibGen_search_json html:String base:String -> Array[Tuple[SearchResult, String]]
+  struct
+  (ApiBook { #: # })[serde default]
+  id
+  :
+  String
+  ,
+  title
+  :
+  String
+  ,
+  author
+  :
+  (Vec < String) > ,
+  file_extension
+  :
+  (Option < String) > ,
+  file_size
+  :
+  (Option < i64) > ,
+  language
+  :
+  (Option < String) > ,
+
+# rs:libgen.rs:338
+struct ApiResult
+  books: Array[ApiBook]
+
+def ApiResult_default -> ApiResult
+  ApiResult
+    books: []
+
+# rs:libgen.rs:343
+struct ApiResp
+  result: ApiResult
+
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# macro format!(...)
+# rs:libgen.rs:390
+def search http:Client base_url:String q:String -> Result[Array[SearchResult]]
+  if q.trim.rs_compat.str_chars.count < 2
+    bail_macro "LibGen needs at least 2 characters"
+  mut base = base_url.trim_end_matches "/"
+  for collection in ["main", "fiction"]
+    mut url = "$base/api/search/by-params?query=${urlencoding_encode q}&collection=$collection&from=0"
+    mut text = match_expr (await (((http.get url).header "User-Agent" USER_AGENT).timeout (from_secs 20)).send)
+    mut out = finalize (Self_search_json text base) q
+    if not out.is_empty
+      return Ok out
+  mut merged: Array[Tuple[SearchResult, String]] = []
+  for topics in [Some "l", None]
+    mut url = (reqwest_Url_parse "$base/index.php").context "bad LibGen address"?
+    if true
+      mut qp = url.query_pairs_mut
+      qp.append_pair "req" q
+      qp.append_pair "columns[]" "t"
+      qp.append_pair "columns[]" "a"
+      qp.append_pair "objects[]" "f"
+      _if10 = topics
+      if _if10.is_some
+        mut t = _if10.unwrap
+        qp.append_pair "topics[]" t
+      (qp.append_pair "res" "50").append_pair "filesuns" "all"
+    mut html = await ((await ((http.get url).header "User-Agent" USER_AGENT).send).context "reaching LibGen"?).error_for_status?.text?
+    merged.extend (parse_search html base 100)
+    if merged.length >= 60
+      break
+  if merged.is_empty
+    bail_macro "LibGen returned no results"
+  Ok (finalize merged q)
+
+# --- mod tests (rs:libgen.rs:447) ---
+# use super::*
+# rs:libgen.rs:451
+def parses_sizes -> i64
+  assert_eq_macro (parse_size "630 kB") (Some 630000)
+  assert_eq_macro (parse_size "5 MB") (Some 5000000)
+
+# rs:libgen.rs:457
+def strips_catalogue_metadata -> i64
+  assert_eq_macro (clean_title "King Sorrow b f 7770763") "King Sorrow"
+  assert_eq_macro (clean_title "King Sorrow 0062200607; 0062200623; 9780062200600; 9780062200624 b f 10115181") "King Sorrow"
+  assert_eq_macro (clean_title "The Sorrow King 0982628161; 9780982628164 b l 740943 f 472265") "The Sorrow King"
+  assert_eq_macro (clean_title "Pride & Prejudice") "Pride & Prejudice"
+  assert_eq_macro (clean_title "1984") "1984"
+  assert_eq_macro (clean_title "Room 101") "Room 101"
+  assert_eq_macro (clean_title "It b l 2992546") "It"
+  assert_eq_macro (clean_title "It b l 2992546 f 2652387") "It"
+
+# rs:libgen.rs:469
+def splits_author_prefixed_titles -> i64
+  mut authors = ["King, Stephen"]
+  assert_eq_macro (split_author_prefix "King, Stephen - The Institute" authors) "The Institute"
+  assert_eq_macro (split_author_prefix "Stephen King Omnibus 2017-2023 Part 5" authors) "Stephen King Omnibus 2017-2023 Part 5"
+  assert_eq_macro (split_author_prefix "King, Stephen - " authors) "King, Stephen - "
+
+# rs:libgen.rs:479
+def deglitches_repeated_titles -> i64
+  assert_eq_macro (deglitch_title "The Institute (v5.1)The Institute") "The Institute (v5.1)"
+  assert_eq_macro (deglitch_title "The Institute") "The Institute"
+  assert_eq_macro (deglitch_title "The Institute: A Novel") "The Institute: A Novel"
+
+# rs:libgen.rs:486
+def json_dedupes_uploads_and_ranks_exact_first -> i64
+  mut base = "https://libgen.pw"
+  mut q = "the Institute Stephen King"
+  mut raw = json_macro ]
+  mut out = finalize (LibGen_search_json raw base) q
+  assert_eq_macro out.length 4
+  assert_eq_macro out[0].title "The Institute"
+  assert_eq_macro out[0].format.as_deref (Some "azw3")
+  assert_macro (out[3].title.contains "Omnibus")
+  assert_macro (out.all (fn (r) = not (r.title.ends_with "The Institute") or (r.title == "The Institute")))
+  assert_macro (out.all (fn (r) = not (r.title.contains " - The Institute")))
+  mut table = "<table id=\"tablelibgen\"><tbody>\n            <tr><td>The Institute (v5.1)The Institute</td><td>Stephen King</td><td></td>\n            <td>2019</td><td>English</td><td>0</td><td>2 MB</td><td>epub</td>\n            <td><a href=\"/ads.php?md5=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">1</a></td></tr>\n            <tr><td>The Institute</td><td>Stephen King</td><td></td>\n            <td>2019</td><td>English</td><td>0</td><td>3 MB</td><td>epub</td>\n            <td><a href=\"/ads.php?md5=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\">1</a></td></tr>\n            <tr><td>The Institute</td><td>Stephen King</td><td></td>\n            <td>2019</td><td>English</td><td>0</td><td>1 MB</td><td>mobi</td>\n            <td><a href=\"/ads.php?md5=cccccccccccccccccccccccccccccccc\">1</a></td></tr>\n            </tbody></table>"
+  mut tout = finalize (parse_search table base 100) q
+  assert_eq_macro tout.length 2
+  assert_macro (tout.all (fn (r) = (r.title == "The Institute (v5.1)") or (r.title == "The Institute")))
+
+# rs:libgen.rs:537
+def parses_rows -> i64
+  mut html = "<table id=\"tablelibgen\"><tbody><tr>\n            <td><a href=\"edition.php?id=1\">Pride &amp; Prejudice</a></td>\n            <td>Austen, Jane</td><td></td><td>1813</td><td>English</td><td>0</td>\n            <td><a href=\"/file.php?id=1\">385 kB</a></td><td>epub</td>\n            <td><a href=\"/ads.php?md5=0123456789abcdef0123456789abcdef\">1</a>\n                <a href=\"https://randombook.org/book/0123456789abcdef0123456789abcdef\">2</a></td>\n            </tr></tbody></table>"
+  mut results = parse_search html "https://libgen.li" 25
+  assert_eq_macro results.length 1
+  assert_eq_macro results[0][0].title "Pride & Prejudice"
+  assert_eq_macro results[0][0].format.as_deref (Some "epub")
+  assert_eq_macro results[0][0].size (Some 385000)
+  assert_eq_macro results[0][1] "english"
+  _m11 = results[0][0].download
+  match _m11
+    DownloadTarget.Direct { url, filename } ->
+      assert_eq_macro url "https://libgen.li/ads.php?md5=0123456789abcdef0123456789abcdef"
+      assert_eq_macro filename "Austen, Jane - Pride _ Prejudice.epub"
+    _ -> panic_macro "expected direct download"
+

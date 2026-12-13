@@ -1,0 +1,321 @@
+## Auto-ported from resegment.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Renumbers saved data when the sentence splitter changes (`text::SEGMENTATION_VERSION`).
+## 
+## Full-cast lines, sync maps, pictures and reading places all point at sentences by number,
+## so a chapter that now splits differently ("DERRY DEPT. OF PUBLIC WORKS." used to end at
+## "DEPT.") would have every line after the change off by one. Once per version, at startup,
+## each book with saved data has its chapters split both ways and, where they differ:
+## - full-cast recordings and directions move to their sentence's new number; a recording
+## of half a sentence (two old sentences now one, or one now two) is dropped and performed
+## again, and a directed part that now takes in undirected sentences is directed again;
+## - sync spans and pictures move to the new numbers (merged sentences' spans joined);
+## - the reading place moves with its sentence;
+## - the workers' copy of the book's sentences is rebuilt.
+# use std::collections::{BTreeMap,BTreeSet,HashSet}
+# use std::path::{Path,PathBuf}
+# use anyhow::Context
+# use duet_common::{AssetKind,SyncSpan,text}
+# use crate::{State,book,db,jobs}
+# rs:resegment.rs:22
+def run state:State -> i64
+  mut marker = state.data_dir.join "segmentation-version"
+  mut done = ((await tokio_fs_read_to_string marker).ok.and_then (fn (s) = s.trim.parse.ok)) ?? 1
+  if done >= text.SEGMENTATION_VERSION
+    return 0
+  _m0 = await assets_with_data state
+  match _m0
+    Ok ->
+      mut ids = _m0.unwrap
+      for id in ids
+        match await asset state id
+          Err e ->
+            warn_macro "renumbering sentences of book {id}: {e:#}"
+          _ -> 0
+    Err ->
+      mut e = _m0.unwrap
+      warn_macro "renumbering sentences: {e:#}"
+  await tokio_fs_write marker text.SEGMENTATION_VERSION
+
+## Books with anything saved by sentence number.
+# rs:resegment.rs:42
+def assets_with_data state:State -> Result[Array[i64]]
+  mut ids = Set {}
+  for sub in ["full-cast", "illustrations", "books"]
+    _if1 = await tokio_fs_read_dir ((state.data_dir.join "cache").join sub)
+    if _if1.is_some
+      mut rd = _if1.unwrap
+      while true
+        _wl2 = await rd.next_entry
+        if _wl2.is_none
+          break
+        _if3 = e.file_name.to_str.and_then (fn (n) = n.parse.ok)
+        if _if3.is_some
+          mut id = _if3.unwrap
+          ids.insert id
+  mut synced = await (sqlx_query_as "SELECT DISTINCT ebook_asset FROM sync_maps").fetch_all state.db?
+  ids.extend (synced |> map (fn (r) = r[0]))
+  mut placed = await (sqlx_query_as "SELECT work_id FROM positions").fetch_all state.db?
+  for _for4 in placed
+    mut work = _for4[0]
+    mut ebooks = ((await db_work_assets state.db work?) |> filter (fn (a) = a.kind == AssetKind.Ebook)) |> map (fn (a) = a.id)
+    ids.extend ebooks
+  Ok ids
+
+## Old sentence number → new, for one chapter; `None` when the chapter splits the same.
+# rs:resegment.rs:65
+struct Renumber
+  new_of: Array[i64]
+  whole: Array[bool]
+  count: i64
+
+def Renumber_default -> Renumber
+  Renumber
+    new_of: []
+    whole: []
+    count: 0
+
+# rs:resegment.rs:74
+def renumber old:Array[String] new:Array[String] -> Option[Renumber]
+  if old == new
+    return None
+  mut len = fn (s) = (s.rs_compat.str_chars |> filter (fn (c) = not c.is_whitespace)).count
+  mut starts = fn (v)
+    v.scan 0 fn (acc, s)
+      mut at = acc
+      acc += len s
+      Some at
+  _tup5 = [starts old, starts new]
+  mut old_at = _tup5[0]
+  mut new_at = _tup5[1]
+  mut total = fn (v) = (v |> map len).sum
+  if total old != total new
+    return Some (Renumber { new_of: (array_repeat 9223372036854775807 old.length), whole: (array_repeat false old.length), count: new.length })
+  mut new_of = old_at |> map (fn (o) = (new_at.partition_point (fn (n) = n <= o)).rs_compat.saturating_sub 1)
+  mut whole = (old.zip new_of) |> map (fn (s, j) = (new.get j == Some s) and ((new_of |> filter (fn (k) = k == j)).count == 1))
+  Some (Renumber { new_of: new_of, whole: whole, count: new.length })
+
+# rs:resegment.rs:102
+def asset state:State id:i64 -> Result[i64]
+  _opt6 = await db_asset state.db id?
+  if _opt6.is_none
+    return Ok 
+  mut a = _opt6.unwrap
+  mut src = book_source a state.data_dir
+  if rs_compat.matches_pat src or crate_comic_is_pages a state
+    return Ok 
+  mut changes = await tokio_task_spawn_blocking fn ()
+    mut chapters = (book_layout src?).chapters
+    mut out = Dict {}
+    for c in 0..chapters
+      _opt7 = [book_chapter_sentences_v1 src id c, book_chapter_sentences src id c]
+      if (_opt7[0].is_none) or (_opt7[1].is_none)
+        continue
+      mut old = _opt7[0].unwrap
+      mut new = _opt7[1].unwrap
+      _if8 = renumber old new
+      if _if8.is_some
+        mut r = _if8.unwrap
+        out.insert c r
+    Ok out??
+  await tokio_fs_remove_dir_all (((state.data_dir.join "cache").join "books").join id)
+  if changes.is_empty
+    return Ok 
+  info_macro "book {id}: renumbering sentences in {} chapter(s) for the new sentence splitter" changes.length
+  (await full_cast (((state.data_dir.join "cache").join "full-cast").join id) changes).context "full cast"?
+  (await pictures (((state.data_dir.join "cache").join "illustrations").join id) changes).context "pictures"?
+  (await sync state id changes).context "sync"?
+  (await place state a changes).context "reading place"?
+  Ok 
+
+# rs:resegment.rs:133
+def read p:Path -> Option[T]
+  (serde_json_from_slice (await tokio_fs_read p).ok?).ok
+
+# rs:resegment.rs:137
+def write p:Path v:T -> Result[i64]
+  await tokio_fs_write p (serde_json_to_vec v?)?
+  Ok 
+
+# rs:resegment.rs:142
+def full_cast dir:Path changes:Map[i64, Renumber] -> Result[i64]
+  if not ((await tokio_fs_try_exists dir) ?? false)
+    return Ok 
+  mut chunk = crate_cast_CHUNK
+  for _for9 in changes
+    mut c = _for9[0]
+    mut r = _for9[1]
+    mut moves = []
+    for _for10 in (r.new_of.zip r.whole).enumerate
+      mut i = _for10[0]
+      mut j = _for10[1][0]
+      mut whole = _for10[1][1]
+      for ext in ["mp3", "words.json"]
+        mut r_from = dir.join "$c-$i.$ext"
+        if not ((await tokio_fs_try_exists r_from) ?? false)
+          continue
+        mut tmp = dir.join "$c-$i.$ext.renumbering"
+        await tokio_fs_rename r_from tmp?
+        moves.push [tmp, whole.then (fn () = dir.join "$c-$j.$ext")]
+    for _for11 in moves
+      mut tmp = _for11[0]
+      mut to = _for11[1]
+      _m12 = to
+      match _m12
+        Some ->
+          mut to = _m12.unwrap
+          await tokio_fs_rename tmp to?
+        None -> await tokio_fs_remove_file tmp?
+    mut parts_before = (r.new_of.length.div_ceil chunk).rs_compat.max_i64 1
+    mut directed = Set {}
+    mut script: Map[i64, Value] = Dict {}
+    _tup13 = rs_compat.default_val
+    mut say = _tup13[0]
+    mut narration = _tup13[1]
+    mut whole_chapter = dir.join "script-$c.json"
+    _if14 = await read whole_chapter
+    if _if14.is_some
+      mut s = _if14.unwrap
+      directed.extend (0..r.new_of.length)
+      script.extend s
+      await tokio_fs_remove_file whole_chapter?
+    for p in 0..parts_before
+      mut sp = dir.join "script-$c-$p.json"
+      _if15 = await read sp
+      if _if15.is_some
+        mut s = _if15.unwrap
+        directed.extend ((p * chunk)..((p + 1) * chunk).rs_compat.min_i64 r.new_of.length)
+        script.extend s
+        say.extend (await read (dir.join "say-$c-$p.json")).unwrap_or_default
+        narration.extend (await read (dir.join "narration-$c-$p.json")).unwrap_or_default
+      for f in ["script", "say", "narration"]
+        await tokio_fs_remove_file (dir.join "$f-$c-$p.json")
+    mut moved = fn (m, only_whole)
+      mut out = Dict {}
+      for _for16 in m
+        mut i = _for16[0]
+        mut v = _for16[1]
+        _opt17 = r.new_of.get i
+        if _opt17.is_none
+          continue
+        mut j = _opt17.unwrap
+        if (j == 9223372036854775807) or (only_whole and not r.whole[i])
+          continue
+        (out.entry j).or_insert_with (fn () = v)
+      out
+    _tup18 = [moved script false, moved say true, moved narration false]
+    mut script = _tup18[0]
+    mut say = _tup18[1]
+    mut narration = _tup18[2]
+    mut directed_new = (directed |> filter_map (fn (i) = r.new_of.get i)) |> filter (fn (j) = j != 9223372036854775807)
+    for p in 0..(r.count.div_ceil chunk).rs_compat.max_i64 1
+      mut range = (p * chunk)..((p + 1) * chunk).rs_compat.min_i64 r.count
+      if range.is_empty or not (range.all (fn (j) = directed_new.contains j))
+        continue
+      mut pick = fn (m) = (m.range range) |> map (fn (k, v) = [k, v])
+      await write (dir.join "script-$c-$p.json") (pick script)?
+      await write (dir.join "say-$c-$p.json") (pick say)?
+      await write (dir.join "narration-$c-$p.json") (pick narration)?
+  Ok 
+
+# rs:resegment.rs:221
+def pictures dir:Path changes:Map[i64, Renumber] -> Result[i64]
+  for _for19 in changes
+    mut c = _for19[0]
+    mut r = _for19[1]
+    mut path = dir.join "plan-$c.json"
+    _opt20 = await read path
+    if _opt20.is_none
+      continue
+    mut plan = _opt20.unwrap
+    for scene in plan
+      _if21 = scene["sentence"].as_u64
+      if _if21.is_some
+        mut i = _if21.unwrap
+        mut j = ((r.new_of.get i) |> filter (fn (j) = j != 9223372036854775807)) ?? (r.count.rs_compat.saturating_sub 1).rs_compat.min_i64 i
+        scene["sentence"] = j
+    await tokio_fs_write path (serde_json_to_vec_pretty plan?)?
+  Ok 
+
+# rs:resegment.rs:236
+def sync state:State ebook:i64 changes:Map[i64, Renumber] -> Result[i64]
+  mut pairs = await ((sqlx_query_as "SELECT work_id, audiobook_asset FROM sync_maps WHERE ebook_asset = ?").bind ebook).fetch_all state.db?
+  for _for22 in pairs
+    mut work = _for22[0]
+    mut audio = _for22[1]
+    _opt23 = await jobs_sync_map state ebook audio?
+    if _opt23.is_none
+      continue
+    mut map = _opt23.unwrap
+    for _for24 in changes
+      mut c = _for24[0]
+      mut r = _for24[1]
+      mut joined: Map[i64, SyncSpan] = Dict {}
+      mut spans: Array[SyncSpan] = map.spans |> filter (fn (s) = s.chapter == c)
+      if spans.is_empty
+        continue
+      spans.sort_by_key (fn (s) = s.sentence)
+      for s in spans
+        _opt25 = r.new_of.get s.sentence
+        if _opt25.is_none
+          continue
+        mut j = _opt25.unwrap
+        if j == 9223372036854775807
+          continue
+        _m26 = joined.get_mut j
+        match _m26
+          Some ->
+            mut t = _m26.unwrap
+            if t.track == s.track
+              t.start = t.start.rs_compat.min_i64 s.start
+              t.r_end = t.r_end.rs_compat.max_i64 s.r_end
+              t.words.extend s.words
+          Some ->
+            0
+          None ->
+            joined.insert j (SyncSpan { sentence: j })
+      await jobs_replace_chapter_sync state work ebook audio c joined.into_values?
+  Ok 
+
+# rs:resegment.rs:270
+def place state:State ebook:Asset changes:Map[i64, Renumber] -> Result[i64]
+  mut ebooks = ((await db_work_assets state.db ebook.work_id?) |> filter (fn (a) = a.kind == AssetKind.Ebook)).count
+  if ebooks != 1
+    return Ok 
+  _opt27 = await db_get_position state.db ebook.work_id?
+  if _opt27.is_none
+    return Ok 
+  mut p = _opt27.unwrap
+  _opt28 = changes.get p.chapter
+  if _opt28.is_none
+    return Ok 
+  mut r = _opt28.unwrap
+  _if29 = (r.new_of.get p.sentence) |> filter (fn (j) = j != 9223372036854775807)
+  if _if29.is_some
+    mut j = _if29.unwrap
+    p.sentence = j
+    await (((sqlx_query "UPDATE positions SET data = ? WHERE work_id = ?").bind (serde_json_to_string p?)).bind ebook.work_id).execute state.db?
+  Ok 
+
+# --- mod tests (rs:resegment.rs:286) ---
+# use super::*
+# rs:resegment.rs:289
+def v s:Array[String] -> Array[String]
+  s |> map (fn (s) = s)
+
+# rs:resegment.rs:294
+def renumbers_merged_and_split_sentences -> i64
+  mut old = v ["A b.", "DEPT.", "OF WORKS.", "C d.", "No. I e."]
+  mut new = v ["A b.", "DEPT. OF WORKS.", "C d.", "No.", "I e."]
+  mut r = (renumber old new).unwrap
+  assert_eq_macro r.new_of [0, 1, 1, 2, 3]
+  assert_eq_macro r.whole [true, false, false, true, false]
+  assert_eq_macro r.count 5
+  assert_macro (renumber old old).is_none
+

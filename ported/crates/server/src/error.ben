@@ -1,0 +1,36 @@
+## Auto-ported from error.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+# use axum::{http::StatusCode,response::{IntoResponse,Response},}
+## API error: a status code and a message the UI can show.
+# rs:error.rs:8
+struct ApiError
+  f0: StatusCode
+  f1: String
+
+# type ApiResult = Result[T, ApiError]
+# --- impl ApiError (rs:error.rs:12) ---
+# rs:error.rs:13
+def ApiError_not_found what:String -> ApiError
+  ApiError StatusCode.NOT_FOUND "$what not found"
+
+# rs:error.rs:17
+def ApiError_bad_request msg:String -> ApiError
+  ApiError StatusCode.BAD_REQUEST msg
+
+# --- impl ApiError (rs:error.rs:22) ---
+# rs:error.rs:23
+def ApiError_into_response self:ApiError -> Response
+  [self[0], axum.Json (json_macro self[1])].into_response
+
+# --- impl ApiError (From[E]) (rs:error.rs:28) ---
+# rs:error.rs:29
+def ApiError_from e:E -> ApiError
+  mut e = e
+  warn_macro "{e:#}"
+  ApiError StatusCode.INTERNAL_SERVER_ERROR "$e"
+

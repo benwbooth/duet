@@ -1,0 +1,160 @@
+## Auto-ported from main.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## duet: a self-hosted ebook + audiobook library that reads and plays books in sync.
+# mod activity
+# mod ai
+# mod ai_setup
+# mod annas_archive
+# mod audiobookbay
+# mod audiotext
+# mod book
+# mod browser
+# mod cast
+# mod comic
+# mod db
+# mod dev
+# mod dict
+# mod downloads
+# mod editions
+# mod error
+# mod free
+# mod illustrate
+# mod images
+# mod jobs
+# mod library
+# mod libgen
+# mod metadata
+# mod mirrors
+# mod llm
+# mod podcast
+# mod qbit
+# mod resegment
+# mod routes
+# mod selenium
+# mod setup
+# mod shows
+# mod torznab
+# mod vpn
+# use std::{net::SocketAddr,path::PathBuf,sync::Arc}
+# use clap::Parser
+# use duet_common::Settings
+# use tokio::sync::{Notify,RwLock}
+# rs:main.rs:46
+struct Args
+  listen: SocketAddr
+  data_dir: Path
+  web_dir: Path
+
+def Args_default -> Args
+  Args
+    data_dir: ""
+    web_dir: ""
+
+# rs:main.rs:58
+struct AppState
+  db: SqlitePool
+  data_dir: Path
+  settings: RwLock[Settings]
+  http: Client
+  site: Tuple[String, Client]
+  site_cookies: Tuple[String, Client]
+  jobs_wake: Notify
+  qbit: Qbit
+  annas: AnnasArchive
+  voices: Voices
+  pull: Pull
+  self_url: String
+  ui_build: String
+
+def AppState_default -> AppState
+  AppState
+    data_dir: ""
+    self_url: ""
+    ui_build: ""
+
+# type State = AppState
+## Builds the site client: direct when no proxy is set, otherwise through
+## it — with localhost and LAN always bypassed (Torznab indexers on the LAN
+## must not go out through the VPN).
+# rs:main.rs:90
+def site_client_for proxy_url:String user_agent:String cookies:bool -> Client
+  mut builder = reqwest_Client_builder.user_agent user_agent
+  if cookies
+    builder = builder.cookie_store true
+  if not proxy_url.trim.is_empty
+    _if0 = reqwest_Proxy_all proxy_url.trim
+    if _if0.is_some
+      mut proxy = _if0.unwrap
+      mut no_proxy = reqwest_NoProxy_from_string "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+      builder = builder.proxy (proxy.no_proxy no_proxy)
+  builder.build.unwrap_or_else (fn (_) = reqwest_Client_new)
+
+# --- impl AppState (rs:main.rs:104) ---
+# rs:main.rs:107
+def AppState_site_client self:AppState -> Client
+  await self.site_client_inner false
+
+# rs:main.rs:112
+def AppState_site_cookie_client self:AppState -> Client
+  await self.site_client_inner true
+
+# rs:main.rs:116
+def AppState_site_client_inner self:AppState cookies:bool -> Client
+  mut proxy_url = (await self.settings.read).proxy_url.trim
+  mut cache = rs_compat.if_else cookies self.site_cookies self.site
+  mut cache = await cache.lock
+  if cache[0] == proxy_url
+    return cache[1]
+  mut ua = "duet/" + (env_macro "CARGO_PKG_VERSION") + " (+https://github.com/benwbooth/duet)"
+  mut client = site_client_for proxy_url ua cookies
+  cache = [proxy_url, client]
+  client
+
+# rs:main.rs:131
+def main -> Result[i64]
+  (tracing_subscriber_fmt.with_env_filter (tracing_subscriber_EnvFilter_try_from_default_env.unwrap_or_else (fn (_) = "duet=info,tower_http=info"))).init
+  mut args = Args_parse
+  create_dir_all args.data_dir?
+  mut ui_build = ((metadata (args.web_dir.join "duet_web_bg.wasm")) |> map (fn (m) = "${((m.modified.ok.and_then (fn (t) = (t.duration_since UNIX_EPOCH).ok)) |> map (fn (d) = d.as_nanos)) ?? 0}-${m.length}")).unwrap_or_else (fn (_) = "unknown")
+  mut db = await db_open (args.data_dir.join "duet.db")?
+  mut settings = await db_load_settings db?
+  mut http = (reqwest_Client_builder.user_agent (concat_macro "duet/" (env_macro "CARGO_PKG_VERSION") " (+https://github.com/benwbooth/duet)")).build?
+  mut state = Arc_new (AppState
+    db: db
+    data_dir: args.data_dir
+    settings: (RwLock_new settings)
+    qbit: qbit_Qbit_new?
+    annas: annas_archive_AnnasArchive_new
+    http: http
+    site: (tokio_sync_Mutex_new ["", http])
+    site_cookies: (tokio_sync_Mutex_new ["", http])
+    jobs_wake: Notify_new
+    voices: setup_Voices_default
+    pull: ai_setup_Pull_default
+    self_url: "http://127.0.0.1:${args.listen.port}"
+    ui_build: ui_build)
+  await resegment_run state
+  tokio_spawn (jobs_run state)
+  tokio_spawn (downloads_watch_torrents state)
+  tokio_spawn (downloads_resume_interrupted state)
+  tokio_spawn (library_watch_inbox state)
+  tokio_spawn (setup_autostart state)
+  if true
+    mut st = state
+    tokio_spawn async
+    await metadata_backfill st
+    )
+  tokio_spawn (mirrors_refresh_loop state)
+  tokio_spawn (podcast_daily state)
+  tokio_spawn (shows_hourly state)
+  mut app = routes_router state args.web_dir
+  mut listener = await tokio_net_TcpListener_bind args.listen?
+  info_macro "listening on http://{}" args.listen
+  await axum_serve listener app?
+  Ok 
+

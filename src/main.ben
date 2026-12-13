@@ -1,0 +1,127 @@
+## Duet pure-BenLang entrypoint (BenUI Desktop + CLI + HTTP Server + SQLite + Web UI).
+import cli
+import db
+import env
+import library
+import models
+import self_test
+import server
+import ui
+import ui_app
+import web_bundle
+
+def _handle_key inout app:ui_app.DuetApp kc:i64 ch:String -> ()
+  if kc == 1
+    app.menu_mode = ""
+    app.show_ask = false
+    app.focus_field = ""
+    return ()
+  if app.focus_field == "lib_search"
+    app.lib_search = ui.key_edit app.lib_search kc ch
+  elif app.focus_field == "discover_query"
+    app.discover_query = ui.key_edit app.discover_query kc ch
+    app.search_hits = library.discover_catalog app.discover_query app.settings
+  elif app.focus_field == "new_folder"
+    app.new_folder_text = ui.key_edit app.new_folder_text kc ch
+  elif app.focus_field == "new_feed"
+    app.new_feed_text = ui.key_edit app.new_feed_text kc ch
+  elif app.focus_field == "ask_text"
+    app.ask_text = ui.key_edit app.ask_text kc ch
+
+def _run_gui opts:cli.CliOpts -> i64
+  web_bundle.ensure_bundle opts.web_dir
+  mut app = ui_app.app_new opts.data_dir
+  init_view = env.get_env_or "DUET_VIEW" ""
+  if not init_view.is_empty
+    app.view = init_view
+  init_menu = env.get_env_or "DUET_MENU" ""
+  if not init_menu.is_empty
+    app.menu_mode = init_menu
+
+  mut win_w: i64 = 1160
+  mut win_h: i64 = 760
+  mut scroll_y: i64 = (env.get_env_or "BENUI_SCROLL_Y" "0").to_i64 ?? 0
+  is_shot = not (env.get_env_or "BENUI_SCREENSHOT" "").is_empty
+
+  if opts.mode == "screenshot"
+    c = ui.canvas_new win_w win_h
+    tree = ui_app.render app win_w win_h scroll_y
+    ui.render_tree_hovered c tree ""
+    _ = ui.save_ppm c opts.screenshot_path
+    return 0
+
+  if ui.window_open "Duet"
+    init_w = ui.window_width
+    init_h = ui.window_height
+    if init_w >= 640 and init_h >= 420
+      win_w = init_w
+      win_h = init_h
+    canvas = ui.canvas_new win_w win_h
+    mut dirty = true
+    mut hovered = ""
+    mut tree = ui_app.render app win_w win_h scroll_y
+
+    while not app.should_quit
+      if dirty
+        tree = ui_app.render app win_w win_h scroll_y
+        scroll_y = ui.ui_scroll_value tree
+        ui.render_tree_hovered canvas tree hovered
+        _ = ui.window_present canvas
+        dirty = false
+
+      mut ev: i64 = -1
+      if is_shot
+        ev = ui.window_wait_event
+      else
+        ev = ui.window_wait_event_timeout 250
+
+      if ev < 0
+        app.should_quit = true
+      elif ev == 1
+        act = ui.hit_test tree ui.mouse_x ui.mouse_y
+        if not act.is_empty
+          ui_app.dispatch app act
+          dirty = true
+      elif ev == 2
+        nw = ui.window_width
+        nh = ui.window_height
+        if nw >= 480 and nh >= 360
+          win_w = nw
+          win_h = nh
+          ui.canvas_resize canvas win_w win_h
+          dirty = true
+      elif ev == 3
+        scroll_y = scroll_y + ui.ui_scroll_dy
+        if scroll_y < 0
+          scroll_y = 0
+        dirty = true
+      elif ev == 4
+        _handle_key app ui.key_code ui.key_char
+        dirty = true
+      elif ev == 5
+        nhov = ui.hit_test tree ui.mouse_x ui.mouse_y
+        if nhov != hovered
+          hovered = nhov
+          dirty = true
+  else
+    print "duet-ben: headless mode (${app.works.length} books in library)"
+  0
+
+def main_run -> i64
+  opts = cli.parse_cli cli_args
+  if opts.mode == "help"
+    cli.print_help
+    return 0
+  if opts.mode == "version"
+    cli.print_version
+    return 0
+  if opts.mode == "error"
+    print opts.error_msg
+    return opts.exit_code
+  if opts.mode == "self_test"
+    return self_test.run_self_test opts.self_test_name
+  if opts.mode == "server"
+    return server.serve_forever opts.listen opts.data_dir opts.web_dir
+  _run_gui opts
+
+exit main_run

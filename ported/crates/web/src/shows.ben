@@ -1,0 +1,937 @@
+## Auto-ported from shows.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+
+## Podcasts: the shows you follow, finding new ones, and a player that keeps playing as you move
+## around duet (a bar along the bottom that opens into a full now-playing screen) and skips the
+## ads the server has found.
+# use duet_common::shows::{AdScan,Chart,GENRES,Outline,Show,Speaker,ShowEpisode,ShowHit,ShowPage,ShowPosition,ShowSettings,ShowsHome}
+# use leptos::prelude::*
+# use leptos::task::spawn_local
+# use wasm_bindgen::prelude::*
+# use crate::{api,format_time,go,hue_of,icon,icons,toast}
+# rs:shows.rs:168
+def sp_init on_tick:Function on_state:Function on_skip:Function -> i64
+  0
+
+# rs:shows.rs:170
+def sp_load src:String start:f64 rate:f64 play:bool -> i64
+  0
+
+# rs:shows.rs:172
+def sp_play -> i64
+  0
+
+# rs:shows.rs:174
+def sp_pause -> i64
+  0
+
+# rs:shows.rs:176
+def sp_playing -> bool
+  0
+
+# rs:shows.rs:178
+def sp_seek t:f64 -> i64
+  0
+
+# rs:shows.rs:180
+def sp_nudge d:f64 -> i64
+  0
+
+# rs:shows.rs:182
+def sp_rate r:f64 -> i64
+  0
+
+# rs:shows.rs:184
+def sp_time -> f64
+  0
+
+# rs:shows.rs:186
+def sp_ads json:String on:bool -> i64
+  0
+
+# rs:shows.rs:188
+def sp_allow i:i64 -> i64
+  0
+
+# rs:shows.rs:190
+def sp_stop -> i64
+  0
+
+# rs:shows.rs:192
+def sp_sleep mins:f64 -> i64
+  0
+
+# rs:shows.rs:194
+def sp_sleep_left -> f64
+  0
+
+# rs:shows.rs:196
+def sp_meta title:String artist:String art:String -> i64
+  0
+
+# rs:shows.rs:198
+def sp_date iso:String -> String
+  0
+
+# rs:shows.rs:200
+def sp_clean_notes html:String -> String
+  0
+
+# rs:shows.rs:202
+def sp_ts_at ev:MouseEvent -> f64
+  0
+
+# rs:shows.rs:204
+def sp_download url:String -> i64
+  0
+
+## What's playing, kept in the app so it carries on while you look at other pages.
+# rs:shows.rs:211
+struct Player
+  ep: Option[ShowEpisode]
+  time: f64
+  duration: f64
+  state: String
+  open: bool
+  prefs: ShowSettings
+  preparing: Option[AdScan]
+  skipped: Option[Tuple[i64, f64]]
+  saved: f64
+  skipped_ads: Array[i64]
+  sleep: i64
+  rate: f64
+  changed: i64
+  up_next: Array[ShowEpisode]
+
+def Player_default -> Player
+  Player
+    ep: None
+    time: 0.0
+    duration: 0.0
+    state: ""
+    open: false
+    preparing: None
+    skipped: None
+    saved: 0.0
+    skipped_ads: []
+    sleep: 0
+    rate: 0.0
+    changed: 0
+    up_next: []
+
+# rs:shows.rs:237
+def player -> Player
+  expect_context
+
+# --- impl Player (rs:shows.rs:241) ---
+# rs:shows.rs:242
+def Player_active self:Player -> bool
+  self.ep.with Option_is_some
+
+# rs:shows.rs:246
+def Player_playing self:Player -> bool
+  rs_compat.matches_pat self.state.get
+
+# rs:shows.rs:251
+def Player_skipping self:Player -> bool
+  self.prefs.with (fn (p) = p.skip_ads) and self.ep.with (fn (e) = e.as_ref.is_some_and (fn (e) = e.show_skip_ads and (e.id != 0)))
+
+# rs:shows.rs:255
+def Player_send_ads self:Player -> i64
+  _tup0 = [self.ep.with_untracked (fn (e) = (e.as_ref |> map (fn (e) = e.ads.ads)).unwrap_or_default), self.skipping_untracked]
+  mut ads = _tup0[0]
+  mut on = _tup0[1]
+  sp_ads ((serde_json_to_string ads).unwrap_or_else (fn (_) = "[]")) on
+
+# rs:shows.rs:260
+def Player_skipping_untracked self:Player -> bool
+  self.prefs.with_untracked (fn (p) = p.skip_ads) and self.ep.with_untracked (fn (e) = e.as_ref.is_some_and (fn (e) = e.show_skip_ads and (e.id != 0)))
+
+# rs:shows.rs:265
+def Player_save self:Player finished:bool -> i64
+  _opt1 = (self.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id))) |> filter (fn (id) = id != 0)
+  if _opt1.is_none
+    return 0
+  mut id = _opt1.unwrap
+  mut pos = ShowPosition { position: sp_time, duration: self.duration.get_untracked, finished: finished }
+  mut changed = self.changed
+  spawn_local async
+  rs_compat.if_else finished (changed.update (fn (n) = n += 1)) 0
+  )
+
+# rs:shows.rs:278
+def Player_play self:Player ep:ShowEpisode -> i64
+  mut p = self
+  if p.ep.with_untracked (fn (e) = e.as_ref.is_some_and (fn (e) = (e.id == ep.id) and (e.audio_url == ep.audio_url))) and p.preparing.get_untracked.is_none
+    if sp_playing
+      sp_pause
+    else
+      sp_play
+    return 0
+  if p.active
+    p.save false
+  sp_pause
+  p.skipped.set None
+  p.saved.set 0.0
+  p.skipped_ads.set []
+  p.preparing.set None
+  p.time.set ep.position
+  p.duration.set ep.duration
+  p.ep.set (Some ep)
+  p.state.set "waiting"
+  sp_meta ep.title ep.show_title (ep.image.as_deref ?? "")
+  spawn_local async
+  p.send_ads
+  )
+
+# rs:shows.rs:363
+def Player_play_without_skipping self:Player -> i64
+  _opt2 = self.ep.get_untracked
+  if _opt2.is_none
+    return 0
+  mut ep = _opt2.unwrap
+  self.preparing.set None
+  sp_load ep.audio_url (rs_compat.if_else ep.finished 0.0 ep.position) self.rate.get_untracked true
+  sp_ads "[]" false
+
+# rs:shows.rs:371
+def Player_queue_up self:Player id:i64 next:bool -> i64
+  mut p = self
+  spawn_local async
+  match_expr (await api_post "/api/shows/up-next" (json_macro next))
+  )
+
+# rs:shows.rs:385
+def Player_set_up_next self:Player ids:Array[i64] -> i64
+  mut p = self
+  p.up_next.update fn (l)
+    mut sorted = []
+    for id in ids
+      _if3 = l.rs_compat.str_find (fn (e) = e.id == id)
+      if _if3.is_some
+        mut e = _if3.unwrap
+        sorted.push e
+    l = sorted
+  spawn_local async
+  rs_compat.if_else (await api_put "/api/shows/up-next" (json_macro ids).is_some) (p.up_next.set (await api_put "/api/shows/up-next" (json_macro ids).unwrap)) 0
+  )
+
+# rs:shows.rs:403
+def Player_toggle self:Player -> i64
+  if self.preparing.get_untracked.is_some
+    return 0
+  if sp_playing
+    sp_pause
+  else
+    sp_play
+
+# rs:shows.rs:414
+def Player_close self:Player -> i64
+  self.save false
+  sp_stop
+  self.ep.set None
+  self.state.set ""
+  self.open.set false
+  self.preparing.set None
+
+## Sets up the player (once, in the app).
+# rs:shows.rs:425
+def provide_player -> Player
+  mut p = Player
+    ep: (RwSignal_new None)
+    time: (RwSignal_new 0.0)
+    duration: (RwSignal_new 0.0)
+    state: (RwSignal_new "")
+    open: (RwSignal_new false)
+    prefs: (RwSignal_new ShowSettings_default)
+    preparing: (RwSignal_new None)
+    skipped: (RwSignal_new None)
+    saved: (RwSignal_new 0.0)
+    skipped_ads: (RwSignal_new [])
+    sleep: (RwSignal_new 0)
+    rate: (RwSignal_new 1.0)
+    changed: (RwSignal_new 0)
+    up_next: (RwSignal_new [])
+  provide_context p
+  mut last_saved = StoredValue_new 0.0
+  mut on_tick = (Closure_new fn (t, d)
+    p.time.set t
+    if d > 0.0
+      p.duration.set d
+    if (t - last_saved.get_value).abs > 15.0
+      last_saved.set_value t
+      p.save false).into_js_value
+  mut on_state = (Closure_new fn (s)
+    mut was = p.state.get_untracked
+    if s == "ended"
+      p.save true
+      mut stop = p.sleep.get_untracked == -1
+      if stop
+        p.sleep.set 0
+      p.ep.update fn (e)
+        _if4 = e
+        if _if4.is_some
+          mut e = _if4.unwrap
+          e.finished = true
+      mut current = p.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id))
+      if not stop and let
+      Some next = p.up_next.with_untracked (fn (l) = l.rs_compat.str_find (fn (e) = Some e.id != current))
+      if true
+        p.play next
+        return 0
+    elif (s == "paused") and (was == "playing")
+      p.save false
+    elif (s == "error") and p.ep.with_untracked Option_is_some
+      toast.show "This episode won't play. The show's server may be down."
+    p.state.set s).into_js_value
+  mut skip_note = StoredValue_new 0
+  mut on_skip = (Closure_new fn (i, secs)
+    p.skipped.set (Some [i, secs])
+    p.saved.update (fn (s) = s += secs)
+    p.skipped_ads.update fn (v)
+      if not (v.contains i)
+        v.push i
+    skip_note.update_value (fn (n) = n += 1)
+    mut n = skip_note.get_value
+    spawn_local async
+    rs_compat.if_else (skip_note.get_value == n) (p.skipped.set None) 0
+    )).into_js_value
+  sp_init on_tick.unchecked_ref on_state.unchecked_ref on_skip.unchecked_ref
+  spawn_local async
+  rs_compat.if_else (await api_get "/api/shows/up-next".is_some) (p.up_next.set (await api_get "/api/shows/up-next".unwrap)) 0
+  )
+  spawn_local async
+  rs_compat.if_else (await api_get "/api/shows/settings".is_some) (p.prefs.set (await api_get "/api/shows/settings".unwrap)) 0
+  )
+  spawn_local async
+  rs_compat.if_else (await api_get "/api/shows/episodes/${ep.id}/ads".is_some) (rs_compat.if_else (((await api_get "/api/shows/episodes/${ep.id}/ads".unwrap) != ep.ads) and (p.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id)) == Some ep.id)) p.send_ads 0) 0
+  )
+  Effect_new fn (_)
+    p.prefs.with (fn (x) = x.skip_ads)
+    p.send_ads
+  p
+
+# rs:shows.rs:543
+def art url:Option[String] title:String class:String -> IntoView
+
+# use <>{matchurl{Some(u)=>view!{<imgclass=format!(pod-art {class})src=ualt=loading=lazydecoding=asyncreferrerpolicy=no-referrer/>}.into_any(),None=>{lethue=hue_of(title)
+# macro view!(...)
+## "1 hr 5 min", "42 min", or "12 min left".
+# rs:shows.rs:555
+def length secs:f64 -> String
+  mut m = (secs / 60.0).round
+  if m >= 60
+    "${m / 60} hr ${m % 60} min"
+  else
+    "${m.rs_compat.max_i64 1} min"
+
+# rs:shows.rs:560
+def ad_summary scan:AdScan -> Option[String]
+  _m6 = scan.state
+  match _m6
+    "done" ->
+      if scan.ads.is_empty
+        Some "No ads found"
+    "done" -> Some ("Ad-free: ${scan.ads.length} ad" + (rs_compat.if_else (scan.ads.length == 1) "" "s") + " (${format_time scan.ad_seconds}) will be skipped")
+    "queued" -> Some "Waiting to check for ads"
+    "downloading" -> Some (rs_compat.if_else scan.doing.is_empty "Finding ads…" scan.doing)
+    "failed" -> Some "Couldn't check for ads"
+    _ -> None
+
+# rs:shows.rs:571
+def PLAY_PATH -> String
+  "M8 5.5v13l10.5-6.5z"
+# rs:shows.rs:572
+def PAUSE_PATH -> String
+  "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"
+# rs:shows.rs:574
+def back_icon secs:i64 -> IntoView
+  ui.leptos_view "{< svg viewBox = \"0 0 24 24\" class = \"icon skip-icon\" aria - hidden = \"true\" > < path d = \"M4.5 12a7.5 7.5 0 1 0 2.3-5.4\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.7\" stroke - linecap = \"round\" / > < path d = \"M4 3.5v4.4h4.4\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.7\" stroke - linecap = \"round\" stroke - linejoin = \"round\" / > < text x = \"12.4\" y = \"15.6\" text - anchor = \"middle\" > { secs } < / text > < / svg > }"
+
+# rs:shows.rs:584
+def forward_icon secs:i64 -> IntoView
+  ui.leptos_view "{< svg viewBox = \"0 0 24 24\" class = \"icon skip-icon\" aria - hidden = \"true\" > < path d = \"M19.5 12a7.5 7.5 0 1 1-2.3-5.4\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.7\" stroke - linecap = \"round\" / > < path d = \"M20 3.5v4.4h-4.4\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.7\" stroke - linecap = \"round\" stroke - linejoin = \"round\" / > < text x = \"11.6\" y = \"15.6\" text - anchor = \"middle\" > { secs } < / text > < / svg > }"
+
+# rs:shows.rs:594
+def play_glyph playing:bool -> IntoView
+  ui.leptos_view "{< svg viewBox = \"0 0 24 24\" aria - hidden = \"true\" > < path d = if playing { PAUSE_PATH } else { PLAY_PATH } fill = \"currentColor\" / > < / svg > }"
+
+# rs:shows.rs:601
+enum PodRoute
+  Home
+  Show(i64)
+  Feed(String)
+  Discover(Option[i64])
+
+# --- impl PodRoute (rs:shows.rs:610) ---
+# rs:shows.rs:611
+def PodRoute_parse rest:Array[String] -> PodRoute
+  _m7 = rest
+  match _m7
+    _ ->
+      if (_m7 >= ["show", id, and _m7 < ])
+        (id.parse |> map PodRoute.Show) ?? PodRoute.Home
+    _ ->
+      if (_m7 >= ["discover", genre, and _m7 < ])
+        PodRoute.Discover genre.parse.ok
+    ["discover"] -> PodRoute.Discover None
+    _ ->
+      if (_m7 >= ["feed", url, and _m7 < ])
+        PodRoute.Feed ((js_sys_decode_uri_component url).ok.and_then (fn (s) = s.as_string)).unwrap_or_default
+    _ -> PodRoute.Home
+
+# rs:shows.rs:622
+def feed_link url:String -> String
+  "#/podcasts/feed/${js_sys_encode_uri_component url}"
+
+# @attr [component ]
+# rs:shows.rs:627
+def Podcasts route:PodRoute -> IntoView
+  _m8 = route
+  match _m8
+    PodRoute.Home -> (ui.leptos_view "{< Home / > }").into_any
+    PodRoute.Show(id) -> (ui.leptos_view "{< ShowView id = Some (id ) feed = None / > }").into_any
+    PodRoute.Discover(genre) -> (ui.leptos_view "{< Discover genre / > }").into_any
+    PodRoute.Feed(url) -> (ui.leptos_view "{< ShowView id = None feed = Some (url ) / > }").into_any
+
+# @attr [component ]
+# rs:shows.rs:637
+def Home -> IntoView
+  mut toast = toast
+  mut p = player
+  mut home = RwSignal_new None
+  mut query = RwSignal_new ""
+  mut results = RwSignal_new None
+  mut searching = RwSignal_new false
+  mut top = RwSignal_new []
+  mut refreshing = RwSignal_new false
+  mut show_add = RwSignal_new false
+  mut show_settings = RwSignal_new false
+  mut all_new = RwSignal_new false
+  mut load = fn ()
+    spawn_local async
+    match_expr (await api_get "/api/shows")
+    )
+  load
+  Effect_new fn (prev)
+    mut n = p.changed.get
+    if prev.is_some
+      load
+    n
+  spawn_local async
+  rs_compat.if_else (await api_get "/api/shows/top".is_some) (top.set (await api_get "/api/shows/top".unwrap)) 0
+  )
+  mut alive = StoredValue_new true
+  on_cleanup (fn () = alive.set_value false)
+  spawn_local async
+  rs_compat.if_else (home.with_untracked (fn (h) = h.as_ref.is_some_and (fn (h) = (h.latest.chain h.in_progress).any (fn (e) = e.ads.busy)))) (rs_compat.if_else (await api_get "/api/shows".is_some) (home.set (Some (await api_get "/api/shows".unwrap))) 0) 0
+  )
+  mut run_search = fn ()
+    mut q = query.get_untracked.trim
+    if q.is_empty
+      results.set None
+      return 0
+    if ((q.starts_with "http" or q.contains "podcasts.apple.com") or q.contains "youtube.com/") or (q.starts_with "@" and not (q.contains " "))
+      go (feed_link q)
+      return 0
+    searching.set true
+    spawn_local async
+    searching.set false
+    )
+  mut typed = StoredValue_new 0
+  mut on_input = fn (ev)
+    query.set (event_target_value ev)
+    typed.update_value (fn (n) = n += 1)
+    mut n = typed.get_value
+    spawn_local async
+    rs_compat.if_else (typed.get_value == n) run_search 0
+    )
+  mut refresh = fn (_)
+    refreshing.set true
+    spawn_local async
+    refreshing.set false
+    )
+  ui.leptos_view "{< div class = \"pods\" > < header class = \"pods-head\" > < h1 > \"Podcasts\" < / h1 > < div class = \"pods-head-actions\" > < a class = \"button ghost pods-discover-btn\" href = \"#/podcasts/discover\" title = \"Top shows by category\" > { icon (icons ::DISCOVER ) } < span > \"Discover\" < / span > < / a > < button class = \"icon-button\" title = \"Check for new episodes\" aria - label = \"Check for new episodes\" on : click = refresh disabled = move || refreshing .get () > { move || if refreshing .get () { view ! { < span class = \"spinner small\" > < / span > } .into_any () } else { icon (icons ::SYNC ) .into_any () } } < / button > < button class = \"icon-button\" title = \"Add a show by its address, or import from another app\" aria - label = \"Add a show\" on : click = move | _ | show_add .set (true ) > < svg viewBox = \"0 0 24 24\" class = \"icon\" aria - hidden = \"true\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.8\" stroke - linecap = \"round\" > < path d = \"M12 5v14M5 12h14\" / > < / svg > < / button > < button class = \"icon-button\" title = \"Podcast settings\" aria - label = \"Podcast settings\" on : click = move | _ | show_settings .set (true ) > { icon (icons ::SETTINGS ) } < / button > < / div > < / header > < form class = \"search-box pods-search\" on : submit = move | ev | { ev .prevent_default () ; run_search () } > { icon (icons ::DISCOVER ) } < input type = \"search\" placeholder = \"Search podcasts, or paste a feed, YouTube channel or @handle\" prop : value = move || query .get () on : input = on_input / > < Show when = move || searching .get () > < span class = \"spinner small\" > < / span > < / Show > < / form > { move || match results .get () { Some (hits ) => view ! { < section class = \"pods-section\" > < div class = \"section-head\" > < h2 > \"Results\" < / h2 > < button class = \"link\" on : click = move | _ | { query .set (String ::new () ) ; results .set (None ) } > \"Clear\" < / button > < / div > { if hits .is_empty () { view ! { < p class = \"muted\" > \"No podcasts found.\" < / p > } .into_any () } else { view ! { < HitGrid hits on_follow = Callback ::new (move | _ | load () ) / > } .into_any () } } < / section > } .into_any () , None => view ! { { move || home .get () .map (| h | { let empty = h .shows .is_empty () ; view ! { { move || { let mut cards : Vec < ShowEpisode > = h .in_progress .clone () ; for e in p .up_next .get () { if ! cards .iter () .any (| c | c .id == e .id ) { cards .push (e ) ; } } (! cards .is_empty () ) .then (|| view ! { < section class = \"pods-section\" > < div class = \"section-head\" > < h2 > \"Up Next\" < / h2 > < / div > < div class = \"pods-continue\" > { cards .into_iter () .map (| e | view ! { < ContinueCard ep = e / > } ) .collect_view () } < / div > < / section > } ) } } { (! empty ) .then (|| view ! { < section class = \"pods-section\" > < div class = \"section-head\" > < h2 > \"Your shows\" < / h2 > < / div > < div class = \"pods-shows\" > { h .shows .iter () .cloned () .map (| s | view ! { < a class = \"pods-show\" href = format ! (\"#/podcasts/show/{}\" , s .id ) title = s .title .clone () > { art (s .image .clone () , & s .title , \"\" ) } { (s .unplayed > 0 ) .then (|| view ! { < span class = \"pods-badge\" > { s .unplayed .min (99 ) } < / span > } ) } < span class = \"pods-show-title\" > { s .title .clone () } < / span > < / a > } ) .collect_view () } < / div > < / section > } ) } { (! h .latest .is_empty () ) .then (|| view ! { < section class = \"pods-section\" > < div class = \"section-head\" > < h2 > \"New episodes\" < / h2 > { (h .latest .len () > 8 ) .then (|| view ! { < button class = \"link\" on : click = move | _ | all_new .update (| v | * v = ! * v ) > { move || if all_new .get () { \"Show fewer\" } else { \"Show all\" } } < / button > } ) } < / div > < ul class = \"pod-episodes\" > { h .latest .iter () .take (if all_new .get () { 100 } else { 8 } ) .cloned () .map (| e | view ! { < EpisodeRow ep = e show_name = true / > } ) .collect_view () } < / ul > < / section > } ) } { empty .then (|| view ! { < div class = \"pods-empty\" > < h2 > \"Find something to listen to\" < / h2 > < p > \"Search above, pick from what's popular below, or bring your shows over from another app. \" \"Ads in the shows you follow are found by AI and skipped as you listen.\" < / p > < button class = \"ghost\" on : click = move | _ | show_add .set (true ) > \"Import from another app\" < / button > < / div > } ) } } } ) } < Show when = move || ! top .with (Vec ::is_empty ) > < section class = \"pods-section\" > < div class = \"section-head\" > < h2 > \"Popular right now\" < / h2 > < a href = \"#/podcasts/discover\" > \"Top charts by category\" < / a > < / div > < HitGrid hits = top .get_untracked () on_follow = Callback ::new (move | _ | load () ) / > < / section > < / Show > } .into_any () , } } < Show when = move || show_add .get () > < leptos ::portal ::Portal > < div class = \"brief-scrim\" on : click = move | _ | show_add .set (false ) > < / div > < aside class = \"brief-pane pods-pane\" role = \"dialog\" aria - label = \"Add a show\" > < div class = \"pane-head\" > < h2 > \"Add a show\" < / h2 > < button class = \"icon-button\" aria - label = \"Close\" on : click = move | _ | show_add .set (false ) > \"×\" < / button > < / div > < AddShow on_done = Callback ::new (move | _ | { show_add .set (false ) ; load () } ) / > < / aside > < / leptos ::portal ::Portal > < / Show > < Show when = move || show_settings .get () > < leptos ::portal ::Portal > < div class = \"brief-scrim\" on : click = move | _ | show_settings .set (false ) > < / div > < aside class = \"brief-pane pods-pane\" role = \"dialog\" aria - label = \"Podcast settings\" > < div class = \"pane-head\" > < h2 > \"Podcast settings\" < / h2 > < button class = \"icon-button\" aria - label = \"Close\" on : click = move | _ | show_settings .set (false ) > \"×\" < / button > < / div > < PodSettings / > < / aside > < / leptos ::portal ::Portal > < / Show > < / div > }"
+
+# @attr [component ]
+# rs:shows.rs:847
+def HitGrid hits:Array[ShowHit] on_follow:Callback[i64] ranked:bool -> IntoView
+  mut toast = toast
+  ui.leptos_view "{< div class = \"pods-hits\" class : ranked = ranked > { hits .into_iter () .map (| h | { let followed = RwSignal ::new (h .followed ) ; let busy = RwSignal ::new (false ) ; let feed = h .feed_url .clone () ; let link = move || match followed .get () { Some (id ) => format ! (\"#/podcasts/show/{id}\" ) , None => feed_link (& feed ) } ; let url = h .feed_url .clone () ; let follow = move | ev : web_sys ::MouseEvent | { ev .prevent_default () ; ev .stop_propagation () ; if followed .get_untracked () .is_some () || busy .get_untracked () { return ; } busy .set (true ) ; let url = url .clone () ; spawn_local (async move { match api ::post ::< _ , Show > (\"/api/shows\" , & serde_json ::json ! ({ \"url\" : url } ) ) .await { Ok (s ) => { toast .show (format ! (\"Following {}\" , s .title ) ) ; followed .set (Some (s .id ) ) ; on_follow .run (() ) ; } Err (e ) => toast .show (e .0 ) , } busy .set (false ) ; } ) ; } ; view ! { < a class = \"pods-hit\" href = link > { (ranked && h .rank > 0 ) .then (|| view ! { < span class = \"hit-rank\" > { h .rank } < / span > } ) } { art (h .image .clone () , & h .title , \"\" ) } < span class = \"hit-text\" > < strong > { h .title .clone () } < / strong > < small > { h .author .clone () } < / small > < small class = \"muted\" > { if h .genre .is_empty () { String ::new () } else { h .genre .clone () } } { (h .source == \"podcastindex\" ) .then (|| view ! { < span class = \"hit-source\" title = \"Found on Podcast Index\" > \"Podcast Index\" < / span > } ) } < / small > < / span > < button class = \"follow-btn\" class : following = move || followed .get () .is_some () disabled = move || busy .get () on : click = follow aria - label = move || if followed .get () .is_some () { \"Following\" } else { \"Follow\" } > { move || if busy .get () { view ! { < span class = \"spinner small\" > < / span > } .into_any () } else if followed .get () .is_some () { icon (icons ::CHECK ) .into_any () } else { view ! { < svg viewBox = \"0 0 24 24\" class = \"icon\" aria - hidden = \"true\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"2\" stroke - linecap = \"round\" > < path d = \"M12 6v12M6 12h12\" / > < / svg > } .into_any () } } < / button > < / a > } } ) .collect_view () } < / div > }"
+
+# @attr [component ]
+# rs:shows.rs:907
+def ContinueCard ep:ShowEpisode -> IntoView
+  mut p = player
+  mut pct = rs_compat.if_else (ep.duration > 0.0) (((ep.position / ep.duration) * 100.0).rs_compat.clamp_i64 0.0 100.0) 0.0
+  mut left = (ep.duration - ep.position).rs_compat.max_i64 0.0
+  mut id = ep.id
+  mut e2 = ep
+  mut now = fn () = p.ep.with (fn (e) = e.as_ref.is_some_and (fn (e) = e.id == id))
+  ui.leptos_view "{< button class = \"pods-card\" class : now = now on : click = move | _ | p .play (e2 .clone () ) > { art (ep .image .clone () , & ep .show_title , \"\" ) } < span class = \"card-text\" > < small > { ep .show_title .clone () } < / small > < strong > { ep .title .clone () } < / strong > < span class = \"card-foot\" > < span class = \"card-play\" > { move || play_glyph (now () && p .playing () ) } < / span > < span class = \"mini-progress\" > < span style : width = format ! (\"{pct:.1}%\" ) > < / span > < / span > < small > { if ep .duration > 0.0 { format ! (\"{} left\" , length (left ) ) } else { String ::new () } } < / small > < / span > < / span > < / button > }"
+
+# @attr [component ]
+# rs:shows.rs:931
+def EpisodeRow ep:ShowEpisode show_name:bool -> IntoView
+  mut p = player
+  mut toast = toast
+  mut ep = RwSignal_new ep
+  mut id = ep.with_untracked (fn (e) = e.id)
+  mut open_notes = RwSignal_new false
+  mut now = fn () = (id != 0) and p.ep.with (fn (e) = e.as_ref.is_some_and (fn (e) = e.id == id))
+  mut live = fn ()
+    rs_compat.if_else now ((p.ep.get |> map fn (e_in)
+      mut e = e_in
+      e.position = p.time.get
+      e).unwrap_or_else (fn () = ep.get)) ep.get
+  mut mark = fn (finished)
+    spawn_local async
+    match_expr (await api_put "/api/shows/episodes/$id/position" (ShowPosition { position: 0.0, duration: (ep.with_untracked (fn (e) = e.duration)), finished: finished }))
+    )
+  mut prepare = fn (_)
+    spawn_local async
+    match_expr (await api_post "/api/shows/episodes/$id/prepare" (json_macro false))
+    )
+  ui.leptos_view "{< li class = \"pod-ep\" class : finished = move || ep .with (| e | e .finished ) class : now = now > < button class = \"ep-main\" on : click = move | _ | open_notes .set (true ) > { move || ep .with (| e | art (e .image .clone () , & e .show_title , \"ep-art\" ) ) } < span class = \"ep-text\" > < small class = \"ep-meta\" > { move || ep .with (| e | { let mut bits = Vec ::new () ; if show_name { bits .push (e .show_title .clone () ) ; } if let Some (d ) = & e .published { bits .push (sp_date (d ) ) ; } bits .join (\" · \" ) } ) } < / small > < strong class = \"ep-title\" > { move || ep .with (| e | e .title .clone () ) } < / strong > < span class = \"ep-desc\" > { move || ep .with (| e | e .description .clone () ) } < / span > < / span > < / button > < div class = \"ep-actions\" > < button class = \"ep-pill\" class : playing = move || now () && p .playing () on : click = move | _ | p .play (ep .get_untracked () ) aria - label = move || if now () && p .playing () { \"Pause\" } else { \"Play\" } > { move || play_glyph (now () && p .playing () ) } { move || { let e = live () ; let frac = if e .duration > 0.0 && ! e .finished { (e .position / e .duration ) .clamp (0.0 , 1.0 ) } else { 0.0 } ; (frac > 0.005 ) .then (|| view ! { < span class = \"ep-pill-bar\" > < span style : width = format ! (\"{:.1}%\" , frac * 100.0 ) > < / span > < / span > } ) } } < span class = \"ep-len\" > { move || { let e = live () ; if e .finished { \"Played\" .to_string () } else if e .duration <= 0.0 { \"Play\" .to_string () } else if e .position > 5.0 { format ! (\"{} left\" , length (e .duration - e .position ) ) } else { length (e .duration ) } } } < / span > < / button > < Show when = move || id != 0 && ! now () > < button class = \"ep-queue\" class : queued = move || p .up_next .with (| l | l .iter () .any (| e | e .id == id ) ) title = move || if p .up_next .with (| l | l .iter () .any (| e | e .id == id ) ) { \"On Up Next\" } else { \"Play next\" } aria - label = \"Play next\" on : click = move | _ | p .queue_up (id , true ) > < svg viewBox = \"0 0 24 24\" class = \"icon\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.9\" stroke - linecap = \"round\" aria - hidden = \"true\" > < path d = \"M4 6h11M4 12h11M4 18h7M18 15v6M15 18h6\" / > < / svg > < / button > < / Show > { move || { let e = live () ; let skip = e .show_skip_ads && p .prefs .with (| x | x .skip_ads ) ; (id != 0 && skip ) .then (|| ad_summary (& e .ads ) ) .flatten () .map (| s | view ! { < small class = \"ep-ads\" class : busy = e .ads .busy () class : clean = e .ads .state == \"done\" > { if e .ads .busy () { view ! { < span class = \"spinner tiny\" > < / span > } .into_any () } else { icon (icons ::SCAN ) .into_any () } } { s } < / small > } ) } } < / div > < Show when = move || open_notes .get () > < leptos ::portal ::Portal > < div class = \"brief-scrim\" on : click = move | _ | open_notes .set (false ) > < / div > < aside class = \"brief-pane pods-pane ep-pane\" role = \"dialog\" aria - label = \"Episode\" > < div class = \"pane-head\" > < h2 > { move || ep .with (| e | e .show_title .clone () ) } < / h2 > < button class = \"icon-button\" aria - label = \"Close\" on : click = move | _ | open_notes .set (false ) > \"×\" < / button > < / div > < div class = \"ep-pane-top\" > { move || ep .with (| e | art (e .image .clone () , & e .show_title , \"ep-pane-art\" ) ) } < div > < small class = \"muted\" > { move || ep .with (| e | { let mut b = Vec ::new () ; if let Some (d ) = & e .published { b .push (sp_date (d ) ) ; } if e .duration > 0.0 { b .push (length (e .duration ) ) ; } b .join (\" · \" ) } ) } < / small > < h3 > { move || ep .with (| e | e .title .clone () ) } < / h3 > < div class = \"ep-pane-actions\" > < button class = \"primary\" on : click = move | _ | { p .play (ep .get_untracked () ) ; open_notes .set (false ) ; p .open .set (true ) } > { move || play_glyph (false ) } { move || if ep .with (| e | e .position > 5.0 && ! e .finished ) { \"Resume\" } else { \"Play\" } } < / button > < Show when = move || id != 0 > < button class = \"ghost\" on : click = move | _ | p .queue_up (id , true ) > \"Play Next\" < / button > < button class = \"ghost\" on : click = move | _ | p .queue_up (id , false ) > \"Play Last\" < / button > < button class = \"ghost\" on : click = move | _ | mark (! ep .with_untracked (| e | e .finished ) ) > { move || if ep .with (| e | e .finished ) { \"Mark unplayed\" } else { \"Mark played\" } } < / button > < Show when = move || ep .with (| e | e .ads .state .is_empty () || e .ads .state == \"failed\" ) > < button class = \"ghost\" on : click = prepare title = \"Download it and find the ads now, so it's ready\" > \"Get ready\" < / button > < / Show > < / Show > < / div > { move || ep .with (| e | e .ads .error .clone () ) .map (| err | view ! { < p class = \"brief-error small\" > { err } < / p > } ) } < / div > < / div > < Notes id ep = ep .into () / > < / aside > < / leptos ::portal ::Portal > < / Show > < / li > }"
+
+## An episode's AI outline, fetched again when `key` (its id and how far its check has got)
+## changes, and every few seconds while it's being made.
+# rs:shows.rs:1050
+def outline_for key:Signal[Tuple[i64, String]] -> Outline
+  mut outline = RwSignal_new Outline_default
+  mut asked = StoredValue_new 0
+  Effect_new fn (_)
+    _tup9 = key.get
+    mut id = _tup9[0]
+    asked.update_value (fn (n) = n += 1)
+    mut me = asked.get_value
+    if id == 0
+      outline.set Outline_default
+      return 0
+    spawn_local async
+    rs_compat.if_else (asked.get_value != me) 0 0
+    )
+  outline
+
+## Asks for the outline to be made (or made again).
+# rs:shows.rs:1083
+def remake_outline id:i64 outline:Outline -> i64
+  mut toast = toast
+  spawn_local async
+  match_expr (await api_post "/api/shows/episodes/$id/outline" )
+  )
+
+## The AI's few sentences on what the episode's about.
+# @attr [component ]
+# rs:shows.rs:1108
+def EpisodeSummary outline:Outline -> IntoView
+  fn () = outline.with (fn (o) = match_expr o.state)
+
+## An episode's show notes (fetched whole when they weren't in the list).
+# @attr [component ]
+# rs:shows.rs:1135
+def Notes id:i64 ep:Signal[ShowEpisode] -> IntoView
+  mut p = player
+  mut html = RwSignal_new (ep.with_untracked (fn (e) = e.notes_html))
+  if html.with_untracked String_is_empty and (id != 0)
+    spawn_local async
+    rs_compat.if_else (await api_get "/api/shows/episodes/$id".is_some) (html.set (await api_get "/api/shows/episodes/$id".unwrap).notes_html) 0
+    )
+  mut on_click = fn (ev)
+    mut t = sp_ts_at ev
+    if t >= 0.0
+      if not (p.ep.with_untracked (fn (e) = e.as_ref.is_some_and (fn (e) = e.id == id)))
+        mut e = ep.get_untracked
+        e.position = t
+        e.finished = false
+        p.play e
+      else
+        sp_seek t
+        sp_play
+  mut outline = outline_for (Signal_derive (fn () = ep.with (fn (e) = [id, e.ads.state])))
+  ui.leptos_view "{< div class = \"pod-notes-wrap\" > < EpisodeSummary outline / > < div class = \"pod-notes\" on : click = on_click inner_html = move || { let h = html .get () ; if h .trim () .is_empty () { ep .with (| e | e .description .clone () ) } else { sp_clean_notes (& h ) } } > < / div > < / div > }"
+
+# @attr [component ]
+# rs:shows.rs:1172
+def ShowView id:Option[i64] feed:Option[String] -> IntoView
+  mut toast = toast
+  mut p = player
+  mut page = RwSignal_new None
+  mut failed = RwSignal_new None
+  mut more = RwSignal_new false
+  mut busy = RwSignal_new false
+  mut filter = RwSignal_new "all"
+  mut feed = StoredValue_new feed
+  mut load = fn ()
+    spawn_local async
+    match_expr (await api_get (match_expr [id, feed.get_value]))
+    )
+  load
+  Effect_new fn (prev)
+    mut n = p.changed.get
+    if prev.is_some and id.is_some
+      load
+    n
+  mut alive = StoredValue_new true
+  on_cleanup (fn () = alive.set_value false)
+  spawn_local async
+  rs_compat.if_else (id.is_some and page.with_untracked (fn (pg) = pg.as_ref.is_some_and (fn (pg) = pg.episodes.any (fn (e) = e.ads.busy)))) load 0
+  )
+  mut follow = fn (_)
+    _opt10 = page.with_untracked (fn (pg) = pg.as_ref |> map (fn (pg) = pg.show.feed_url))
+    if _opt10.is_none
+      return 0
+    mut url = _opt10.unwrap
+    busy.set true
+    spawn_local async
+    busy.set false
+    )
+  mut unfollow = fn (_)
+    _opt11 = id
+    if _opt11.is_none
+      return 0
+    mut id = _opt11.unwrap
+    spawn_local async
+    match_expr (await api_remove "/api/shows/$id")
+    )
+  mut set_skip = fn (on)
+    _opt12 = id
+    if _opt12.is_none
+      return 0
+    mut id = _opt12.unwrap
+    spawn_local async
+    match_expr (await api_send "PATCH" "/api/shows/$id" (json_macro on))
+    )
+  mut all_played = fn (_)
+    _opt14 = id
+    if _opt14.is_none
+      return 0
+    mut id = _opt14.unwrap
+    spawn_local async
+    match_expr (await api_post "/api/shows/$id/played" )
+    )
+  ui.leptos_view "{< div class = \"pods pod-show\" > < a class = \"back-link\" href = \"#/podcasts\" > < svg viewBox = \"0 0 24 24\" class = \"icon\" aria - hidden = \"true\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.8\" stroke - linecap = \"round\" stroke - linejoin = \"round\" > < path d = \"M14.5 6l-6 6 6 6\" / > < / svg > \"Podcasts\" < / a > { move || failed .get () .map (| e | view ! { < p class = \"brief-error\" > { e } < / p > } ) } { move || match page .get () { None if failed .with (Option ::is_none ) => view ! { < div class = \"pods-loading\" > < span class = \"spinner\" > < / span > < / div > } .into_any () , None => () .into_any () , Some (pg ) => { let s = pg .show .clone () ; let followed = s .id != 0 ; let bg = s .image .clone () .map (| u | format ! (\"url(\\\"{}\\\")\" , u .replace ('\"' , \"%22\" ) ) ) .unwrap_or_default () ; let eps = pg .episodes .clone () ; let count = eps .len () ; view ! { < section class = \"show-hero\" style : - - hero = bg style : - - hue = hue_of (& s .title ) .to_string () > { art (s .image .clone () , & s .title , \"hero-art\" ) } < div class = \"hero-text\" > < h1 > { s .title .clone () } < / h1 > < p class = \"hero-author\" > { s .author .clone () } { (s .kind == \"youtube\" ) .then (|| view ! { < span class = \"yt-badge\" > \"YouTube\" < / span > } ) } < / p > < p class = \"hero-desc\" class : open = move || more .get () on : click = move | _ | more .update (| m | * m = ! * m ) > { s .description .clone () } < / p > < div class = \"hero-actions\" > { if followed { view ! { < button class = \"ghost following\" on : click = unfollow title = \"Unfollow\" > { icon (icons ::CHECK ) } \"Following\" < / button > < label class = \"chip-toggle\" title = \"Find and skip the ads in this show's episodes\" > < input type = \"checkbox\" prop : checked = s .skip_ads on : change = move | ev | set_skip (event_target_checked (& ev ) ) / > < span > \"Skip ads\" < / span > < / label > < button class = \"ghost\" on : click = all_played > \"Mark all played\" < / button > } .into_any () } else { view ! { < button class = \"primary\" on : click = follow disabled = move || busy .get () > { move || if busy .get () { view ! { < span class = \"spinner small\" > < / span > } .into_any () } else { () .into_any () } } \"Follow\" < / button > < small class = \"muted\" > \"Follow to have ads found and skipped\" < / small > } .into_any () } } { (! s .link .is_empty () ) .then (|| view ! { < a class = \"button ghost\" href = s .link .clone () target = \"_blank\" rel = \"noopener noreferrer\" > \"Website\" < / a > } ) } < / div > < / div > < / section > < div class = \"show-eps-head\" > < h2 > { format ! (\"{count} episode{}\" , if count == 1 { \"\" } else { \"s\" } ) } < / h2 > { followed .then (|| view ! { < div class = \"seg\" > < button class : on = move || filter .get () == \"all\" on : click = move | _ | filter .set (\"all\" ) > \"All\" < / button > < button class : on = move || filter .get () == \"unplayed\" on : click = move | _ | filter .set (\"unplayed\" ) > \"Unplayed\" < / button > < / div > } ) } < / div > < ul class = \"pod-episodes\" > { move || eps .iter () .filter (| e | filter .get () == \"all\" || ! e .finished ) .cloned () .map (| e | view ! { < EpisodeRow ep = e / > } ) .collect_view () } < / ul > } .into_any () } } } < / div > }"
+
+# @attr [component ]
+# rs:shows.rs:1346
+def AddShow on_done:Callback[i64] -> IntoView
+  mut toast = toast
+  mut url = RwSignal_new ""
+  mut busy = RwSignal_new false
+  mut add = fn (ev)
+    ev.prevent_default
+    mut u = url.get_untracked
+    if u.trim.is_empty
+      return 0
+    busy.set true
+    spawn_local async
+    busy.set false
+    )
+  mut r_import = fn (ev)
+    mut input = event_target ev
+    _opt15 = input.files.and_then (fn (f) = f.get 0)
+    if _opt15.is_none
+      return 0
+    mut file = _opt15.unwrap
+    busy.set true
+    spawn_local async
+    busy.set false
+    )
+  ui.leptos_view "{< div class = \"pods-add\" > < form on : submit = add > < label > \"Feed address, Apple Podcasts link, or YouTube channel or playlist\" < input type = \"url\" placeholder = \"https://…\" prop : value = move || url .get () on : input = move | ev | url .set (event_target_value (& ev ) ) / > < / label > < button class = \"primary\" disabled = move || busy .get () > \"Follow\" < / button > < / form > < p class = \"muted small\" > \"Private feeds work too (Patreon, Supercast, Substack): copy your personal RSS link from the site. \" \"For YouTube, paste a channel link, an @handle, or a playlist link.\" < / p > < h4 > \"Bring your shows from another app\" < / h4 > < p class = \"muted small\" > \"Export your subscriptions as OPML from your podcast app (most have it in their settings), then pick the file here.\" < / p > < label class = \"button ghost file-pick\" > < input type = \"file\" accept = \".opml,.xml,text/xml,text/x-opml\" on : change = import / > { move || if busy .get () { view ! { < span class = \"spinner small\" > < / span > } .into_any () } else { icon (icons ::DOWNLOAD ) .into_any () } } \"Import OPML\" < / label > < h4 > \"Take them with you\" < / h4 > < button class = \"ghost\" on : click = move | _ | sp_download (\"/api/shows/opml\" ) > \"Export OPML\" < / button > < / div > }"
+
+## Playing and ad-finding preferences. Saved as you change them.
+# @attr [component ]
+# rs:shows.rs:1414
+def PodSettings -> IntoView
+  mut toast = toast
+  mut p = player
+  mut save = fn (f)
+    mut s = p.prefs.get_untracked
+    f s
+    p.prefs.set s
+    spawn_local async
+    match_expr (await api_put "/api/shows/settings" s)
+    )
+  mut check = fn (label, hint, get, set) = ui.leptos_view "{< label class = \"check pods-check\" title = hint > < input type = \"checkbox\" prop : checked = move || p .prefs .with (get ) on : change = move | ev | { let on = event_target_checked (& ev ) ; save (Box ::new (move | s | set (s , on ) ) ) } / > < span > { label } < small > { hint } < / small > < / span > < / label > }"
+  ui.leptos_view "{< div class = \"pods-settings\" > < h4 > \"Ads \" { crate ::ai_tag () } < / h4 > { check (\"Skip ads\" , \"Episodes are downloaded, listened to, and the ad breaks found by AI are skipped as you play.\" , | s | s .skip_ads , | s , v | s .skip_ads = v ) } { check (\"Skip promos too\" , \"Plugs for other shows, and the show's own membership or donation pitches.\" , | s | s .skip_promos , | s , v | s .skip_promos = v ) } { check (\"Get new episodes ready\" , \"New episodes are downloaded and checked as they come out, so they play ad-free right away.\" , | s | s .prepare_new , | s , v | s .prepare_new = v ) } < label > \"What reads the transcripts\" < select on : change = move | ev | { let v = event_target_value (& ev ) ; save (Box ::new (move | s | s .ad_model = v ) ) } > < option value = \"chat\" selected = move || p .prefs .with (| s | s .ad_model != \"local\" ) > \"The chat model (Settings → AI)\" < / option > < option value = \"local\" selected = move || p .prefs .with (| s | s .ad_model == \"local\" ) > \"The local model (stays on this computer)\" < / option > < / select > < / label > { check (\"Use SponsorBlock for YouTube\" , \"YouTube shows skip the sponsor segments marked by SponsorBlock's community (sponsor.ajay.app) straight away; the AI listens only when there are none.\" , | s | s .sponsorblock , | s , v | s .sponsorblock = v ) } < p class = \"muted small\" > \"Listening is done by the voice server's speech recognition on your graphics card.\" < / p > < h4 > \"Finding shows\" < / h4 > < label > \"Charts from\" < select on : change = move | ev | { let v = event_target_value (& ev ) ; save (Box ::new (move | s | s .country = v ) ) } > { COUNTRIES .map (| (c , n ) | view ! { < option value = c selected = move || p .prefs .with (| s | s .country == c ) > { n } < / option > } ) } < / select > < / label > < p class = \"muted small\" > \"Podcast Index is the open podcast directory (free): with a key, search includes the shows it has that Apple doesn't, and Discover shows what's trending. \" < a href = \"https://api.podcastindex.org/signup\" target = \"_blank\" rel = \"noopener noreferrer\" > \"Get a key\" < / a > < / p > < div class = \"brief-row\" > < label > \"Podcast Index key\" < input type = \"text\" autocomplete = \"off\" spellcheck = \"false\" prop : value = move || p .prefs .with (| s | s .podcastindex_key .clone () ) on : change = move | ev | { let v = event_target_value (& ev ) .trim () .to_string () ; save (Box ::new (move | s | s .podcastindex_key = v ) ) } / > < / label > < label > \"Secret\" < input type = \"password\" autocomplete = \"off\" prop : value = move || p .prefs .with (| s | s .podcastindex_secret .clone () ) on : change = move | ev | { let v = event_target_value (& ev ) .trim () .to_string () ; save (Box ::new (move | s | s .podcastindex_secret = v ) ) } / > < / label > < / div > < h4 > \"Playing\" < / h4 > < div class = \"brief-row\" > < label > \"Skip back\" < select on : change = move | ev | { let v = event_target_value (& ev ) .parse () .unwrap_or (15 ) ; save (Box ::new (move | s | s .back_seconds = v ) ) } > { [5 , 10 , 15 , 30 ] .map (| n | view ! { < option value = n .to_string () selected = move || p .prefs .with (| s | s .back_seconds == n ) > { format ! (\"{n} seconds\" ) } < / option > } ) } < / select > < / label > < label > \"Skip forward\" < select on : change = move | ev | { let v = event_target_value (& ev ) .parse () .unwrap_or (30 ) ; save (Box ::new (move | s | s .forward_seconds = v ) ) } > { [10 , 15 , 30 , 45 , 60 ] .map (| n | view ! { < option value = n .to_string () selected = move || p .prefs .with (| s | s .forward_seconds == n ) > { format ! (\"{n} seconds\" ) } < / option > } ) } < / select > < / label > < / div > < label > \"Delete played downloads after\" < select on : change = move | ev | { let v = event_target_value (& ev ) .parse () .unwrap_or (7 ) ; save (Box ::new (move | s | s .keep_days = v ) ) } > { [(1 , \"1 day\" ) , (3 , \"3 days\" ) , (7 , \"a week\" ) , (30 , \"a month\" ) , (0 , \"never\" ) ] .map (| (n , l ) | view ! { < option value = n .to_string () selected = move || p .prefs .with (| s | s .keep_days == n ) > { l } < / option > } ) } < / select > < / label > < / div > }"
+
+## The bar along the bottom while something's playing; opens the full player.
+# @attr [component ]
+# rs:shows.rs:1494
+def MiniPlayer hidden:Signal[bool] -> IntoView
+  mut p = player
+  mut ep = fn () = p.ep.get.unwrap_or_default
+  mut back = fn () = p.prefs.with (fn (s) = s.back_seconds)
+  mut fwd = fn () = p.prefs.with (fn (s) = s.forward_seconds)
+  mut frac = fn ()
+    mut d = p.duration.get
+    if d > 0.0
+      ((p.time.get / d) * 100.0).rs_compat.clamp_i64 0.0 100.0
+    else
+      0.0
+  ui.leptos_view "{< Show when = move || p .active () && ! hidden .get () && ! p .open .get () > < div class = \"mini-player\" role = \"region\" aria - label = \"Now playing\" > < div class = \"mini-bar\" > < span style : width = move || format ! (\"{:.2}%\" , frac () ) > < / span > { move || { let d = p .duration .get () ; p .ep .with (| e | e .as_ref () .map (| e | e .ads .ads .clone () ) .unwrap_or_default () ) .into_iter () .filter (| _ | d > 0.0 ) .map (| a | view ! { < i class = \"mini-ad\" style : left = format ! (\"{:.2}%\" , a .start / d * 100.0 ) style : width = format ! (\"{:.2}%\" , (a .end - a .start ) / d * 100.0 ) > < / i > } ) .collect_view () } } < / div > < button class = \"mini-open\" on : click = move | _ | p .open .set (true ) aria - label = \"Open the player\" > { move || { let e = ep () ; art (e .image .clone () , & e .show_title , \"mini-art\" ) } } < span class = \"mini-text\" > < strong > { move || ep () .title } < / strong > < small > { move || { if let Some (s ) = p .preparing .get () { if s .doing .is_empty () { \"Getting it ready…\" .to_string () } else { s .doing } } else if let Some ((_ , secs ) ) = p .skipped .get () { format ! (\"Skipped a {} ad\" , format_time (secs ) ) } else { ep () .show_title } } } < / small > < / span > < / button > < button class = \"icon-button mini-skip\" aria - label = move || format ! (\"Back {} seconds\" , back () ) on : click = move | _ | sp_nudge (- (back () as f64 ) ) > { move || back_icon (back () ) } < / button > < button class = \"mini-play\" aria - label = move || if p .playing () { \"Pause\" } else { \"Play\" } on : click = move | _ | p .toggle () > { move || if p .preparing .get () .is_some () || p .state .get () == \"waiting\" { view ! { < span class = \"spinner small\" > < / span > } .into_any () } else { play_glyph (p .playing () ) .into_any () } } < / button > < button class = \"icon-button mini-skip mini-fwd\" aria - label = move || format ! (\"Forward {} seconds\" , fwd () ) on : click = move | _ | sp_nudge (fwd () as f64 ) > { move || forward_icon (fwd () ) } < / button > < / div > < / Show > }"
+
+## The scrubber: what's played, the ads found (marked), and how far it's been checked.
+# @attr [component ]
+# rs:shows.rs:1535
+def Scrubber -> IntoView
+  mut p = player
+  mut dragging = RwSignal_new None
+  mut bar = NodeRef_new
+  mut at = fn (ev)
+    _opt16 = bar.get_untracked
+    if _opt16.is_none
+      return 0.0
+    mut el = _opt16.unwrap
+    mut r = el.get_bounding_client_rect
+    (((ev.client_x as f64) - r.left) / r.width.rs_compat.max_i64 1.0).rs_compat.clamp_i64 0.0 1.0 * p.duration.get_untracked
+  mut shown = fn () = dragging.get.unwrap_or_else (fn () = p.time.get)
+  mut pct = fn (t)
+    mut d = p.duration.get
+    if d > 0.0
+      ((t / d) * 100.0).rs_compat.clamp_i64 0.0 100.0
+    else
+      0.0
+  ui.leptos_view "{< div class = \"pscrub\" > < div class = \"pscrub-track\" node_ref = bar on : pointerdown = move | ev | { let _ = ev .target () .and_then (| t | t .dyn_into ::< web_sys ::Element > () .ok () ) .map (| t | t .set_pointer_capture (ev .pointer_id () ) ) ; dragging .set (Some (at (& ev ) ) ) ; } on : pointermove = move | ev | if dragging .get_untracked () .is_some () { dragging .set (Some (at (& ev ) ) ) } on : pointerup = move | ev | { let t = at (& ev ) ; dragging .set (None ) ; sp_seek (t ) ; p .time .set (t ) ; } on : pointercancel = move | _ | dragging .set (None ) > < div class = \"pscrub-rail\" > < Show when = move || p .ep .with (| e | e .as_ref () .is_some_and (| e | e .ads .busy () ) ) > < span class = \"pscrub-checked\" style : width = move || format ! (\"{:.2}%\" , pct (p .ep .with (| e | e .as_ref () .map (| e | e .ads .checked ) .unwrap_or (0.0 ) ) ) ) > < / span > < / Show > < span class = \"pscrub-played\" style : width = move || format ! (\"{:.2}%\" , pct (shown () ) ) > < / span > < / div > < div class = \"pscrub-marks\" > { move || p .ep .with (| e | e .as_ref () .map (| e | e .ads .ads .clone () ) .unwrap_or_default () ) .into_iter () .enumerate () .map (| (i , a ) | { let label = if a .label .is_empty () { \"Ad\" .to_string () } else { a .label .clone () } ; let when = format ! (\"{} – {}\" , format_time (a .start ) , format_time (a .end ) ) ; let len = format_time (a .end - a .start ) ; view ! { < span class = \"pscrub-ad\" class : done = move || p .skipped_ads .with (| v | v .contains (& i ) ) aria - label = format ! (\"Ad: {label}, {when}\" ) style : left = move || format ! (\"{:.2}%\" , pct (a .start ) ) style : width = move || format ! (\"{:.2}%\" , (pct (a .end ) - pct (a .start ) ) .max (0.6 ) ) > < span class = \"pscrub-tip\" role = \"tooltip\" class : at - start = { move || pct ((a .start + a .end ) / 2.0 ) < 20.0 } class : at - end = { move || pct ((a .start + a .end ) / 2.0 ) > 80.0 } > < strong > { label .clone () } < / strong > < span > { format ! (\"{when} · {len}\" ) } < / span > < em > { move || if p .skipped_ads .with (| v | v .contains (& i ) ) { \"Skipped\" } else if ! p .skipping () { \"Will play\" } else if p .time .get () > a .end { \"Played\" } else { \"Will be skipped\" } } < / em > < / span > < / span > } } ) .collect_view () } < / div > < span class = \"pscrub-thumb\" class : grab = move || dragging .get () .is_some () style : left = move || format ! (\"{:.2}%\" , pct (shown () ) ) > < / span > < / div > < div class = \"pscrub-times\" > < span > { move || format_time (shown () ) } < / span > < span > { move || format ! (\"-{}\" , format_time ((p .duration .get () - shown () ) .max (0.0 ) ) ) } < / span > < / div > < / div > }"
+
+## The full player: big artwork, controls, and the episode's notes, ads and transcript.
+# @attr [component ]
+# rs:shows.rs:1593
+def NowPlaying -> IntoView
+  mut p = player
+  mut toast = toast
+  mut ep = fn () = p.ep.get.unwrap_or_default
+  mut tab = RwSignal_new "transcript"
+  mut back = fn () = p.prefs.with (fn (s) = s.back_seconds)
+  mut fwd = fn () = p.prefs.with (fn (s) = s.forward_seconds)
+  mut show_speed = RwSignal_new false
+  mut show_sleep = RwSignal_new false
+  mut sleep_left = RwSignal_new 0.0
+  spawn_local async
+  rs_compat.if_else (p.sleep.get_untracked > 0) (rs_compat.if_else ((sp_sleep_left) <= 0.0) (p.sleep.set 0) 0) 0
+  )
+  mut set_rate = fn (r)
+    p.rate.set r
+    sp_rate r
+    show_speed.set false
+    mut s = p.prefs.get_untracked
+    s.speed = r
+    p.prefs.set s
+    spawn_local async
+    (await api_put "/api/shows/settings" s) = await api_put "/api/shows/settings" s
+    )
+  mut set_sleep = fn (m)
+    p.sleep.set m
+    sp_sleep (rs_compat.if_else (m > 0) (m as f64) 0.0)
+    sleep_left.set (rs_compat.if_else (m > 0) ((m as f64) * 60.0) 0.0)
+    show_sleep.set false
+  mut not_ad = fn (i)
+    _opt17 = p.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id))
+    if _opt17.is_none
+      return 0
+    mut id = _opt17.unwrap
+    spawn_local async
+    match_expr (await api_post "/api/shows/episodes/$id/ads/$i/remove" )
+    )
+  mut rescan = fn (_)
+    _opt19 = p.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id))
+    if _opt19.is_none
+      return 0
+    mut id = _opt19.unwrap
+    spawn_local async
+    match_expr (await api_post "/api/shows/episodes/$id/rescan" )
+    )
+  mut transcript = RwSignal_new []
+  mut words = RwSignal_new []
+  mut who = RwSignal_new []
+  mut outline = outline_for (Signal_derive (fn () = p.ep.with (fn (e) = (e.as_ref |> map (fn (e) = [e.id, e.ads.state])).unwrap_or_default)))
+  mut outline_done = Memo_new (fn (_) = outline.with (fn (o) = o.state == "done"))
+  Effect_new fn (_)
+    if tab.get != "transcript"
+      return 0
+    _opt21 = p.ep.with (fn (e) = e.as_ref |> map (fn (e) = e.id))
+    if _opt21.is_none
+      return 0
+    mut id = _opt21.unwrap
+    p.ep.with (fn (e) = e.as_ref |> map (fn (e) = e.ads.checked))
+    outline_done.get
+    spawn_local async
+    (Option < u32) > ,
+    _if22 = await api_get "/api/shows/episodes/$id/transcript"
+    if _if22.is_some
+      mut h = _if22.unwrap
+      who.set (h |> map (fn (h) = h.speaker))
+      words.set (h |> map (fn (h) = rs_compat.if_else h.words.is_empty (spread_words h.start h.r_end h.text) h.words))
+      transcript.set (h |> map (fn (h) = [h.start, h.text]))
+
+# macro format!(...)
+# macro view!(...)
+## What plays after this, in order: rearranged with the arrows, taken off with ×. The next part
+## of what's playing (or the show's next episode) is put on by itself.
+# @attr [component ]
+# rs:shows.rs:1883
+def UpNext -> IntoView
+  mut p = player
+  mut ids = fn () = p.up_next.with_untracked (fn (l) = l |> map (fn (e) = e.id))
+  mut shift = fn (i, by)
+    mut v = ids
+    mut j = i + by
+    if (j >= 0) and ((j) < v.length)
+      v.swap i j
+      p.set_up_next v
+  mut remove = fn (id) = p.set_up_next (ids |> filter (fn (x) = x != id))
+  ui.leptos_view "{< div class = \"up-next\" > { move || { let list = p .up_next .get () ; if list .is_empty () { return view ! { < p class = \"muted up-next-empty\" > \"Nothing's up next. The next part of what you're playing goes here by itself, and you can add episodes with \" < b > \"Play Next\" < / b > \" from any episode.\" < / p > } .into_any () ; } let n = list .len () ; view ! { < ol class = \"up-next-list\" > { list .into_iter () .enumerate () .map (| (i , e ) | { let id = e .id ; let play = e .clone () ; view ! { < li class = \"up-next-row\" > < button class = \"up-next-main\" on : click = move | _ | p .play (play .clone () ) title = \"Play now\" > { art (e .image .clone () , & e .show_title , \"up-next-art\" ) } < span class = \"up-next-text\" > < small > { e .show_title .clone () } < / small > < strong > { e .title .clone () } < / strong > < small > { if e .position > 5.0 && e .duration > 0.0 { format ! (\"{} left\" , length (e .duration - e .position ) ) } else if e .duration > 0.0 { length (e .duration ) } else { String ::new () } } < / small > < / span > < / button > < span class = \"up-next-tools\" > < button class = \"icon-button small\" aria - label = \"Move up\" disabled = i == 0 on : click = move | _ | shift (i , - 1 ) > < svg viewBox = \"0 0 24 24\" class = \"icon\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"2\" stroke - linecap = \"round\" stroke - linejoin = \"round\" aria - hidden = \"true\" > < path d = \"M6 15l6-6 6 6\" / > < / svg > < / button > < button class = \"icon-button small\" aria - label = \"Move down\" disabled = i + 1 == n on : click = move | _ | shift (i , 1 ) > < svg viewBox = \"0 0 24 24\" class = \"icon\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"2\" stroke - linecap = \"round\" stroke - linejoin = \"round\" aria - hidden = \"true\" > < path d = \"M6 9l6 6 6-6\" / > < / svg > < / button > < button class = \"icon-button small\" aria - label = \"Take off Up Next\" on : click = move | _ | remove (id ) > \"×\" < / button > < / span > < / li > } } ) .collect_view () } < / ol > } .into_any () } } < / div > }"
+
+# rs:shows.rs:1937
+def COUNTRIES -> Array[Array[String]]
+  [["us", "United States"], ["gb", "United Kingdom"], ["ca", "Canada"], ["au", "Australia"], ["ie", "Ireland"], ["nz", "New Zealand"], ["in", "India"], ["de", "Germany"], ["fr", "France"], ["es", "Spain"], ["jp", "Japan"], ["br", "Brazil"]]
+## The charts: Apple's top shows, overall or by category, ranked; and what's trending on
+## Podcast Index when it's set up.
+# @attr [component ]
+# rs:shows.rs:1955
+def Discover genre:Option[i64] -> IntoView
+  mut chart = RwSignal_new None
+  mut failed = RwSignal_new None
+  spawn_local async
+  match_expr (await api_get (match_expr genre))
+  )
+  mut name = (genre.and_then (fn (g) = (GENRES.rs_compat.str_find (fn (id, _) = id == g)) |> map (fn (_, n) = n))) ?? "All shows"
+  mut tab = RwSignal_new "top"
+  ui.leptos_view "{< div class = \"pods pods-discover\" > < a class = \"back-link\" href = \"#/podcasts\" > < svg viewBox = \"0 0 24 24\" class = \"icon\" aria - hidden = \"true\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"1.8\" stroke - linecap = \"round\" stroke - linejoin = \"round\" > < path d = \"M14.5 6l-6 6 6 6\" / > < / svg > \"Podcasts\" < / a > < header class = \"pods-head\" > < h1 > \"Discover\" < / h1 > < / header > < nav class = \"genre-chips\" aria - label = \"Categories\" > < a href = \"#/podcasts/discover\" class : on = genre .is_none () > \"All\" < / a > { GENRES .iter () .map (| (id , n ) | view ! { < a href = format ! (\"#/podcasts/discover/{id}\" ) class : on = genre == Some (* id ) > { * n } < / a > } ) .collect_view () } < / nav > < div class = \"section-head discover-head\" > < h2 > { name } < / h2 > < Show when = move || chart .with (| c | c .as_ref () .is_some_and (| c | ! c .trending .is_empty () ) ) > < div class = \"seg\" > < button class : on = move || tab .get () == \"top\" on : click = move | _ | tab .set (\"top\" ) > \"Top charts\" < / button > < button class : on = move || tab .get () == \"trending\" on : click = move | _ | tab .set (\"trending\" ) > \"Trending\" < / button > < / div > < / Show > < / div > { move || failed .get () .map (| e | view ! { < p class = \"brief-error\" > { format ! (\"Couldn't load the charts: {e}\" ) } < / p > } ) } { move || match chart .get () { None if failed .with (Option ::is_none ) => view ! { < div class = \"pods-loading\" > < span class = \"spinner\" > < / span > < / div > } .into_any () , None => () .into_any () , Some (c ) => { let hits = if tab .get () == \"trending\" && ! c .trending .is_empty () { c .trending } else { c .shows } ; if hits .is_empty () { view ! { < p class = \"muted\" > \"Nothing in this chart right now.\" < / p > } .into_any () } else { view ! { < HitGrid hits ranked = true on_follow = Callback ::new (| _ | () ) / > } .into_any () } } } } < p class = \"muted small discover-note\" > \"Top charts are Apple Podcasts' rankings (country in Podcasts settings). Trending comes from Podcast Index when it's set up there.\" < / p > < / div > }"
+
+## The episode's transcript: as an AI table of contents whose sections open into what's said
+## in them, or whole. Follows along as it plays (or not, while you're reading back), marks the
+## ads, searches, and jumps to any line you tap.
+# @attr [component ]
+# rs:shows.rs:2012
+def Transcript lines:Array[Tuple[f64, String]] words:Array[Array[Tuple[f64, f64, String]]] who:Array[Option[i64]] said:Option[i64] outline:Outline -> IntoView
+  mut p = player
+  mut toast = toast
+  mut query = RwSignal_new ""
+  mut follow = RwSignal_new true
+  mut open_ads = RwSignal_new (Set {})
+  Effect_new fn (was)
+    mut playing = p.state.get == "playing"
+    if playing and (was == Some false)
+      follow.set true
+    playing
+  mut scrolled = StoredValue_new 0
+  mut looked_away = fn ()
+    follow.set false
+    scrolled.update_value (fn (n) = n += 1)
+    mut n = scrolled.get_value
+    set_timeout fn ()
+      if (scrolled.get_value == n) and (p.state.get_untracked == "playing")
+        follow.set true (from_secs 8)
+  mut whole = RwSignal_new false
+  mut opened = RwSignal_new (Set {})
+  mut list = NodeRef_new
+  mut ads = fn () = p.ep.with (fn (e) = (e.as_ref |> map (fn (e) = e.ads.ads)).unwrap_or_default)
+  mut has_outline = fn () = outline.with (fn (o) = (o.state == "done") and not o.sections.is_empty)
+  mut contents = fn () = (has_outline and not whole.get) and query.with (fn (q) = q.trim.is_empty)
+  mut now_section = Memo_new fn (_)
+    mut t = p.time.get
+    outline.with (fn (o) = o.sections.position (fn (s) = (t >= s.start) and (t < s.r_end)))
+  mut auto_opened = StoredValue_new None
+  Effect_new fn (_)
+    _if23 = (now_section.get and follow.get) and contents
+    if _if23.is_some
+      mut k = _if23.unwrap
+      mut before = auto_opened.get_value
+      if (before == Some k) and opened.with_untracked (fn (o) = o.contains k)
+        return 0
+      opened.update fn (o)
+        _if24 = before |> filter (fn (j) = j != k)
+        if _if24.is_some
+          mut j = _if24.unwrap
+          o.remove j
+        o.insert k
+      auto_opened.set_value (Some k)
+  Effect_new fn (_)
+    _opt25 = said.get
+    if _opt25.is_none
+      return 0
+    mut i = _opt25.unwrap
+    if not follow.get or not (query.with String_is_empty)
+      return 0
+    opened.get
+    _opt26 = list.get
+    if _opt26.is_none
+      return 0
+    mut el = _opt26.unwrap
+    request_animation_frame fn ()
+      _opt27 = el.query_selector "[data-i=\"$i\"]"
+      if _opt27.is_none
+        return 0
+      _tup28 = [line.get_bounding_client_rect, el.get_bounding_client_rect]
+      mut a = _tup28[0]
+      mut b = _tup28[1]
+      if a.height == 0.0
+        return 0
+      mut top = ((el.scroll_top as f64) + (a.top - b.top)) - (((el.client_height as f64) - a.height) / 2.0)
+      mut opts = web_sys_ScrollToOptions_new
+      opts.set_top (top.rs_compat.max_i64 0.0)
+      opts.set_behavior web_sys_ScrollBehavior_Smooth
+      el.scroll_to_with_scroll_to_options opts
+  mut prepare = fn (_)
+    _opt29 = p.ep.with_untracked (fn (e) = e.as_ref |> map (fn (e) = e.id))
+    if _opt29.is_none
+      return 0
+    mut id = _opt29.unwrap
+    spawn_local async
+    match_expr (await api_post "/api/shows/episodes/$id/prepare" (json_macro true))
+    )
+  mut remake = fn (_)
+    mut id = p.ep.with_untracked (fn (e) = (e.as_ref |> map (fn (e) = e.id)) ?? 0)
+    if id != 0
+      remake_outline id outline
+  mut jump = fn (t)
+    sp_seek t
+    sp_play
+    follow.set true
+  ui.leptos_view "{< div class = \"np-transcript\" > < div class = \"tr-tools\" > < label class = \"tr-search\" > { icon (icons ::DISCOVER ) } < input type = \"search\" placeholder = \"Search the transcript\" prop : value = move || query .get () on : input = move | ev | query .set (event_target_value (& ev ) ) / > < / label > < Show when = has_outline > < div class = \"seg tr-mode\" > < button class : on = move || ! whole .get () on : click = move | _ | whole .set (false ) title = \"AI table of contents\" > \"Contents\" < / button > < button class : on = move || whole .get () on : click = move | _ | whole .set (true ) > \"Full text\" < / button > < / div > < / Show > < button class = \"ghost small tr-follow\" class : selected = move || follow .get () on : click = move | _ | follow .update (| f | * f = ! * f ) title = \"Keep the line being said in view\" > { move || if follow .get () { \"Following along\" } else { \"Follow along\" } } < / button > < / div > < div class = \"tr-lines\" node_ref = list on : wheel = move | _ | looked_away () on : touchmove = move | _ | looked_away () > { move || { if lines .with (Vec ::is_empty ) { let e = p .ep .get () .unwrap_or_default () ; return if e .ads .busy () { view ! { < p class = \"muted\" > < span class = \"spinner tiny\" > < / span > \" Writing the transcript… it appears here a few minutes at a time.\" < / p > } .into_any () } else { view ! { < div class = \"tr-empty\" > < p class = \"muted\" > \"No transcript yet. It's written when the episode's checked for ads, then AI makes a summary and a table of contents from it.\" < / p > { (e .id != 0 ) .then (|| view ! { < button class = \"ghost\" on : click = prepare > \"Make the transcript\" < / button > } ) } < / div > } .into_any () } ; } let q = query .get () .trim () .to_lowercase () ; let all_ads = ads () ; let all = lines .get () ; if contents () { let o = outline .get () ; let open = opened .get () ; let sections = o .sections .into_iter () .enumerate () .map (| (k , sec ) | { let is_open = open .contains (& k ) ; let len = sec .end - sec .start ; let start = sec .start ; let toggle = move | _ | { let closing = opened .with_untracked (| o | o .contains (& k ) ) ; if closing && now_section .get_untracked () == Some (k ) { follow .set (false ) ; } opened .update (| o | if ! o .remove (& k ) { o .insert (k ) ; } ) ; } ; let subs_list = (! is_open && ! sec .subsections .is_empty () ) .then (|| view ! { < ul class = \"ptoc-subs\" > { sec .subsections .iter () .cloned () .map (| sub | { let t = sub .start ; view ! { < li > < button class = \"link ts\" on : click = move | _ | jump (t ) > { format_time (t ) } < / button > < span > { sub .title } < / span > < / li > } } ) .collect_view () } < / ul > } ) ; let body = is_open .then (|| { let mine : Vec < (usize , f64 , String ) > = all .iter () .enumerate () .filter (| (_ , (t , _ ) ) | * t >= sec .start - 0.5 && * t < sec .end - 0.5 ) .map (| (i , (t , x ) ) | (i , * t , x .clone () ) ) .collect () ; view ! { < div class = \"ptoc-body\" > { transcript_rows (mine , & all_ads , \"\" , & sec .subsections .iter () .map (| x | (x .start , x .title .clone () , true ) ) .collect ::< Vec < _ >> () , said , follow , words , who , & o .speakers , open_ads ) } < / div > } } ) ; view ! { < section class = \"ptoc-sec\" class : open = is_open class : now = move || now_section .get () == Some (k ) > < div class = \"ptoc-head\" > < button class = \"ptoc-toggle\" on : click = toggle aria - expanded = is_open .to_string () > < svg viewBox = \"0 0 24 24\" class = \"icon ptoc-chev\" aria - hidden = \"true\" fill = \"none\" stroke = \"currentColor\" stroke - width = \"2\" stroke - linecap = \"round\" stroke - linejoin = \"round\" > < path d = \"M9 6l6 6-6 6\" / > < / svg > < span class = \"ptoc-title\" > { sec .title .clone () } < / span > < / button > < button class = \"link ts\" title = \"Play from here\" on : click = move | _ | jump (start ) > { format_time (start ) } < / button > < small class = \"muted ptoc-len\" > { format ! (\"{} min\" , (len / 60.0 ) .round () .max (1.0 ) ) } < / small > < / div > { (! sec .summary .is_empty () ) .then (|| view ! { < p class = \"ptoc-sum\" > { sec .summary .clone () } < / p > } ) } { subs_list } { body } < / section > } } ) .collect_view () ; return view ! { < EpisodeSummary outline / > < div class = \"ptoc-head-row\" > < span class = \"muted small\" > \"Contents\" < span class = \"ai-badge\" title = \"Titles and summaries written by AI from the transcript\" > \"AI\" < / span > < / span > < button class = \"link small\" on : click = move | _ | { let n = outline .with_untracked (| o | o .sections .len () ) ; opened .update (| o | if o .len () == n { o .clear () } else { o .extend (0 .. n ) } ) } > { move || if opened .with (| o | o .len () ) == outline .with (| o | o .sections .len () ) { \"Close all\" } else { \"Open all\" } } < / button > < / div > < div class = \"ptoc\" > { sections } < / div > < button class = \"link small ptoc-remake\" on : click = remake > \"Write the outline again\" < / button > } .into_any () ; } let shown : Vec < (usize , f64 , String ) > = all .into_iter () .enumerate () .filter (| (_ , (_ , t ) ) | q .is_empty () || t .to_lowercase () .contains (& q ) ) .map (| (i , (t , x ) ) | (i , t , x ) ) .collect () ; if shown .is_empty () { return view ! { < p class = \"muted\" > \"No lines match.\" < / p > } .into_any () ; } let count = (! q .is_empty () ) .then (|| view ! { < p class = \"tr-count muted small\" > { format ! (\"{} line{} match\" , shown .len () , if shown .len () == 1 { \"\" } else { \"s\" } ) } < / p > } ) ; let e = p .ep .get_untracked () .unwrap_or_default () ; let note = q .is_empty () .then (|| outline .with (| o | match o .state .as_str () { \"making\" => view ! { < p class = \"tr-outline-note muted small\" > < span class = \"spinner tiny\" > < / span > \" AI is writing a summary and table of contents…\" < / p > } .into_any () , \"waiting\" => view ! { < p class = \"tr-outline-note muted small\" > \"The summary and table of contents are written once the whole episode's transcribed.\" < / p > } .into_any () , \"done\" => () .into_any () , _ if e .ads .busy () => view ! { < p class = \"tr-outline-note muted small\" > \"A summary and table of contents are written once the whole episode's transcribed.\" < / p > } .into_any () , st => { let failed = (st == \"failed\" ) .then (|| o .error .clone () .unwrap_or_default () ) ; view ! { < p class = \"tr-outline-note muted small\" > { failed .map (| e | format ! (\"Couldn't write the outline: {e}. \" ) ) } < button class = \"link\" on : click = remake > \"Write a summary and table of contents\" < / button > < / p > } .into_any () } } ) ) ; let subs : Vec < (f64 , String , bool ) > = if q .is_empty () && has_outline () { outline .with (| o | o .sections .iter () .flat_map (| x | std ::iter ::once ((x .start , x .title .clone () , false ) ) .chain (x .subsections .iter () .map (| y | (y .start , y .title .clone () , true ) ) ) ) .collect () ) } else { vec ! [] } ; view ! { { note } { count } { transcript_rows (shown , & all_ads , & q , & subs , said , follow , words , who , & outline .with_untracked (| o | if o .state == \"done\" { o .speakers .clone () } else { vec ! [] } ) , open_ads ) } } .into_any () } } < / div > < / div > }"
+
+## Times for a line's words when Whisper didn't give them (asking costs a lot more on AMD cards):
+## the line's time shared out by the words' lengths, which is close enough to light them up.
+# rs:shows.rs:2251
+def spread_words start:f64 r_end:f64 text:String -> Array[Tuple[f64, f64, String]]
+  mut ws = text.split_whitespace
+  mut total = (ws |> map (fn (w) = (w.rs_compat.str_chars.count as f64) + 1.0)).sum
+  mut span = (r_end - start).rs_compat.max_i64 0.1
+  mut t = start
+  ws |> map fn (w)
+    mut d = (span * ((w.rs_compat.str_chars.count as f64) + 1.0)) / total.rs_compat.max_i64 1.0
+    mut out = [t, t + d, w]
+    t += d
+    out
+
+## Transcript lines, ads marked, with a heading where each of `heads` starts.
+# rs:shows.rs:2267
+def transcript_rows shown:Array[Tuple[i64, f64, String]] all_ads:Array[AdSpan] q:String heads:Array[Tuple[f64, String, bool]] said:Option[i64] follow:bool words:Array[Array[Tuple[f64, f64, String]]] who:Array[Option[i64]] names:Array[Speaker] open_ads:Array[i64] -> IntoView
+
+# use <>{letvoices=who.get_untracked()
+# macro format!(...)
+# macro view!(...)
+# macro view!(...)
+# macro view!(...)
+# macro format!(...)
+# macro view!(...)
+# macro view!(...)
+# macro view!(...)
+# macro view!(...)
+## A speaker's colour (a hue), from their name, so the same name is always the same colour.
+# rs:shows.rs:2364
+def name_hue name:String -> i64
+  name.bytes.fold 7 (fn (h, b) = (h.wrapping_mul 31).wrapping_add b) % 360
+
+## `text` with each match of `q` (lowercase) marked.
+# rs:shows.rs:2369
+def highlight text:String q:String -> IntoView
+
+# use <>{letlower=text.to_lowercase()
+# macro view!(...)

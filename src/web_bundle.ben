@@ -1,0 +1,55 @@
+## Pure-BenLang Web UI bundle generator for Duet (writes interactive multi-view SPA index.html & styles.css to web_dir).
+import fs
+import models
+import web
+
+def generate_css -> String
+  ":root{--bg:#15120f;--bg2:#1b1713;--surface:#211c17;--surface2:#2c2620;--text:#efe6da;--muted:#a5978a;--line:#362e26;--accent:#e3a26a;--accent-soft:#3a2a1d;--good:#7cc497;}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif;display:flex;min-height:100vh}.app{display:flex;width:100%}.tabs{width:216px;background:var(--bg2);border-right:1px solid var(--line);padding:1.2rem .9rem;display:flex;flex-direction:column;gap:.3rem}.brand{font:600 1.4rem Georgia,serif;margin:0 0 1.2rem .5rem}.tabs button{background:none;border:0;color:var(--muted);text-align:left;padding:.55rem .8rem;border-radius:10px;cursor:pointer;font:inherit}.tabs button.active,.tabs button:hover{background:var(--surface);color:var(--text)}main{flex:1;padding:2rem;max-width:1180px}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:1.4rem}.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:.95rem;margin-bottom:.9rem}.cover{aspect-ratio:2/3;border-radius:8px;display:flex;align-items:center;justify-content:center;padding:.8rem;text-align:center;font:600 1rem Georgia,serif;margin-bottom:.6rem;background:linear-gradient(155deg,#5a3d2b,#2a1d15);cursor:pointer}.pill{display:inline-block;font-size:.72rem;padding:.15rem .5rem;border-radius:99px;background:var(--accent-soft);color:var(--accent);margin-right:.25rem}.pill.sync{color:var(--good);background:#1f3327}input,button.pri{border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);padding:.5rem .9rem}button.pri{background:var(--accent);color:#1d140d;border-color:transparent;font-weight:600;cursor:pointer}.sent{padding:.45rem .65rem;border-radius:8px;cursor:pointer}.sent.now{background:#4d3c14}"
+
+def generate_index_html -> String
+  mut app = web.web_app_new
+  root = web.web_el app "div" ""
+  web.web_attr app root "class" "app"
+
+  nav = web.web_el app "nav" ""
+  web.web_attr app nav "class" "tabs"
+  brand = web.web_el app "div" "duet"
+  web.web_attr app brand "class" "brand"
+  web.web_append app nav brand
+
+  for tab in ["Library", "Reader", "Discover", "Podcasts", "Briefing", "Jobs", "Settings"]
+    btn = web.web_el app "button" tab
+    tkey = models.to_lower tab
+    web.web_attr app btn "data-tab" tkey
+    web.web_on_click app btn "tab:$tkey"
+    web.web_append app nav btn
+
+  main_el = web.web_el app "main" ""
+  web.web_attr app main_el "id" "duet-main"
+  hdr = web.web_el app "h1" "Library"
+  web.web_attr app hdr "id" "duet-heading"
+  web.web_append app main_el hdr
+  sub = web.web_el app "p" "Loading your ebooks and audiobooks..."
+  web.web_attr app sub "id" "duet-status"
+  web.web_append app main_el sub
+  grid = web.web_el app "div" ""
+  web.web_attr app grid "class" "grid"
+  web.web_attr app grid "id" "duet-grid"
+  web.web_append app main_el grid
+
+  web.web_append app root nav
+  web.web_append app root main_el
+
+  raw = web.web_render_page app root "duet" ""
+  head_inject = "<link rel=\"stylesheet\" href=\"/styles.css\">"
+  js = "<script>const H=document.getElementById('duet-heading'),S=document.getElementById('duet-status'),G=document.getElementById('duet-grid');let curWork=1;function esc(s){return String(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}function openReader(id){curWork=id;G.className='';H.textContent='Reader';fetch('/api/works/'+id+'/chapters/0').then(r=>r.json()).then(c=>{S.textContent=c.title+' — '+c.chapter_title;G.innerHTML='<div class=\"card\">'+c.sentences.map(s=>'<div class=\"sent'+(s.index===0?' now':'')+'\">['+(s.index+1)+'] '+esc(s.text)+'</div>').join('')+'</div>';});}function showTab(t){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));if(t==='library'){G.className='grid';H.textContent='Library';fetch('/api/library').then(r=>r.json()).then(w=>{S.textContent=w.length+' books';G.innerHTML=w.map(b=>'<div class=\"card\"><div class=\"cover\" onclick=\"openReader('+b.id+')\">'+esc(b.title)+'</div><strong>'+esc(b.title)+'</strong><div style=\"color:var(--muted);font-size:.85rem\">'+esc(b.author)+'</div><div style=\"margin-top:.4rem\">'+(b.has_ebook?'<span class=\"pill\">Ebook</span>':'')+(b.has_audiobook?'<span class=\"pill\">Audiobook</span>':'')+(b.has_sync?'<span class=\"pill sync\">Synced</span>':'')+'</div></div>').join('');});}else if(t==='reader'){openReader(curWork);}else if(t==='discover'){G.className='';H.textContent='Discover';fetch('/api/discover').then(r=>r.json()).then(h=>{S.textContent=h.length+' editions available';G.innerHTML=h.map(x=>'<div class=\"card\"><strong>'+esc(x.title)+'</strong> — '+esc(x.author)+' <span class=\"pill\">'+esc(x.source)+'</span></div>').join('');});}else if(t==='podcasts'){G.className='';H.textContent='Podcasts';fetch('/api/episodes').then(r=>r.json()).then(e=>{S.textContent=e.length+' episodes';G.innerHTML=e.map(x=>'<div class=\"card\"><strong>'+esc(x.title)+'</strong><div style=\"color:var(--muted)\">'+esc(x.show_title)+' · '+esc(x.summary)+'</div></div>').join('');});}else if(t==='briefing'){G.className='';H.textContent='Daily Briefing';fetch('/api/briefing').then(r=>r.json()).then(b=>{S.textContent=b.length+' segments';G.innerHTML=b.map(x=>'<div class=\"card\"><span class=\"pill\">'+esc(x.topic)+'</span><strong>'+esc(x.headline)+'</strong><div style=\"color:var(--muted)\">'+esc(x.source)+' · '+esc(x.speaker)+'</div></div>').join('');});}else if(t==='jobs'){G.className='';H.textContent='Jobs & Downloads';Promise.all([fetch('/api/jobs').then(r=>r.json()),fetch('/api/downloads').then(r=>r.json())]).then(([j,d])=>{S.textContent=j.length+' jobs, '+d.length+' downloads';G.innerHTML=j.map(x=>'<div class=\"card\"><strong>'+esc(x.kind)+' · '+esc(x.title)+'</strong> — '+esc(x.status)+' ('+x.progress_pct+'%)</div>').join('')+d.map(x=>'<div class=\"card\"><strong>'+esc(x.name)+'</strong> — '+esc(x.state)+'</div>').join('');});}else if(t==='settings'){G.className='';H.textContent='Settings';fetch('/api/settings').then(r=>r.json()).then(cfg=>{S.textContent='Saved in SQLite';G.innerHTML='<div class=\"card\"><div><strong>Theme:</strong> '+esc(cfg.reader_theme)+'</div><div><strong>Model:</strong> '+esc(cfg.chat_model)+'</div><div><strong>Folders:</strong> '+esc(cfg.library_dirs_raw)+'</div></div>';});}}document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>showTab(b.dataset.tab)));showTab('library');</script>"
+  mut out = raw.replace "</head>" "$head_inject</head>"
+  out = out.replace "</body>" "$js</body>"
+  out
+
+def ensure_bundle web_dir:String -> ()
+  _ = fs.mkdir_p web_dir
+  idx_p = "${web_dir}/index.html"
+  css_p = "${web_dir}/styles.css"
+  _ = fs.write_text idx_p (generate_index_html)
+  _ = fs.write_text css_p (generate_css)

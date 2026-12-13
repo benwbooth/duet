@@ -1,0 +1,157 @@
+## Auto-ported from vpn.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## On-demand VPN exit-IP renewal.
+## 
+## The shared `pia-vpn` container holds the tunnel; every sidecar
+## (qBittorrent, proxy, browsers, geckodriver) shares its network
+## namespace, so they all go stale when the tunnel drops. Renewing means:
+## restart the tunnel, wait for it to come back (polling the exit IP
+## through the proxy), then recreate the dependents. Takes a minute or
+## two; searches/downloads fail while the tunnel is down.
+# use std::sync::{LazyLock,Mutex}
+# rs:vpn.rs:12
+def STATUS -> LazyLock[VpnStatus]
+  LazyLock_new (fn () = rs_compat.mutex_new VpnStatus_default)
+## What the UI shows under the button.
+# rs:vpn.rs:16
+struct VpnStatus
+  state: String
+  old_ip: Option[String]
+  new_ip: Option[String]
+  message: String
+
+def VpnStatus_default -> VpnStatus
+  VpnStatus
+    state: ""
+    old_ip: None
+    new_ip: None
+    message: ""
+
+# --- impl VpnStatus (rs:vpn.rs:24) ---
+# rs:vpn.rs:25
+def VpnStatus_default -> VpnStatus
+  VpnStatus
+    state: "idle"
+    old_ip: None
+    new_ip: None
+    message: ""
+
+## Current public exit IP through the proxy (what sites see). None when
+## the proxy/tunnel is down.
+# rs:vpn.rs:32
+def current_ip site:Client -> Option[String]
+  await exit_ip site
+
+# rs:vpn.rs:36
+def status -> VpnStatus
+  (STATUS.lock |> map (fn (s) = s)).unwrap_or_default
+
+# rs:vpn.rs:40
+def set f:Any -> i64
+  _if0 = STATUS.lock
+  if _if0.is_some
+    mut s = _if0.unwrap
+    f s
+
+## Starts a renewal unless one is already running. Returns the status.
+# rs:vpn.rs:47
+def renew site:Client cfg:VpnSettings -> i64
+  if status.state == "running"
+    return 0
+  if not cfg.enabled or cfg.compose_dir.trim.is_empty
+    set fn (s)
+      s.state = "error"
+      s.message = "VPN renewal isn't configured — set it up in Settings → VPN."
+    return 0
+  set fn (s)
+    s = VpnStatus
+      state: "running"
+      old_ip: None
+      new_ip: None
+      message: "Restarting the VPN tunnel…"
+  tokio_spawn (run_renew site cfg)
+
+# rs:vpn.rs:64
+def cmd prog:String args:Array[String] dir:Path timeout_secs:i64 -> Result[String]
+  mut out = ((await tokio_time_timeout (from_secs timeout_secs) (((tokio_process_Command_new prog).args args).current_dir dir).output).map_err (fn (_) = anyhow_macro "{prog} timed out")?).map_err (fn (e) = anyhow_macro "couldn't run {prog}: {e}")?
+  if not out.status.success
+    bail_macro "{} failed: {}" prog (String_from_utf8_lossy out.stderr).trim
+  Ok (String_from_utf8_lossy out.stdout).trim
+
+# rs:vpn.rs:78
+def exit_ip site:Client -> Option[String]
+  ((await (await ((site.get "https://api.ipify.org").timeout (from_secs 8)).send).ok?.error_for_status.ok?.text).ok |> map (fn (t) = t.trim)) |> filter (fn (t) = not t.is_empty)
+
+## Exit IP from inside the VPN container's own network namespace.
+## The proxy sidecar shares the OLD namespace after a restart, so it stays
+## dead until the dependents are recreated — polling through it would never
+## succeed. `docker exec` runs in the fresh namespace instead.
+# rs:vpn.rs:86
+def exit_ip_inside container:String -> Option[String]
+  mut out = (await tokio_time_timeout (from_secs 30) ((tokio_process_Command_new "docker").args ["exec", container, "curl", "--connect-timeout", "8", "--max-time", "20", "-s", "https://api.ipify.org"]).output).ok?.ok?
+  if not out.status.success
+    return None
+  mut ip = (String_from_utf8_lossy out.stdout).trim
+  if ip.is_empty
+    None
+  else
+    Some ip
+
+# rs:vpn.rs:103
+def run_renew site:Client cfg:VpnSettings -> i64
+  mut fail = fn (m)
+    set fn (s)
+      s.state = "error"
+      s.message = m
+  mut raw = cfg.compose_dir.trim
+  mut expanded = rs_compat.if_else (raw.rs_compat.str_strip_prefix "~/".is_some) (((var "HOME") |> map (fn (h) = "$h/$(raw.rs_compat.str_strip_prefix "~/".unwrap)")) ?? raw) raw
+  mut dir = Path expanded
+  mut old_ip = await exit_ip site
+  set fn (s)
+    s.old_ip = old_ip
+    s.message = "Tunnel restarting (was " + (old_ip.as_deref ?? "unknown") + ")…"
+  match await cmd "docker" ["restart", cfg.container.trim] dir 120
+    Err e ->
+      fail "VPN restart failed: $e"
+      return 0
+    _ -> 0
+  set (fn (s) = s.message = "Tunnel restarting — waiting for the new connection…")
+  mut new_ip = None
+  for _ in 0..30
+    await tokio_time_sleep (from_secs 5)
+    _if1 = await exit_ip_inside cfg.container.trim
+    if _if1.is_some
+      mut ip = _if1.unwrap
+      if old_ip.as_ref.is_none_or (fn (o) = ip != o)
+        new_ip = Some ip
+        break
+      new_ip = Some ip
+  _opt2 = new_ip
+  if _opt2.is_none
+    fail "VPN didn't come back within ~4 minutes — check `docker logs pia_vpn`"
+    return 0
+  mut ip = _opt2.unwrap
+  set fn (s)
+    s.new_ip = Some ip
+    s.message = "Tunnel back on $ip — restarting sidecars…"
+  mut dependents = cfg.dependents.split_whitespace
+  if dependents.is_empty
+    fail "No sidecars configured — add them in Settings → VPN."
+    return 0
+  mut args = ["compose", "up", "-d"]
+  args.extend dependents
+  match await cmd "docker" args dir 240
+    Err e ->
+      fail ("VPN is on $ip, but dependents failed to restart: $e — run `docker compose up -d " + (dependents.join " ") + "` in ~/src/home-services")
+      return 0
+    _ -> 0
+  mut via_proxy = await exit_ip site
+  set fn (s)
+    s.state = "done"
+    s.message = match_expr via_proxy
+

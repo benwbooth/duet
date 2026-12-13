@@ -1,0 +1,389 @@
+## Duet shared domain models, normalization, sentence splitter, and SyncIndex (pure BenLang).
+import string
+
+struct Track
+  index: i64
+  title: String
+  duration_secs: i64
+  url: String
+
+struct Asset
+  id: i64
+  work_id: i64
+  kind: String       ## "ebook" | "audiobook"
+  format: String     ## epub, pdf, txt, md, cbz, m4b, mp3, ...
+  path: String
+  size_bytes: i64
+  duration_secs: i64
+  origin: String     ## "scan" | "generated" | "download"
+  tracks: Array[Track]
+
+struct Position
+  chapter: i64
+  sentence: i64
+  track: i64
+  seconds: i64
+  fraction_pct: i64  ## 0..100
+
+struct SyncSpan
+  chapter: i64
+  sentence: i64
+  track: i64
+  start_sec: i64
+  end_sec: i64
+
+struct CastMember
+  id: i64
+  name: String
+  description: String
+  voice: String
+  is_narrator: bool
+
+struct WorkSummary
+  id: i64
+  title: String
+  author: String
+  series: String
+  series_index: i64
+  year: i64
+  has_ebook: bool
+  has_audiobook: bool
+  has_narration: bool
+  has_cast: bool
+  has_sync: bool
+  progress_pct: i64
+  cover_hue: i64
+
+struct WorkDetail
+  summary: WorkSummary
+  description: String
+  pages: i64
+  subjects: Array[String]
+  assets: Array[Asset]
+  position: Position
+  cast: Array[CastMember]
+  sync_spans: Array[SyncSpan]
+
+struct JobItem
+  id: i64
+  kind: String       ## "sync" | "full_cast" | "transcribe" | "convert"
+  work_id: i64
+  work_title: String
+  status: String     ## "queued" | "running" | "done" | "failed"
+  progress_pct: i64
+  message: String
+
+struct DownloadItem
+  id: String
+  name: String
+  kind: String       ## "ebook" | "audiobook"
+  source: String
+  state: String      ## "downloading" | "imported" | "failed"
+  progress_pct: i64
+  size_bytes: i64
+  error_msg: String
+
+struct SearchHit
+  id: String
+  title: String
+  author: String
+  kind: String       ## "ebook" | "audiobook"
+  source: String
+  format: String
+  size_bytes: i64
+  seeders: i64
+  info_url: String
+  picked: bool
+
+struct PodcastEpisode
+  id: i64
+  show_id: i64
+  show_title: String
+  title: String
+  published: String
+  duration_secs: i64
+  progress_secs: i64
+  has_ad_scan: bool
+  ad_segments: i64
+  summary: String
+
+struct PodcastShow
+  id: i64
+  title: String
+  author: String
+  category: String
+  feed_url: String
+  episode_count: i64
+  auto_ad_skip: bool
+  cover_hue: i64
+
+struct BriefingSegment
+  index: i64
+  topic: String
+  headline: String
+  source: String
+  start_sec: i64
+  duration_secs: i64
+  speaker: String
+
+struct DuetSettings
+  library_dirs: Array[String]
+  import_dir: String
+  inbox_dir: String
+  proxy_url: String
+  setup_done: bool
+  src_gutenberg: bool
+  src_standard_ebooks: bool
+  src_internet_archive: bool
+  src_librivox: bool
+  src_annas_archive: bool
+  src_libgen: bool
+  src_audiobookbay: bool
+  qbit_enabled: bool
+  qbit_url: String
+  vpn_enabled: bool
+  chat_endpoint: String
+  chat_model: String
+  tts_endpoint: String
+  reader_theme: String   ## "dark" | "light" | "sepia" | "gray"
+  reader_font_size: i64
+  reader_layout: String  ## "pages" | "scroll"
+  reader_follow_audio: bool
+  reader_page_curl: bool
+  eink_mode: bool
+  dark_ui: bool
+
+def default_settings -> DuetSettings
+  DuetSettings {
+    library_dirs: ["/home/ben/Books"],
+    import_dir: "data/imports",
+    inbox_dir: "",
+    proxy_url: "",
+    setup_done: true,
+    src_gutenberg: true,
+    src_standard_ebooks: true,
+    src_internet_archive: true,
+    src_librivox: true,
+    src_annas_archive: false,
+    src_libgen: false,
+    src_audiobookbay: false,
+    qbit_enabled: false,
+    qbit_url: "http://127.0.0.1:8080",
+    vpn_enabled: false,
+    chat_endpoint: "http://127.0.0.1:11434/v1/chat/completions",
+    chat_model: "qwen3:8b",
+    tts_endpoint: "http://127.0.0.1:8880/v1/audio/speech",
+    reader_theme: "dark",
+    reader_font_size: 16,
+    reader_layout: "pages",
+    reader_follow_audio: true,
+    reader_page_curl: true,
+    eink_mode: false,
+    dark_ui: true
+  }
+
+def hue_of s:String -> i64
+  mut h: i64 = 7
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b < 0
+      h = (h * 31 + (b + 256)) % 360
+    else
+      h = (h * 31 + b) % 360
+    i += 1
+  if h < 0
+    return 0 - h
+  h
+
+def is_ascii_alnum b:i64 -> bool
+  (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+def ascii_lower_byte b:i64 -> i64
+  if b >= 65 and b <= 90
+    return b + 32
+  b
+
+## Normalizes titles/authors for matching editions across formats.
+def normalize s:String -> String
+  mut out = ""
+  mut prev_space = true
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    mut b = str_byte_at s i
+    if b < 0
+      b += 256
+    if is_ascii_alnum b
+      lb = ascii_lower_byte b
+      out += str_from_byte lb
+      prev_space = false
+    else
+      if not prev_space
+        out += " "
+        prev_space = true
+    i += 1
+  out.trim
+
+def strip_paren s:String -> String
+  mut out = ""
+  mut depth: i64 = 0
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b == 40 or b == 91
+      depth += 1
+    elif b == 41 or b == 93
+      if depth > 0
+        depth -= 1
+    elif depth == 0
+      out += str_from_byte b
+    i += 1
+  out
+
+def title_key s:String -> String
+  base = normalize (strip_paren s)
+  if base.starts_with "the "
+    return base[4:].trim
+  if base.starts_with "a "
+    return base[2:].trim
+  if base.starts_with "an "
+    return base[3:].trim
+  base
+
+def match_key title:String author:String -> String
+  tk = title_key title
+  ak = normalize author
+  if ak.is_empty
+    return tk
+  "$tk|$ak"
+
+def to_lower s:String -> String
+  string.to_ascii_lower s
+
+def to_upper s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    mut b = str_byte_at s i
+    if b >= 97 and b <= 122
+      b -= 32
+    out += str_from_byte b
+    i += 1
+  out
+
+def is_abbrev w:String -> bool
+  lw = to_lower w
+  lw == "mr." or lw == "mrs." or lw == "ms." or lw == "dr." or lw == "prof." or lw == "sr." or lw == "jr." or lw == "st." or lw == "vs." or lw == "etc." or lw == "e.g." or lw == "i.e." or lw == "ch." or lw == "vol." or lw == "no." or lw == "pp."
+
+## Deterministic sentence splitter so sentence numbers match sync spans everywhere.
+def split_sentences text:String -> Array[String]
+  mut out: Array[String] = []
+  cleaned = text.replace "\r\n" "\n"
+  mut cur = ""
+  mut last_word = ""
+  mut i: i64 = 0
+  n = cleaned.length
+  while i < n
+    ch = cleaned[i:i + 1]
+    cur += ch
+    if ch == " " or ch == "\n" or ch == "\t"
+      last_word = ""
+    else
+      last_word += ch
+    mut is_end = false
+    if ch == "." or ch == "!" or ch == "?"
+      if ch == "." and (is_abbrev last_word)
+        is_end = false
+      elif i + 1 >= n
+        is_end = true
+      else
+        nxt = cleaned[i + 1:i + 2]
+        if nxt == " " or nxt == "\n" or nxt == "\t"
+          is_end = true
+        elif nxt == "\"" or nxt == "'" or nxt == ")"
+          cur += nxt
+          i += 1
+          if i + 1 >= n
+            is_end = true
+          else
+            after_q = cleaned[i + 1:i + 2]
+            if after_q == "\n" or after_q == "\t"
+              is_end = true
+            elif after_q == " "
+              if i + 2 < n
+                nb = str_byte_at cleaned (i + 2)
+                if nb >= 97 and nb <= 122
+                  is_end = false
+                else
+                  is_end = true
+              else
+                is_end = true
+    elif ch == "\n" and i + 1 < n and cleaned[i + 1:i + 2] == "\n"
+      is_end = true
+    if is_end
+      trimmed = cur.trim
+      if not trimmed.is_empty
+        out.push trimmed
+      cur = ""
+      last_word = ""
+    i += 1
+  rem = cur.trim
+  if not rem.is_empty
+    out.push rem
+  out
+
+## Binary/linear lookup in SyncSpans: finds sentence index for (track, sec).
+def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
+  for sp in spans
+    if sp.track == track and sec >= sp.start_sec and sec <= sp.end_sec
+      return sp.sentence
+  if spans.is_empty
+    return 0
+  mut best_sent: i64 = 0
+  for sp in spans
+    if sp.track == track and sp.start_sec <= sec
+      best_sent = sp.sentence
+  best_sent
+
+def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> SyncSpan
+  for sp in spans
+    if sp.chapter == chapter and sp.sentence == sentence
+      return sp
+  if not spans.is_empty
+    return spans[0]
+  SyncSpan { chapter: chapter, sentence: sentence, track: 0, start_sec: 0, end_sec: 0 }
+
+def format_time secs:i64 -> String
+  mut s = secs
+  if s < 0
+    s = 0
+  hrs = s / 3600
+  rem = s % 3600
+  mins = rem / 60
+  sec = rem % 60
+  mut ms = "$mins"
+  mut ss = "$sec"
+  if sec < 10
+    ss = "0$sec"
+  if hrs > 0
+    if mins < 10
+      ms = "0$mins"
+    return "$hrs:$ms:$ss"
+  "$mins:$ss"
+
+def size_label bytes:i64 -> String
+  if bytes >= 1073741824
+    gb = bytes / 1073741824
+    dec = ((bytes % 1073741824) * 10) / 1073741824
+    return "${gb}.${dec} GB"
+  if bytes >= 1048576
+    mb = bytes / 1048576
+    return "$mb MB"
+  if bytes >= 1024
+    kb = bytes / 1024
+    return "$kb KB"
+  "$bytes B"

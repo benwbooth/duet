@@ -1,0 +1,210 @@
+## Auto-ported from qbit.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## A small qBittorrent Web API (v2) client.
+# use anyhow::{Context,bail}
+# use duet_common::QbitSettings
+# use reqwest::StatusCode
+# use serde::Deserialize
+# use tokio::sync::Mutex
+# rs:qbit.rs:9
+struct Qbit
+  http: Client
+  logged_in_as: Option[String]
+
+def Qbit_default -> Qbit
+  Qbit
+    logged_in_as: None
+
+# rs:qbit.rs:16
+struct TorrentFile
+  name: String
+  index: i64
+  priority: i64
+
+def TorrentFile_default -> TorrentFile
+  TorrentFile
+    name: ""
+    index: 0
+    priority: 0
+
+# rs:qbit.rs:26
+struct Torrent
+  hash: String
+  name: String
+  progress: f64
+  state: String
+  size: i64
+  category: String
+  content_path: String
+  added_on: i64
+
+def Torrent_default -> Torrent
+  Torrent
+    hash: ""
+    name: ""
+    progress: 0.0
+    state: ""
+    size: 0
+    category: ""
+    content_path: ""
+    added_on: 0
+
+# --- impl Torrent (rs:qbit.rs:40) ---
+# rs:qbit.rs:41
+def Torrent_finished self:Torrent -> bool
+  self.progress >= 1.0
+
+# --- impl Qbit (rs:qbit.rs:46) ---
+# rs:qbit.rs:47
+def Qbit_new -> Result[Qbit]
+  Ok (Qbit { http: (reqwest_Client_builder.cookie_store true).build?, logged_in_as: (rs_compat.mutex_new None) })
+
+# rs:qbit.rs:51
+def Qbit_url s:QbitSettings path:String -> String
+  "" + (s.url.trim_end_matches "/") + "/api/v2/$path"
+
+# rs:qbit.rs:55
+def Qbit_login self:Qbit s:QbitSettings -> Result[i64]
+  mut resp = (await (((self.http.post (Qbit_url s "auth/login")).header "Referer" s.url).form [["username", s.username], ["password", s.password]]).send).context "connecting to qBittorrent"?
+  mut status = resp.status
+  mut got_cookie = (resp.headers.get_all reqwest_header_SET_COOKIE).any (fn (c) = c.to_str.is_ok_and (fn (c) = c.starts_with "SID=" or c.starts_with "QBT_SID"))
+  mut body = (await resp.text).unwrap_or_default
+  _m0 = status.as_u16
+  match _m0
+    _ ->
+      if ((_m0 >= 200 and _m0 <= 299)) and (got_cookie or (body.trim == "Ok."))
+        0
+    401 -> bail_macro "qBittorrent rejected the username or password"
+    403 -> bail_macro "qBittorrent refused the login. It bans an address for a while after several failed attempts, \\n                 and it rejects requests whose Referer doesn't match its address ({})" s.url
+    _ -> bail_macro "qBittorrent login failed (HTTP {status}: {})" body.trim
+  await self.logged_in_as.lock = Some "${s.username}@${s.url}"
+  Ok 
+
+# rs:qbit.rs:87
+def Qbit_ensure_login self:Qbit s:QbitSettings -> Result[i64]
+  if not s.enabled
+    bail_macro "qBittorrent isn't set up (Settings → Downloads)"
+  mut who = "${s.username}@${s.url}"
+  if (await self.logged_in_as.lock).as_deref != Some who
+    await self.login s?
+  Ok 
+
+# rs:qbit.rs:99
+def Qbit_send self:Qbit s:QbitSettings make:Any -> Result[Response]
+  await self.ensure_login s?
+  mut resp = await (make.header "Referer" s.url).send?
+  if resp.status == StatusCode.FORBIDDEN
+    await self.login s?
+    return Ok (await (make.header "Referer" s.url).send?).error_for_status?
+  Ok resp.error_for_status?
+
+# rs:qbit.rs:109
+def Qbit_version self:Qbit s:QbitSettings -> Result[String]
+  Ok (await (await self.send s (fn () = self.http.get (Qbit_url s "app/version"))?).text?)
+
+# rs:qbit.rs:113
+def Qbit_add self:Qbit s:QbitSettings url:String category:String -> Result[i64]
+  await self.add_paused s url category false
+
+# rs:qbit.rs:121
+def Qbit_add_paused self:Qbit s:QbitSettings url:String category:String paused:bool -> Result[i64]
+  await self.send s (fn () = (self.http.post (Qbit_url s "torrents/createCategory")).form [["category", category]])
+  mut resp = await self.send s fn ()
+    mut form = (reqwest_multipart_Form_new.text "urls" url).text "category" category
+    if paused
+      form = form.text "paused" "true"
+    (self.http.post (Qbit_url s "torrents/add")).multipart form?
+  mut body = (await resp.text).unwrap_or_default
+  if body.trim == "Fails."
+    bail_macro "qBittorrent refused the torrent"
+  Ok 
+
+# rs:qbit.rs:142
+def Qbit_resume self:Qbit s:QbitSettings hash:String -> Result[i64]
+  mut h = hash
+  await self.send s (fn () = (self.http.post (Qbit_url s "torrents/resume")).form [["hashes", h]])?
+  Ok 
+
+# rs:qbit.rs:148
+def Qbit_list self:Qbit s:QbitSettings category:String -> Result[Array[Torrent]]
+  mut resp = await self.send s (fn () = (self.http.get (Qbit_url s "torrents/info")).query [["category", category]])?
+  Ok (await resp.json?)
+
+# rs:qbit.rs:155
+def Qbit_remove self:Qbit s:QbitSettings hash:String -> Result[i64]
+  (await self.send s (fn () = (self.http.post (Qbit_url s "torrents/delete")).form [["hashes", hash], ["deleteFiles", "false"]])?).error_for_status?
+  Ok 
+
+# rs:qbit.rs:168
+def Qbit_export self:Qbit s:QbitSettings hash:String -> Result[Array[i64]]
+  mut resp = await self.send s (fn () = (self.http.get (Qbit_url s "torrents/export")).query [["hash", hash]])?
+  Ok (await resp.bytes?).to_vec
+
+# rs:qbit.rs:173
+def Qbit_add_and_select self:Qbit s:QbitSettings url:String file_name:String category:String -> Result[i64]
+  await self.add_paused s url category true?
+  mut hash: Option[String] = None
+  for _ in 0..30
+    await tokio_time_sleep (from_secs 4)
+    mut torrents = await self.list s category?
+    mut shard_hint = (file_name.split "__").next ?? ""
+    _if1 = torrents.rs_compat.str_find (fn (t) = t.name.contains shard_hint or t.name.contains "annas_archive_data")
+    if _if1.is_some
+      mut t = _if1.unwrap
+      hash = Some t.hash
+    else
+      _if2 = torrents.max_by_key (fn (t) = t.added_on)
+      if _if2.is_some
+        mut t = _if2.unwrap
+        hash = Some t.hash
+    if hash.is_some
+      mut h = hash.as_deref.unwrap
+      _if3 = await self.files s h
+      if _if3.is_some
+        mut files = _if3.unwrap
+        if not files.is_empty
+          await self.select_file s h file_name?
+          mut after = await self.files s h?
+          mut wanted = 0
+          for f in after
+            mut base = (f.name.rsplit "/").next ?? f.name
+            if (base == file_name) or (f.name == file_name)
+              wanted += f.priority == 1
+            elif f.priority != 0
+              bail_macro "could not isolate the wanted file inside the shard torrent (left paused, nothing downloaded)"
+          if wanted != 1
+            bail_macro "file not found inside the shard torrent (left paused, nothing downloaded)"
+          await self.resume s h?
+          return Ok 
+  bail_macro "could not fetch torrent metadata for {file_name} within 2 minutes — the shard may have no seeders right now (nothing was downloaded; the paused torrent is left in place)"
+
+# rs:qbit.rs:221
+def Qbit_files self:Qbit s:QbitSettings hash:String -> Result[Array[TorrentFile]]
+  mut h = hash
+  mut resp = await self.send s (fn () = (self.http.get (Qbit_url s "torrents/files")).query [["hash", h]])?
+  Ok (await resp.json?)
+
+# rs:qbit.rs:227
+def Qbit_select_file self:Qbit s:QbitSettings hash:String file_name:String -> Result[i64]
+  mut files = await self.files s hash?
+  _tup4 = rs_compat.if_else ((((f.name.rsplit "/").next ?? f.name) == file_name) or (f.name == file_name)) ((None) = Some f.index) 0 ((None).context "file not found inside the shard torrent"?) ([])
+  mut target_id = _tup4[0]
+  mut all_ids = _tup4[1]
+  mut others = (all_ids |> filter (fn (id) = id != target_id)) |> map (fn (id) = id)
+  mut hash_s = hash
+  if not others.is_empty
+    mut others_joined = others.join "|"
+    mut hash_c = hash_s
+    mut prio = "0"
+    await self.send s (fn () = (self.http.post (Qbit_url s "torrents/filePrio")).form [["hash", hash_c], ["id", others_joined], ["priority", prio]])?
+  mut target_s = target_id
+  mut hash_c2 = hash_s
+  mut prio1 = "1"
+  await self.send s (fn () = (self.http.post (Qbit_url s "torrents/filePrio")).form [["hash", hash_c2], ["id", target_s], ["priority", prio1]])?
+  Ok 
+

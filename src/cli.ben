@@ -1,0 +1,111 @@
+## Duet CLI argument parser (matching original duet options + --ui/--screenshot).
+import env
+import string
+
+struct CliOpts
+  mode: String       ## "gui" | "server" | "help" | "version" | "screenshot" | "self_test" | "error"
+  listen: String
+  data_dir: String
+  web_dir: String
+  screenshot_path: String
+  self_test_name: String
+  error_msg: String
+  exit_code: i64
+
+def print_help -> ()
+  print "duet library server & desktop reader: scanning, reading, sync, downloads and AI jobs"
+  print ""
+  print "Usage: duet_ben [OPTIONS]"
+  print ""
+  print "Options:"
+  print "      --listen <LISTEN>      Address to listen on and run HTTP server [env: DUET_LISTEN=] [default: 127.0.0.1:8484]"
+  print "      --data-dir <DATA_DIR>  Database, caches, sync maps and generated files [env: DUET_DATA_DIR=] [default: data]"
+  print "      --web-dir <WEB_DIR>    The built web UI directory [env: DUET_WEB_DIR=] [default: out/web]"
+  print "      --ui                   Launch BenUI desktop window (default when no --listen is given)"
+  print "      --screenshot <PATH>    Render a headless BenUI P6 PPM frame and exit"
+  print "  -h, --help                 Print help"
+  print "  -V, --version              Print version"
+
+def print_version -> ()
+  print "duet-server 0.1.0 (duet-ben pure BenLang)"
+
+def _default_data_dir -> String
+  d = env.get_env_or "DUET_DATA_DIR" ""
+  if not d.is_empty
+    return d
+  xdg = env.get_env_or "XDG_DATA_HOME" ""
+  if not xdg.is_empty
+    return "${xdg}/duet-ben"
+  home = env.get_env_or "HOME" "/tmp"
+  "${home}/.local/share/duet-ben"
+
+def parse_cli args:Array[String] -> CliOpts
+  mut listen = env.get_env_or "DUET_LISTEN" ""
+  mut data_dir = _default_data_dir
+  mut web_dir = env.get_env_or "DUET_WEB_DIR" "/home/ben/src/duet-ben/out/web"
+  mut screenshot_path = ""
+  mut self_test_name = ""
+  mut force_ui = false
+  mut server_requested = not listen.is_empty
+
+  mut i: i64 = 1
+  while i < args.length
+    a = args[i]
+    if a == "--help" or a == "-h"
+      return CliOpts { mode: "help", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "", exit_code: 0 }
+    elif a == "--version" or a == "-V"
+      return CliOpts { mode: "version", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "", exit_code: 0 }
+    elif a == "--ui"
+      force_ui = true
+    elif a == "--listen"
+      if i + 1 >= args.length
+        return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: --listen requires a value", exit_code: 2 }
+      i += 1
+      listen = args[i]
+      server_requested = true
+    elif a.starts_with "--listen="
+      listen = a[9:]
+      server_requested = true
+    elif a == "--data-dir"
+      if i + 1 >= args.length
+        return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: --data-dir requires a value", exit_code: 2 }
+      i += 1
+      data_dir = args[i]
+    elif a.starts_with "--data-dir="
+      data_dir = a[11:]
+    elif a == "--web-dir"
+      if i + 1 >= args.length
+        return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: --web-dir requires a value", exit_code: 2 }
+      i += 1
+      web_dir = args[i]
+    elif a.starts_with "--web-dir="
+      web_dir = a[10:]
+    elif a == "--screenshot"
+      if i + 1 >= args.length
+        return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: --screenshot requires a value", exit_code: 2 }
+      i += 1
+      screenshot_path = args[i]
+    elif a.starts_with "--screenshot="
+      screenshot_path = a[13:]
+    elif a == "--self-test"
+      if i + 1 >= args.length
+        return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: --self-test requires a suite name", exit_code: 2 }
+      i += 1
+      self_test_name = args[i]
+    elif a.starts_with "--self-test="
+      self_test_name = a[12:]
+    elif a.starts_with "-"
+      return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: unexpected argument '$a' found\n\nUsage: duet_ben [OPTIONS]\nFor more information, try '--help'.", exit_code: 2 }
+    else
+      return CliOpts { mode: "error", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "error: unexpected positional argument '$a'", exit_code: 2 }
+    i += 1
+
+  if not self_test_name.is_empty
+    return CliOpts { mode: "self_test", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: self_test_name, error_msg: "", exit_code: 0 }
+  if not screenshot_path.is_empty
+    return CliOpts { mode: "screenshot", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: screenshot_path, self_test_name: "", error_msg: "", exit_code: 0 }
+  if server_requested and (not force_ui)
+    if listen.is_empty
+      listen = "127.0.0.1:8484"
+    return CliOpts { mode: "server", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "", exit_code: 0 }
+  CliOpts { mode: "gui", listen: listen, data_dir: data_dir, web_dir: web_dir, screenshot_path: "", self_test_name: "", error_msg: "", exit_code: 0 }

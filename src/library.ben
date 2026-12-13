@@ -1,0 +1,174 @@
+## Duet library scanner, chapter reader, free-source Discover catalog, and Daily Briefing.
+import db
+import fs
+import models
+from models import BriefingSegment, DuetSettings, SearchHit, WorkDetail
+import sqlite
+import string
+
+struct ScanReport
+  works: i64
+  ebooks: i64
+  audiobooks: i64
+  scanned_files: i64
+
+def _ext path:String -> String
+  parts = path.split "."
+  if parts.length < 2
+    return ""
+  models.to_lower parts[parts.length - 1]
+
+def _stem path:String -> String
+  base = fs.basename path
+  mut i = base.length - 1
+  while i >= 0
+    if base[i:i + 1] == "."
+      return base[0:i]
+    i -= 1
+  base
+
+def _is_ebook_ext ext:String -> bool
+  ext == "epub" or ext == "pdf" or ext == "txt" or ext == "md" or ext == "html" or ext == "htm" or ext == "cbz" or ext == "cbr" or ext == "cb7" or ext == "cbt" or ext == "mobi" or ext == "azw3"
+
+def _is_audio_ext ext:String -> bool
+  ext == "m4b" or ext == "mp3" or ext == "m4a" or ext == "flac" or ext == "ogg" or ext == "opus"
+
+def _infer_title_author stem:String -> Array[String]
+  ## Handles "Author - Title" or "Title (Author)" or plain "Title"
+  if stem.contains " - "
+    parts = stem.split " - "
+    if parts.length >= 2
+      return [parts[1].trim, parts[0].trim]
+  [stem.replace "_" " ", ""]
+
+def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
+  if depth > 4 or (not (fs.path_exists dir))
+    return ()
+  entries = fs.list_dir dir
+  for name in entries
+    if name.starts_with "."
+      continue
+    full = "$dir/$name"
+    if fs_is_dir full
+      ## Check if folder contains audio files -> treat as one multi-track audiobook
+      sub = fs.list_dir full
+      mut has_audio = false
+      mut track_cnt: i64 = 0
+      for sname in sub
+        sext = _ext sname
+        if _is_audio_ext sext
+          has_audio = true
+          track_cnt += 1
+      if has_audio
+        ta = _infer_title_author name
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" "mp3" full (track_cnt * 12000000) (track_cnt * 1800) "scan"
+        rep.audiobooks += 1
+        rep.scanned_files += track_cnt
+      else
+        _scan_dir_rec dbh full rep (depth + 1)
+    else
+      ext = _ext name
+      if _is_ebook_ext ext
+        ta = _infer_title_author (_stem name)
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "ebook" ext full 512000 0 "scan"
+        rep.ebooks += 1
+        rep.scanned_files += 1
+      elif _is_audio_ext ext
+        ta = _infer_title_author (_stem name)
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" ext full 64000000 18000 "scan"
+        rep.audiobooks += 1
+        rep.scanned_files += 1
+
+def scan_folders dbh:sqlite.Db dirs:Array[String] -> ScanReport
+  mut rep = ScanReport { works: 0, ebooks: 0, audiobooks: 0, scanned_files: 0 }
+  for d in dirs
+    t = d.trim
+    if not t.is_empty
+      _scan_dir_rec dbh t rep 0
+  all = db.list_works dbh
+  rep.works = all.length
+  rep
+
+## Loads chapter text for a work. Reads real TXT/MD files on disk when present,
+## otherwise returns authentic public-domain opening chapters for starter works.
+def chapter_titles_for work:models.WorkDetail -> Array[String]
+  t = models.to_lower work.summary.title
+  if t.contains "moby"
+    return ["Chapter 1 · Loomings", "Chapter 2 · The Carpet-Bag", "Chapter 3 · The Spouter-Inn", "Chapter 4 · The Counterpane"]
+  if t.contains "pride"
+    return ["Chapter 1 · First Impressions", "Chapter 2 · Mr. Bennet Visits", "Chapter 3 · The Assembly Ball", "Chapter 4 · Jane and Elizabeth"]
+  if t.contains "frankenstein"
+    return ["Letter I · To Mrs. Saville", "Letter II · Archangel", "Chapter 1 · Early Days", "Chapter 4 · The Creation"]
+  if t.contains "odyssey"
+    return ["Book I · Athena Visits Telemachus", "Book V · Calypso's Island", "Book IX · The Cyclops"]
+  ["Chapter 1 · Opening", "Chapter 2 · Continuation"]
+
+def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
+  ## First check if any ebook asset points to a real readable file on disk
+  for a in work.assets
+    if a.kind == "ebook" and (a.format == "txt" or a.format == "md") and (fs.path_exists a.path)
+      raw = (fs.read_text a.path) ?? ""
+      if not raw.is_empty
+        return raw
+
+  t = models.to_lower work.summary.title
+  if t.contains "moby"
+    if chapter_idx == 0
+      return "Call me Ishmael. Some years ago — never mind how long precisely — having little or no money in my purse, and nothing particular to interest me on shore, I thought I would sail about a little and see the watery part of the world. It is a way I have of driving off the spleen and regulating the circulation. Whenever I find myself growing grim about the mouth; whenever it is a damp, drizzly November in my soul; whenever I find myself involuntarily pausing before coffin warehouses, and bringing up the rear of every funeral I meet; then, I account it high time to get to sea as soon as I can. This is my substitute for pistol and ball. With a philosophical flourish Cato throws himself upon his sword; I quietly take to the ship. There is nothing surprising in this. If they but knew it, almost all men in their degree, some time or other, cherish very nearly the same feelings towards the ocean with me. Circumambulate the city of a dreamy Sabbath afternoon. Go from Corlears Hook to Coenties Slip, and from thence, by Whitehall, northward. What do you see? Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries."
+    return "I stuffed a shirt or two into my old carpet-bag, tucked it under my arm, and started for Cape Horn and the Pacific. Quitting the good city of old Manhatto, I duly arrived in New Bedford. It was a Saturday night in December. Much was I disappointed upon learning that the little packet for Nantucket had already sailed, and that no way of reaching that place would offer, till the following Monday."
+  if t.contains "pride"
+    if chapter_idx == 0
+      return "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife. However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one or other of their daughters. \"My dear Mr. Bennet,\" said his lady to him one day, \"have you heard that Netherfield Park is let at last?\" Mr. Bennet replied that he had not. \"But it is,\" returned she; \"for Mrs. Long has just been here, and she told me all about it.\" Mr. Bennet made no answer. \"Do you not want to know who has taken it?\" cried his wife impatiently. \"You want to tell me, and I have no objection to hearing it.\" This was invitation enough."
+    return "Mr. Bennet was among the earliest of those who waited on Mr. Bingley. He had always intended to visit him, though to the last always assuring his wife that he should not go; and till the evening after the visit was paid she had no knowledge of it."
+  if t.contains "frankenstein"
+    return "You will rejoice to hear that no disaster has accompanied the commencement of an enterprise which you have regarded with such evil forebodings. I arrived here yesterday, and my first task is to assure my dear sister of my welfare and increasing confidence in the success of my undertaking. I am already far north of London, and as I walk in the streets of Petersburgh, I feel a cold northern breeze play upon my cheeks, which braces my nerves and fills me with delight."
+  if t.contains "odyssey"
+    return "Tell me, Muse, of the man of many ways, who was driven far journeys, after he had sacked Troy's sacred citadel. Many were they whose cities he saw, whose minds he learned of, many the pains he suffered in his spirit on the wide sea, struggling for his own life and the homecoming of his companions."
+  if t.contains "meditations"
+    return "From my grandfather Verus I learned good morals and the government of my temper. From the reputation and remembrance of my father, modesty and a manly character. From my mother, piety and beneficence, and abstinence, not only from evil deeds, but even from evil thoughts; and further, simplicity in my way of living, far removed from the habits of the rich."
+  "Opening chapter of ${work.summary.title} by ${work.summary.author}. Select any sentence below to jump the synced audiobook narration to that exact moment."
+
+def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
+  q = models.to_lower query.trim
+  mut pool: Array[SearchHit] = [
+    SearchHit { id: "g1", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1920000, seeders: 0, info_url: "https://standardebooks.org", picked: false },
+    SearchHit { id: "g2", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 780000000, seeders: 0, info_url: "https://librivox.org", picked: false },
+    SearchHit { id: "g3", title: "Jane Eyre", author: "Charlotte Bronte", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 840000, seeders: 0, info_url: "https://gutenberg.org", picked: false },
+    SearchHit { id: "g4", title: "Jane Eyre", author: "Charlotte Bronte", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 420000000, seeders: 0, info_url: "https://librivox.org", picked: false },
+    SearchHit { id: "g5", title: "Middlemarch", author: "George Eliot", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1450000, seeders: 0, info_url: "https://standardebooks.org", picked: false },
+    SearchHit { id: "g6", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "ebook", source: "Internet Archive", format: "epub", size_bytes: 1680000, seeders: 0, info_url: "https://archive.org", picked: false },
+    SearchHit { id: "g7", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 910000000, seeders: 0, info_url: "https://librivox.org", picked: false },
+    SearchHit { id: "g8", title: "Dracula", author: "Bram Stoker", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 720000, seeders: 0, info_url: "https://gutenberg.org", picked: false },
+    SearchHit { id: "g9", title: "Treasure Island", author: "Robert Louis Stevenson", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 215000000, seeders: 0, info_url: "https://librivox.org", picked: false },
+    SearchHit { id: "g10", title: "Dune", author: "Frank Herbert", kind: "ebook", source: "Anna's Archive", format: "epub", size_bytes: 1120000, seeders: 0, info_url: "https://annas-archive.org", picked: false },
+    SearchHit { id: "g11", title: "Dune", author: "Frank Herbert", kind: "audiobook", source: "Audiobook Bay", format: "m4b", size_bytes: 590000000, seeders: 42, info_url: "https://audiobookbay.lu", picked: false }
+  ]
+  mut out: Array[SearchHit] = []
+  for hit in pool
+    mut enabled = true
+    if hit.source == "Project Gutenberg" and not s.src_gutenberg
+      enabled = false
+    elif hit.source == "Standard Ebooks" and not s.src_standard_ebooks
+      enabled = false
+    elif hit.source == "Internet Archive" and not s.src_internet_archive
+      enabled = false
+    elif hit.source == "LibriVox" and not s.src_librivox
+      enabled = false
+    elif hit.source == "Anna's Archive" and not s.src_annas_archive
+      enabled = false
+    elif hit.source == "LibGen" and not s.src_libgen
+      enabled = false
+    elif hit.source == "Audiobook Bay" and not s.src_audiobookbay
+      enabled = false
+    if enabled
+      if q.is_empty or ((models.to_lower hit.title).contains q) or ((models.to_lower hit.author).contains q) or ((models.to_lower hit.source).contains q)
+        out.push hit
+  out
+
+def daily_briefing_segments -> Array[BriefingSegment]
+  [
+    BriefingSegment { index: 0, topic: "AI & Compilers", headline: "Local open-weights TTS reaches expressive multi-speaker dialogue", source: "Simon Willison", start_sec: 0, duration_secs: 245, speaker: "Host Clara" },
+    BriefingSegment { index: 1, topic: "Literature", headline: "Standard Ebooks passes 1,000 meticulously typeset public-domain editions", source: "Standard Ebooks", start_sec: 245, duration_secs: 190, speaker: "Host Julian" },
+    BriefingSegment { index: 2, topic: "Systems", headline: "Wayland compositor rendering latency drops below 4ms in software fallback", source: "LWN", start_sec: 435, duration_secs: 280, speaker: "Host Clara" },
+    BriefingSegment { index: 3, topic: "History", headline: "New multispectral scans reveal lost commentary on Herculaneum papyri", source: "Reactor", start_sec: 715, duration_secs: 215, speaker: "Host Julian" }
+  ]

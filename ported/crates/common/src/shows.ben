@@ -1,0 +1,302 @@
+## Auto-ported from shows.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+
+## Podcasts you subscribe to (not the AI-made daily briefing, see `podcast`): shows from their
+## RSS feeds, their episodes, where you are in each, and the ads found in them so the player
+## can skip them.
+# use serde::{Deserialize,Serialize}
+## A show you follow.
+# rs:shows.rs:10
+struct Show
+  id: i64
+  feed_url: String
+  title: String
+  author: String
+  description: String
+  image: Option[String]
+  link: String
+  kind: String
+  skip_ads: bool
+  unplayed: i64
+  latest: Option[String]
+  episodes: i64
+
+def Show_default -> Show
+  Show
+    id: 0
+    feed_url: ""
+    title: ""
+    author: ""
+    description: ""
+    image: None
+    link: ""
+    kind: ""
+    skip_ads: false
+    unplayed: 0
+    latest: None
+    episodes: 0
+
+## One episode of a show.
+# rs:shows.rs:32
+struct ShowEpisode
+  id: i64
+  show_id: i64
+  show_title: String
+  show_skip_ads: bool
+  title: String
+  description: String
+  notes_html: String
+  published: Option[String]
+  duration: f64
+  image: Option[String]
+  audio_url: String
+  needs_download: bool
+  position: f64
+  finished: bool
+  downloaded: bool
+  ads: AdScan
+
+def ShowEpisode_default -> ShowEpisode
+  ShowEpisode
+    id: 0
+    show_id: 0
+    show_title: ""
+    show_skip_ads: false
+    title: ""
+    description: ""
+    notes_html: ""
+    published: None
+    duration: 0.0
+    image: None
+    audio_url: ""
+    needs_download: false
+    position: 0.0
+    finished: false
+    downloaded: false
+
+## The ad finder's progress on an episode and the ads it found.
+# rs:shows.rs:64
+struct AdScan
+  state: String
+  doing: String
+  progress: f64
+  checked: f64
+  duration: f64
+  ads: Array[AdSpan]
+  error: Option[String]
+  version: i64
+  heard: i64
+
+def AdScan_default -> AdScan
+  AdScan
+    state: ""
+    doing: ""
+    progress: 0.0
+    checked: 0.0
+    duration: 0.0
+    ads: []
+    error: None
+    version: 0
+    heard: 0
+
+# --- impl AdScan (rs:shows.rs:82) ---
+# rs:shows.rs:83
+def AdScan_busy self:AdScan -> bool
+  rs_compat.matches_pat self.state
+
+# rs:shows.rs:88
+def AdScan_ad_seconds self:AdScan -> f64
+  (self.ads |> map (fn (a) = (a.r_end - a.start).rs_compat.max_i64 0.0)).sum
+
+## A stretch of an episode that's an ad.
+# rs:shows.rs:96
+struct AdSpan
+  start: f64
+  r_end: f64
+  label: String
+
+def AdSpan_default -> AdSpan
+  AdSpan
+    start: 0.0
+    r_end: 0.0
+    label: ""
+
+## A show found by searching (or in the charts), not yet followed.
+# rs:shows.rs:106
+struct ShowHit
+  title: String
+  author: String
+  image: Option[String]
+  feed_url: String
+  genre: String
+  episodes: i64
+  followed: Option[i64]
+  rank: i64
+  source: String
+
+def ShowHit_default -> ShowHit
+  ShowHit
+    title: ""
+    author: ""
+    image: None
+    feed_url: ""
+    genre: ""
+    episodes: 0
+    followed: None
+    rank: 0
+    source: ""
+
+## Apple's podcast categories: (id, name), for the charts.
+# rs:shows.rs:122
+def GENRES -> Array[Tuple[i64, String]]
+  [[1318, "Technology"], [1303, "Comedy"], [1489, "News"], [1488, "True Crime"], [1324, "Society & Culture"], [1533, "Science"], [1487, "History"], [1309, "TV & Film"], [1483, "Fiction"], [1321, "Business"], [1545, "Sports"], [1512, "Health & Fitness"], [1304, "Education"], [1301, "Arts"], [1310, "Music"], [1502, "Leisure"], [1305, "Kids & Family"], [1314, "Religion & Spirituality"], [1511, "Government"]]
+## The Discover page: a chart (all shows, or one category).
+# rs:shows.rs:147
+struct Chart
+  shows: Array[ShowHit]
+  trending: Array[ShowHit]
+
+def Chart_default -> Chart
+  Chart
+    shows: []
+    trending: []
+
+## A show's page: the show and its episodes, newest first.
+# rs:shows.rs:156
+struct ShowPage
+  show: Show
+  episodes: Array[ShowEpisode]
+
+def ShowPage_default -> ShowPage
+  ShowPage
+    episodes: []
+
+## The Podcasts tab's front page.
+# rs:shows.rs:164
+struct ShowsHome
+  shows: Array[Show]
+  in_progress: Array[ShowEpisode]
+  latest: Array[ShowEpisode]
+  up_next: Array[ShowEpisode]
+
+def ShowsHome_default -> ShowsHome
+  ShowsHome
+    shows: []
+    in_progress: []
+    latest: []
+    up_next: []
+
+## How podcasts play and how ads are found. Saved as you change them.
+# rs:shows.rs:178
+struct ShowSettings
+  skip_ads: bool
+  prepare_new: bool
+  ad_model: String
+  skip_promos: bool
+  back_seconds: i64
+  forward_seconds: i64
+  speed: f64
+  keep_days: i64
+  country: String
+  podcastindex_key: String
+  podcastindex_secret: String
+  sponsorblock: bool
+
+def ShowSettings_default -> ShowSettings
+  ShowSettings
+    skip_ads: false
+    prepare_new: false
+    ad_model: ""
+    skip_promos: false
+    back_seconds: 0
+    forward_seconds: 0
+    speed: 0.0
+    keep_days: 0
+    country: ""
+    podcastindex_key: ""
+    podcastindex_secret: ""
+    sponsorblock: false
+
+# --- impl ShowSettings (rs:shows.rs:204) ---
+# rs:shows.rs:205
+def ShowSettings_default -> ShowSettings
+  ShowSettings
+    skip_ads: true
+    prepare_new: true
+    ad_model: "chat"
+    skip_promos: true
+    back_seconds: 15
+    forward_seconds: 30
+    speed: 1.0
+    keep_days: 7
+    country: "us"
+    podcastindex_key: ""
+    podcastindex_secret: ""
+    sponsorblock: true
+
+## Where you are in an episode (sent while it plays).
+# rs:shows.rs:226
+struct ShowPosition
+  position: f64
+  duration: f64
+  finished: bool
+
+def ShowPosition_default -> ShowPosition
+  ShowPosition
+    position: 0.0
+    duration: 0.0
+    finished: false
+
+## An episode's AI-made outline: what it's about, and a table of contents of its transcript.
+# rs:shows.rs:235
+struct Outline
+  state: String
+  summary: String
+  sections: Array[OutlineSection]
+  error: Option[String]
+  speakers: Array[Speaker]
+  version: i64
+
+def Outline_default -> Outline
+  Outline
+    state: ""
+    summary: ""
+    sections: []
+    error: None
+    speakers: []
+    version: 0
+
+## One voice in an episode, told apart by its sound and named by the AI from what's said.
+# rs:shows.rs:251
+struct Speaker
+  n: i64
+  name: String
+  role: String
+
+def Speaker_default -> Speaker
+  Speaker
+    n: 0
+    name: ""
+    role: ""
+
+## A part of an episode, with its own parts.
+# rs:shows.rs:263
+struct OutlineSection
+  title: String
+  summary: String
+  start: f64
+  r_end: f64
+  subsections: Array[OutlineSection]
+
+def OutlineSection_default -> OutlineSection
+  OutlineSection
+    title: ""
+    summary: ""
+    start: 0.0
+    r_end: 0.0
+    subsections: []
+

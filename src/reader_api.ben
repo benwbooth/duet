@@ -1,0 +1,252 @@
+## Duet pure-BenLang chapter layout, comic metadata, dictionary lookup, audio alignment, and full-cast speaker attribution.
+import json
+import library
+import models
+from models import Asset, CastMember, SyncSpan, WorkDetail
+import string
+
+struct DictEntry
+  word: String
+  pos: String
+  definition: String
+  etymology: String
+
+struct ComicInfo
+  is_comic: bool
+  format: String
+  pages: i64
+  rtl: bool
+  spread: bool
+
+def _strip_punct w:String -> String
+  mut s = models.to_lower w.trim
+  mut start: i64 = 0
+  mut end = s.length
+  while start < end
+    b = str_byte_at s start
+    if models.is_ascii_alnum b
+      break
+    start += 1
+  while end > start
+    b = str_byte_at s (end - 1)
+    if models.is_ascii_alnum b
+      break
+    end -= 1
+  s[start:end]
+
+def _lookup_exact w:String -> DictEntry
+  if w == "ishmael"
+    return DictEntry { word: "ishmael", pos: "proper noun", definition: "The wandering narrator of Herman Melville's Moby-Dick; biblical outcast figure.", etymology: "Hebrew Yishma'el ('God will hear')." }
+  elif w == "spleen"
+    return DictEntry { word: "spleen", pos: "noun", definition: "Melancholy, irritability, or low spirits (19th-century literary usage).", etymology: "Greek splen, formerly considered the seat of melancholy." }
+  elif w == "hypos"
+    return DictEntry { word: "hypos", pos: "noun", definition: "Hypochondria; morbid depression of spirits.", etymology: "19th-century colloquial abbreviation of hypochondria." }
+  elif w == "circumambulate"
+    return DictEntry { word: "circumambulate", pos: "verb", definition: "To walk all the way around, especially thoughtfully or ritualistically.", etymology: "Latin circum ('around') + ambulare ('to walk')." }
+  elif w == "reveries" or w == "reverie"
+    return DictEntry { word: "reverie", pos: "noun", definition: "A state of being pleasantly lost in one's thoughts; a daydream.", etymology: "Old French reverie ('wildness, daydreaming')." }
+  elif w == "universally"
+    return DictEntry { word: "universally", pos: "adverb", definition: "By everyone; in every case or place without exception.", etymology: "Latin universalis ('of the whole')." }
+  elif w == "acknowledged" or w == "acknowledge"
+    return DictEntry { word: "acknowledge", pos: "verb", definition: "To accept or admit the existence, truth, or authority of something.", etymology: "Old English oncnawan ('to know, recognize')." }
+  elif w == "fortune"
+    return DictEntry { word: "fortune", pos: "noun", definition: "Substantial wealth and property; or chance and destiny.", etymology: "Latin fortuna ('chance, luck')." }
+  elif w == "neighbourhood" or w == "neighborhood"
+    return DictEntry { word: "neighbourhood", pos: "noun", definition: "A surrounding district or community of nearby families.", etymology: "Old English neahgebur ('near-dweller')." }
+  elif w == "philosophical"
+    return DictEntry { word: "philosophical", pos: "adjective", definition: "Calm, rational, and stoical in the face of difficulty; relating to philosophy.", etymology: "Greek philosophia ('love of wisdom')." }
+  elif w == "enterprise"
+    return DictEntry { word: "enterprise", pos: "noun", definition: "A bold, difficult, or important project or undertaking.", etymology: "Old French enterprise ('undertaken')." }
+  elif w == "forebodings" or w == "foreboding"
+    return DictEntry { word: "foreboding", pos: "noun", definition: "A fearful apprehension; a feeling that something bad will happen.", etymology: "Old English forebodian ('to announce beforehand')." }
+  elif w == "whaling" or w == "whale"
+    return DictEntry { word: "whale", pos: "noun", definition: "A large marine mammal of the order Cetacea, hunted in 19th-century maritime trade.", etymology: "Old English hwael." }
+  elif w == "sentinels" or w == "sentinel"
+    return DictEntry { word: "sentinel", pos: "noun", definition: "A guard or watcher stationed to keep lookout.", etymology: "Italian sentinella ('guard, watch')." }
+  elif w == "beneficence"
+    return DictEntry { word: "beneficence", pos: "noun", definition: "The quality or practice of doing good and showing active kindness.", etymology: "Latin beneficentia ('well-doing')." }
+  elif w == "abstinence"
+    return DictEntry { word: "abstinence", pos: "noun", definition: "Voluntary restraint from indulging an appetite or desire.", etymology: "Latin abstinere ('to hold back from')." }
+  elif w == "homecoming"
+    return DictEntry { word: "homecoming", pos: "noun", definition: "An arrival or return home after a long absence or voyage.", etymology: "Old English ham ('home') + cuman ('to come')." }
+  DictEntry { word: w, pos: "", definition: "", etymology: "" }
+
+def define_word raw_word:String -> DictEntry
+  w = _strip_punct raw_word
+  if w.is_empty
+    return DictEntry { word: "", pos: "unknown", definition: "Provide a word to look up its literary definition.", etymology: "" }
+  hit = _lookup_exact w
+  if not hit.definition.is_empty
+    return hit
+  ## Try simple English inflection stems (-s, -es, -ed, -ing)
+  if w.ends_with "s" and w.length > 3
+    s1 = _lookup_exact w[0:w.length - 1]
+    if not s1.definition.is_empty
+      return s1
+  if w.ends_with "es" and w.length > 4
+    s2 = _lookup_exact w[0:w.length - 2]
+    if not s2.definition.is_empty
+      return s2
+  if w.ends_with "ed" and w.length > 4
+    s3 = _lookup_exact w[0:w.length - 2]
+    if not s3.definition.is_empty
+      return s3
+  if w.ends_with "ing" and w.length > 5
+    s4 = _lookup_exact w[0:w.length - 3]
+    if not s4.definition.is_empty
+      return s4
+  DictEntry {
+    word: w,
+    pos: "lexical entry",
+    definition: "Literary vocabulary term '$w' (${w.length} letters) — offline dictionary fallback active; connect Wiktionary or local LLM for extended etymology.",
+    etymology: "English literary corpus"
+  }
+
+def dict_entry_json e:DictEntry -> String
+  json.obj [
+    json.kv "word" e.word,
+    json.kv "part_of_speech" e.pos,
+    json.kv "definition" e.definition,
+    json.kv "etymology" e.etymology
+  ]
+
+def detect_comic_info work:WorkDetail -> ComicInfo
+  for a in work.assets
+    fmt = models.to_lower a.format
+    if fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"
+      tl = models.to_lower work.summary.title
+      is_rtl = (tl.contains "manga") or (tl.contains "akira") or (tl.contains "vol.")
+      mut pg = work.pages
+      if pg <= 0
+        pg = 24
+      return ComicInfo { is_comic: true, format: fmt, pages: pg, rtl: is_rtl, spread: true }
+  mut pg2 = work.pages
+  if pg2 <= 0
+    pg2 = 12
+  ComicInfo { is_comic: false, format: "epub", pages: pg2, rtl: false, spread: false }
+
+def comic_info_json work:WorkDetail -> String
+  ci = detect_comic_info work
+  json.obj [
+    json.kv_bool "is_comic" ci.is_comic,
+    json.kv "format" ci.format,
+    json.kv_int "pages" ci.pages,
+    json.kv_bool "rtl" ci.rtl,
+    json.kv_bool "double_page_spread" ci.spread
+  ]
+
+def chapter_layout_json work:WorkDetail ch_idx:i64 -> String
+  chapters = library.chapter_titles_for work
+  mut ci = ch_idx
+  if ci < 0
+    ci = 0
+  if ci >= chapters.length
+    ci = chapters.length - 1
+  ch_title = chapters[ci]
+  raw_text = library.chapter_text_for work ci
+  sents = models.split_sentences raw_text
+  mut s_items: Array[String] = []
+  mut idx: i64 = 0
+  for sent in sents
+    sp = models.sync_time_for_sentence work.sync_spans ci idx
+    s_items.push (json.obj [
+      json.kv_int "index" idx,
+      json.kv "text" sent,
+      json.kv_int "start_sec" sp.start_sec,
+      json.kv_int "end_sec" sp.end_sec
+    ])
+    idx += 1
+  json.obj [
+    json.kv_int "work_id" work.summary.id,
+    json.kv "title" work.summary.title,
+    json.kv_int "chapter" ci,
+    json.kv_int "chapter_count" chapters.length,
+    json.kv "chapter_title" ch_title,
+    json.kv_int "sentence_count" sents.length,
+    "\"sentences\":${json.arr s_items}"
+  ]
+
+## Deterministic proportional audio-text alignment over chapter sentences.
+def align_sentences_to_duration sents:Array[String] chapter:i64 track:i64 total_secs:i64 -> Array[SyncSpan]
+  mut out: Array[SyncSpan] = []
+  if sents.is_empty
+    return out
+  mut total_chars: i64 = 0
+  for s in sents
+    mut w = s.trim.length
+    if w < 8
+      w = 8
+    total_chars += w
+  if total_chars <= 0
+    total_chars = sents.length * 10
+  mut dur = total_secs
+  if dur < sents.length * 2
+    dur = sents.length * 5
+  mut cur_sec: i64 = 0
+  mut acc_chars: i64 = 0
+  mut i: i64 = 0
+  while i < sents.length
+    mut w = sents[i].trim.length
+    if w < 8
+      w = 8
+    acc_chars += w
+    mut end_sec = (acc_chars * dur) / total_chars
+    if i + 1 == sents.length
+      end_sec = dur
+    if end_sec <= cur_sec
+      end_sec = cur_sec + 1
+    out.push (SyncSpan {
+      chapter: chapter,
+      sentence: i,
+      track: track,
+      start_sec: cur_sec,
+      end_sec: end_sec
+    })
+    cur_sec = end_sec
+    i += 1
+  out
+
+## Resegments overly long sentences at clause boundaries (; or ,) while keeping deterministic sentence order.
+def resegment_text text:String max_chars:i64 -> Array[String]
+  base = models.split_sentences text
+  if max_chars <= 20
+    return base
+  mut out: Array[String] = []
+  for s in base
+    if s.length <= max_chars
+      out.push s
+    else
+      parts = s.split "; "
+      if parts.length > 1
+        mut pi: i64 = 0
+        for p in parts
+          t = p.trim
+          if not t.is_empty
+            if pi + 1 < parts.length
+              out.push "${t};"
+            else
+              out.push t
+          pi += 1
+      else
+        out.push s
+  out
+
+## Attributes dialogue vs narrative sentences to CastMembers for full-cast audio synthesis.
+def assign_cast_speakers sents:Array[String] cast:Array[CastMember] -> Array[String]
+  mut narrator = "Narrator"
+  mut char_names: Array[String] = []
+  for c in cast
+    if c.is_narrator
+      narrator = c.name
+    else
+      char_names.push c.name
+  mut out: Array[String] = []
+  mut char_idx: i64 = 0
+  for s in sents
+    if (s.contains "\"") and (not char_names.is_empty)
+      chosen = char_names[char_idx % char_names.length]
+      out.push chosen
+      char_idx += 1
+    else
+      out.push narrator
+  out

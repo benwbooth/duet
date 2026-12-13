@@ -1,0 +1,131 @@
+## Pure-BenLang Torznab XML parser, qBittorrent client payloads, VPN/proxy checks, and Anna's Archive helpers.
+import json
+import models
+from models import DuetSettings, SearchHit
+import string
+
+def _xml_tag_value xml:String tag:String -> String
+  open_t = "<$tag>"
+  close_t = "</$tag>"
+  s_idx = xml.index_of open_t
+  if s_idx < 0
+    return ""
+  after = xml[s_idx + open_t.length:]
+  e_idx = after.index_of close_t
+  if e_idx < 0
+    return ""
+  val = after[0:e_idx].trim
+  if val.starts_with "<![CDATA[" and val.ends_with "]]>"
+    return val[9:val.length - 3].trim
+  val
+
+def _torznab_attr xml:String name:String -> String
+  needle = "name=\"$name\" value=\""
+  idx = xml.index_of needle
+  if idx < 0
+    return ""
+  rest = xml[idx + needle.length:]
+  q = rest.index_of "\""
+  if q < 0
+    return ""
+  rest[0:q].trim
+
+## Parses Torznab/RSS <item> elements into normalized Duet SearchHits.
+def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit]
+  mut out: Array[SearchHit] = []
+  chunks = xml.split "<item>"
+  mut idx: i64 = 1
+  while idx < chunks.length
+    chunk = chunks[idx]
+    title = _xml_tag_value chunk "title"
+    link = _xml_tag_value chunk "link"
+    size_s = _xml_tag_value chunk "size"
+    seed_s = _torznab_attr chunk "seeders"
+    if not title.is_empty
+      tl = models.to_lower title
+      mut kind = "ebook"
+      mut fmt = "epub"
+      if (tl.contains "mp3") or (tl.contains "m4b") or (tl.contains "audiobook")
+        kind = "audiobook"
+        if tl.contains "m4b"
+          fmt = "m4b"
+        else
+          fmt = "mp3"
+      elif tl.contains "pdf"
+        fmt = "pdf"
+      elif tl.contains "cbz"
+        fmt = "cbz"
+      sz = size_s.trim.to_i64 ?? 0
+      seeds = seed_s.trim.to_i64 ?? 0
+      out.push (SearchHit {
+        id: "tz-$idx",
+        title: title,
+        author: "",
+        kind: kind,
+        source: source_name,
+        format: fmt,
+        size_bytes: sz,
+        seeders: seeds,
+        info_url: link,
+        picked: false
+      })
+    idx += 1
+  out
+
+def validate_proxy_url raw:String -> bool
+  t = models.to_lower raw.trim
+  if t.is_empty
+    return true
+  (t.starts_with "http://") or (t.starts_with "https://") or (t.starts_with "socks5://")
+
+def vpn_status_json vpn_enabled:bool proxy_url:String -> String
+  mut state = "direct"
+  if vpn_enabled
+    state = "vpn_enabled"
+  elif not proxy_url.trim.is_empty
+    state = "proxy"
+  json.obj [
+    json.kv_bool "vpn_enabled" vpn_enabled,
+    json.kv "proxy_url" proxy_url,
+    json.kv_bool "proxy_valid" (validate_proxy_url proxy_url),
+    json.kv "mode" state
+  ]
+
+def qbit_add_payload torrent_url:String save_path:String category:String="duet" -> String
+  "urls=${torrent_url}&savepath=${save_path}&category=${category}"
+
+def qbit_status_json enabled:bool qbit_url:String -> String
+  mut ok_url = false
+  u = models.to_lower qbit_url.trim
+  if (u.starts_with "http://") or (u.starts_with "https://")
+    ok_url = true
+  mut st = "disabled"
+  if enabled and ok_url
+    st = "configured"
+  json.obj [
+    json.kv_bool "enabled" enabled,
+    json.kv "url" qbit_url,
+    json.kv_bool "url_valid" ok_url,
+    json.kv "status" st
+  ]
+
+def annas_search_url base_url:String query:String -> String
+  mut base = base_url.trim
+  if base.is_empty
+    base = "https://annas-archive.org"
+  if base.ends_with "/"
+    base = base[0:base.length - 1]
+  qt = query.trim
+  q = string.replace qt " " "+"
+  "${base}/search?q=$q"
+
+def mirrors_status_json s:DuetSettings -> String
+  json.obj [
+    json.kv_bool "gutenberg" s.src_gutenberg,
+    json.kv_bool "standard_ebooks" s.src_standard_ebooks,
+    json.kv_bool "internet_archive" s.src_internet_archive,
+    json.kv_bool "librivox" s.src_librivox,
+    json.kv_bool "annas_archive" s.src_annas_archive,
+    json.kv_bool "libgen" s.src_libgen,
+    json.kv_bool "audiobookbay" s.src_audiobookbay
+  ]

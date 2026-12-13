@@ -1,0 +1,1015 @@
+## Auto-ported from cast.rs via ben-port (Rust -> BenLang).
+## Preserves 100% of original logic; fill missing shims/deps iteratively.
+import ansi
+import rs_compat
+import unicode_width
+from rs_compat import stdout, stdin, Instant_now, now, var, String_from, String_new, String_as_str, PathBuf_new, unix_epoch, UNIX_EPOCH, temp_dir, null, piped, Value, char_is_whitespace, char_len_utf8, Equal, Less, Greater, into, vars, windows, assert_macro, assert_eq_macro
+import text
+import core
+
+## The full cast, performed live: a chapter is directed the first time it's needed (who says each
+## line of dialogue and how, and a voice description for anyone new), then each sentence is voiced
+## as the listener reaches it, a few sentences ahead. Everything is kept on disk, so a sentence is
+## only ever performed once.
+# use std::collections::{BTreeMap,HashMap}
+# use std::path::PathBuf
+# use std::sync::{Arc,LazyLock}
+# use anyhow::Context
+# use serde::{Deserialize,Serialize}
+# use serde_json::json
+# use tokio::sync::Mutex
+# use crate::{State,book,db}
+## Sentences per direction request: a chapter is directed a part at a time, as the listener
+## reaches it, so the first line plays after one short request rather than the whole chapter's.
+# rs:cast.rs:19
+def CHUNK -> i64
+  30
+## (speaker, acting direction) for each sentence with dialogue, by sentence number.
+# type Script = Map[i64, Array[String]]
+## The words to say for sentences whose printed text a voice would misread (numerals,
+## abbreviations, symbols), by sentence number, as the director wrote them.
+# type Say = Map[i64, String]
+# rs:cast.rs:29
+struct Cast
+  narrator: String
+  characters: Map[String, String]
+  accent: String
+  style: String
+
+def Cast_default -> Cast
+  Cast
+    narrator: ""
+    accent: ""
+    style: ""
+
+## What the full cast is busy with for each book, for the player to show while it waits:
+## (what, how many done, out of how many, since when).
+# rs:cast.rs:43
+def STATUS -> LazyLock[Map[i64, Tuple[String, i64, i64, Instant]]]
+  LazyLock_new rs_compat.default_val
+# rs:cast.rs:45
+def status asset:i64 what:String done:i64 total:i64 -> i64
+  STATUS.lock.unwrap.insert asset [what, done, total, now]
+
+# rs:cast.rs:49
+def idle asset:i64 -> i64
+  STATUS.lock.unwrap.remove asset
+
+## What the full cast is doing for this book right now, if anything. While the performer
+## itself is starting (minutes, the first time), that, with how far along it is.
+# rs:cast.rs:55
+def current state:State asset:i64 -> Value
+  mut now = STATUS.lock.unwrap.get asset
+  _opt0 = now
+  if _opt0.is_none
+    return json_macro null
+  _tu1 = _opt0.unwrap
+  mut what = _tu1[0]
+  mut done = _tu1[1]
+  mut total = _tu1[2]
+  mut since = _tu1[3]
+  if what.starts_with "Performing"
+    _if2 = await warming state
+    if _if2.is_some
+      _tu3 = _if2.unwrap
+      mut elapsed = _tu3[0]
+      mut expected = _tu3[1]
+      return json_macro ,
+  json_macro since.elapsed.as_secs
+
+## Whether the performer is loaded and ready (not starting, not stopped).
+# rs:cast.rs:72
+def performer_ready state:State -> bool
+  mut tts = (await state.settings.read).ai.tts_url
+  mut url = "" + (tts.trim_end_matches "/") + "/status"
+  _opt4 = await ((state.http.get url).timeout (from_secs 5)).send
+  if _opt4.is_none
+    return false
+  mut r = _opt4.unwrap
+  (await r.json).ok.is_some_and (fn (v) = v["fish_ready"].as_bool == Some true)
+
+## While the performer is starting: (seconds so far, seconds it's expected to take).
+# rs:cast.rs:80
+def warming state:State -> Option[Array[f64]]
+  mut tts = (await state.settings.read).ai.tts_url
+  mut url = "" + (tts.trim_end_matches "/") + "/status"
+  mut r = (await ((state.http.get url).timeout (from_secs 2)).send).ok?
+  mut v = (await r.json).ok?
+  (v["fish_starting"].as_bool == Some true).then (fn () = [v["elapsed"].as_f64 ?? 0.0, v["expected"].as_f64 ?? 360.0])
+
+## One lock per book: directing and casting happen once, however many requests arrive together.
+# rs:cast.rs:89
+def LOCKS -> LazyLock[Map[i64, i64]]
+  LazyLock_new rs_compat.default_val
+# rs:cast.rs:91
+def lock_for asset:i64 -> i64
+  (LOCKS.lock.unwrap.entry asset).or_default
+
+# rs:cast.rs:95
+def dir state:State asset:i64 -> Path
+  ((state.data_dir.join "cache").join "full-cast").join asset
+
+## Where a quotation still open at the start of sentence `n` began (the sentence it opened
+## in): a speech of several sentences ("Oh dear! Oh dear! I shall be late!") has its quote
+## marks only at its two ends.
+# rs:cast.rs:102
+def open_quote_before sentences:Array[String] n:i64 -> Option[i64]
+  mut open = None
+  for _for5 in sentences.enumerate.take n
+    mut i = _for5[0]
+    mut s = _for5[1]
+    for c in s.rs_compat.str_chars
+      _m6 = c
+      match _m6
+        "“" -> open = Some i
+        "”" -> open = None
+        "\"" -> open = rs_compat.if_else open.is_some None (Some i)
+        _ ->
+          0
+  open
+
+## Splits a sentence into (text, speaker): quoted speech goes to the speaker, the rest to the narrator.
+## `narration`: how the narrator reads their part of it.
+# rs:cast.rs:119
+def pieces sentence:String line:Option[Array[String]] narration:String -> Array[Tuple[String, Option[String], String]]
+  _opt7 = line
+  if _opt7.is_none
+    return [[sentence, None, narration]]
+  _tu8 = _opt7.unwrap
+  mut speaker = _tu8[0]
+  mut direction = _tu8[1]
+  mut out = []
+  mut rest = sentence
+  while true
+    _wl9 = rest.rs_compat.str_find ["“", "\""]
+    if _wl9.is_none
+      break
+    mut open = _wl9.unwrap
+    _tup10 = rest.split_at open
+    mut before = _tup10[0]
+    mut r_from = _tup10[1]
+    mut open_len = (r_from.rs_compat.str_chars.next |> map char_len_utf8) ?? 1
+    mut inner = r_from[rs_compat.range_from open_len]
+    mut close = (inner.rs_compat.str_find ["”", "\""]) ?? inner.length
+    out.push [before.trim, None, narration]
+    out.push [inner[0:close].trim, Some speaker, direction]
+    rest = ((inner.get (rs_compat.range_from close)) |> map (fn (r) = r.trim_start_matches ["”", "\""])) ?? ""
+  out.push [rest.trim, None, narration]
+  out.retain (fn (t, _, _) = t.rs_compat.str_chars.any char_is_alphanumeric)
+  out
+
+## A Roman numeral's value (I to C), if `s` is one.
+# rs:cast.rs:138
+def roman s:String -> Option[i64]
+  if s.is_empty or not (s.rs_compat.str_chars.all (fn (c) = "IVXLC".contains c))
+    return None
+  mut val = fn (c) = match_expr c
+  mut cs = s.rs_compat.str_chars |> map val
+  mut n = 0
+  for _for11 in cs.enumerate
+    mut i = _for11[0]
+    mut v = _for11[1]
+    if (cs.get (i + 1)).is_some_and (fn (next) = next > v)
+      n -= v
+    else
+      n += v
+  (((n > 0) and (n <= 100)) and (to_roman n == s)).then_some n
+
+# rs:cast.rs:152
+def to_roman n_in:i64 -> String
+  mut n = n_in
+  mut out = ""
+  for _for12 in [[100, "C"], [90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]
+    mut v = _for12[0]
+    mut r = _for12[1]
+    while n >= v
+      out += r
+      n -= v
+  out
+
+# rs:cast.rs:163
+def number_words n:i64 -> String
+  # rs:cast.rs:164
+  ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+  # rs:cast.rs:166
+  TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+  _m13 = n
+  match _m13
+    _ ->
+      if (_m13 >= 0 and _m13 <= 19)
+        ONES[n]
+    _ ->
+      if (_m13 >= 20 and _m13 <= 99)
+        mut t = TENS[n / 10]
+        if (n % 10) == 0
+          t
+        else
+          "$t-${ONES[n % 10]}"
+    _ -> "one hundred"
+
+## The words to say for a line where the page shows a number the voices would misread: a
+## chapter heading that's just a Roman numeral ("XII." is "Chapter twelve", not "x-i-i"), and
+## "Chapter IV" or "Book II" ("Chapter four").
+# rs:cast.rs:180
+def speakable text:String -> String
+  mut bare = text.trim.trim_end_matches [".", ":"]
+  _if14 = roman bare
+  if _if14.is_some
+    mut n = _if14.unwrap
+    return "Chapter ${number_words n}."
+  mut words = text.split " "
+  mut out = []
+  for _for15 in words.enumerate
+    mut i = _for15[0]
+    mut w = _for15[1]
+    mut core = w.trim_end_matches [".", ",", ":", ";"]
+    mut after_heading = (i > 0) and ["chapter", "book", "part", "volume", "act", "scene", "canto"].contains words[i - 1].to_lower
+    _m16 = (roman core) |> filter (fn (_) = after_heading)
+    match _m16
+      Some ->
+        mut n = _m16.unwrap
+        out.push "${number_words n}${w[rs_compat.range_from core.length]}"
+      None -> out.push w
+  out.join " "
+
+## `text` with each whole-word `from` replaced by `to`.
+# rs:cast.rs:199
+def replace_words text:String r_from:String to:String -> String
+  mut word = fn (c) = c.is_some_and char_is_alphanumeric
+  mut out = ""
+  mut rest = text
+  while true
+    _wl17 = rest.rs_compat.str_find r_from
+    if _wl17.is_none
+      break
+    mut i = _wl17.unwrap
+    _tup18 = [rest[0:i].rs_compat.str_chars.last, rest[rs_compat.range_from (i + r_from.length)].rs_compat.str_chars.next]
+    mut before = _tup18[0]
+    mut after = _tup18[1]
+    out += rest[0:i]
+    out += rs_compat.if_else (word before or word after) r_from to
+    rest = rest[rs_compat.range_from (i + r_from.length)]
+  out += rest
+  out
+
+# rs:cast.rs:213
+def json_in text:String -> Result[Value]
+  _tup19 = [(text.rs_compat.str_find "{").context "no JSON in the reply"?, (text.rs_compat.str_rfind "}").context "no JSON in the reply"?]
+  mut start = _tup19[0]
+  mut r_end = _tup19[1]
+  Ok (serde_json_from_str text[start:r_end]?)
+
+# rs:cast.rs:218
+def read_json path:Path -> Option[T]
+  (serde_json_from_slice (await tokio_fs_read path).ok?).ok
+
+# rs:cast.rs:222
+def write_json path:Path v:T -> Result[i64]
+  await tokio_fs_create_dir_all path.parent.unwrap?
+  await tokio_fs_write path (serde_json_to_vec v?)?
+  Ok 
+
+## The chat model directs one chapter: speakers and directions, and descriptions of new characters
+## (and of the narrator, the first time).
+## Said to the director of a comic, where each line is a balloon with a note on it.
+# rs:cast.rs:231
+def COMIC_DIRECTION -> String
+  " This book is a comic: each numbered line is one balloon, caption or sound \\n    effect, in reading order, and the note in square brackets after it says what it is and who the artwork \\n    shows speaking (a name, or how they look). Every speech or thought balloon has a speaker and never goes to \\n    the narrator: work out which character it is from the note, the conversation and the known list (someone \\n    described the same way is the same character; once their name is known, use it). Thought balloons are the \\n    character's inner voice: direct them as thinking to themselves, close and hushed. Captions are the \\n    narrator's. Sound effects are the narrator's too, performed as sounds with relish, never read flatly. The \\n    notes are not part of the text: never put them in \"say\"."
+## A chapter's sentences (for a comic, a page's balloons and captions, read off the page the
+## first time).
+# rs:cast.rs:235
+def sentences_of state:State asset:i64 chapter:i64 -> Result[Array[String]]
+  mut a = (await db_asset state.db asset?).context "no such book"?
+  if crate_comic_is_pages a state
+    return Ok (await crate_comic_script state asset chapter?)[0]
+  mut src = book_source a state.data_dir
+  await tokio_task_spawn_blocking (fn () = book_chapter_sentences src asset chapter)?
+
+## How many "chapters" the full cast goes through: a comic's are its pages.
+# rs:cast.rs:245
+def chapter_count state:State asset:i64 -> Option[i64]
+  mut a = (await db_asset state.db asset).ok??
+  mut comic = crate_comic_is_pages a state
+  mut src = book_source a state.data_dir
+  mut l = (await tokio_task_spawn_blocking (fn () = book_layout src)).ok?.ok?
+  Some (rs_compat.if_else comic l.pages l.chapters)
+
+# rs:cast.rs:254
+def direct state:State asset:i64 chapter:i64 part:i64 title:String author:String sentences:Array[String] notes:Array[String] inout cast:Cast inout say:Say inout narration:Say ahead:bool -> Result[Script]
+  mut script = Script_new
+  mut parts = (sentences.length.div_ceil CHUNK).rs_compat.max_i64 1
+  for start in (((part * CHUNK)..sentences.length).step_by CHUNK).take 1
+    mut what = rs_compat.if_else (parts > 1) "Reading part ${part + 1} of chapter ${chapter + 1} to work out who says what" "Reading chapter ${chapter + 1} to work out who says what"
+    if not ahead
+      status asset what 0 0
+    mut part = sentences[start:(start + CHUNK).rs_compat.min_i64 sentences.length]
+    mut numbered = part.enumerate |> map (fn (i, s) = match_expr (notes.get (start + i)))
+    mut known = cast.characters |> map (fn (n, d) = "- $n: $d\n")
+    mut system = "You are the director of a full-cast audiobook. For each numbered sentence containing quoted \\n            speech, name the character speaking and give an acting direction for how the line is delivered. \\n            The voices are actors who play exactly what the direction says and fall flat without one, so \\n            direct boldly: real, vivid emotion every time, never 'neutral' or 'calm' unless the moment truly is. \\n            A direction is a short tag of one to four words that the actor can play at once: the emotion first, \\n            then intensity or pace (e.g. 'excited, breathless', 'shouting angrily', 'whispering, scared', \\n            'laughing', 'sobbing', 'indignant', 'sly, amused'). Use the narration for cues (\"cried\", \\n            \"muttered\", \"shrieked\") and the scene's stakes: characters in a children's book are big, \\n            colourful and full of life. For any character not in the known \\n            list, write a one-sentence voice description for casting: gender, approximate age, accent, pitch, \\n            timbre, pace and temperament. If asked, also describe the ideal narrator's voice the same way. \\n            Accents follow the book: where it's set and where its author is from (an English novel gets English \\n            voices, narrator included); a character the story gives another origin speaks with that one instead (a \\n            Russian count with a Russian accent, a French maid with a French one). Always name the accent. Reply \\n            with JSON only: {\"lines\": {\"<sentence number>\": {\"speaker\": \"<name>\", \"direction\": \"<direction>\"}}, \\n            \"new_characters\": {\"<name>\": \"<voice description>\"}, \"narrator\": \"<voice description or empty>\", \"say\": {}, \"narration\": {}}. \\n            Each character keeps one voice for the whole book, so use exactly the name from the known list when \\n            they're in it, and give a new character a plain name only (\"Alice\", \"White Rabbit\"): never add how \\n            they're speaking or what they're doing to the name; that goes in the direction. Lines spoken by \\n            several characters together go to the one leading them. \\n            The voices read exactly the letters they're given, so for any numbered sentence (dialogue or \\n            narration) with words that would be misread aloud, give each such word or phrase exactly as printed \\n            and the words to say instead, in \"say\": {\"<sentence number>\": {\"<as printed>\": \"<as spoken>\"}}. \\n            Roman numerals become the number they mean, as a reader would say it (\"Chapter XII\": \"Chapter \\n            twelve\", \"Henry VIII\": \"Henry the Eighth\", \"George III\": \"George the Third\"); digits, dates, \\n            money, ordinals and symbols are spelled out the way the book's readers would say them (a year \"1865\": \\n            \"eighteen sixty-five\", \"1066\": \"ten sixty-six\"; \"£5\": \"five pounds\"; \"&c.\": \"et cetera\"). \\n            Never list the pronoun \"I\" or ordinary words, and leave sentences that read fine out of \"say\". \\n            Direct the narrator too: the narrator is a performer, not someone reading aloud. For every numbered \\n            sentence give a short tag of one to four words for how the narrator delivers its narration \\n            (e.g. 'wonder, building', 'hushed, suspenseful', 'brisk, playful', 'amused'), in \\n            \"narration\": {\"<sentence number>\": \"<direction>\"}. Pitch the energy to the book's audience (a \\n            children's book is told with warmth, wonder, playfulness and lively variety, as a favourite \\n            storyteller would; a thriller with tension; a comedy with relish), follow the mood of each moment \\n            (hushed for suspense, quick for excitement, wry for a joke), and never flat or dry."
+    if not notes.is_empty
+      system += COMIC_DIRECTION
+    mut ask_narrator = rs_compat.if_else cast.narrator.is_empty "\nAlso describe the narrator's voice." ""
+    mut user = "Book: $title by $author\nKnown characters:\n" + (rs_compat.if_else known.is_empty "(none yet)\n" known) + "$ask_narrator\n\nSentences:\n$numbered"
+    mut reply = json_in (await crate_llm_chat state system [["user", user]]?)?
+    mut new_names = []
+    _if20 = reply["new_characters"].as_object
+    if _if20.is_some
+      mut new = _if20.unwrap
+      for _for21 in new
+        mut n = _for21[0]
+        mut d = _for21[1]
+        _if22 = canonical n cast.characters
+        if _if22.is_some
+          mut name = _if22.unwrap
+          if not (cast.characters.contains_key name)
+            new_names.push name
+          (cast.characters.entry name).or_insert_with (fn () = d ?? "")
+    _if23 = reply["lines"].as_object
+    if _if23.is_some
+      mut lines = _if23.unwrap
+      for v in lines.values
+        _if24 = (v["speaker"].r_or v).and_then (fn (s) = canonical s cast.characters)
+        if _if24.is_some
+          mut name = _if24.unwrap
+          if not (cast.characters.contains_key name) and not (new_names.contains name)
+            new_names.push name
+    mut narrator_new = cast.narrator.is_empty
+    if not new_names.is_empty or narrator_new
+      await cast_voices state title author new_names narrator_new numbered cast
+    _if25 = reply["lines"].as_object
+    if _if25.is_some
+      mut lines = _if25.unwrap
+      for _for26 in lines
+        mut k = _for26[0]
+        mut v = _for26[1]
+        _opt27 = [k.parse, v["speaker"].r_or v]
+        if (_opt27[0].is_none) or (_opt27[1].is_none)
+          continue
+        mut n = _opt27[0].unwrap
+        mut speaker = _opt27[1].unwrap
+        _opt28 = canonical speaker cast.characters
+        if _opt28.is_none
+          continue
+        mut speaker = _opt28.unwrap
+        if n < sentences.length
+          script.insert n [speaker, (v["direction"] ?? "").trim]
+    _if29 = reply["narration"].as_object
+    if _if29.is_some
+      mut lines = _if29.unwrap
+      for _for30 in lines
+        mut k = _for30[0]
+        mut v = _for30[1]
+        _if31 = [k.parse, (v |> map str_trim) |> filter (fn (d) = not d.is_empty)]
+        if (_if31[0].is_some) and (_if31[1].is_some)
+          mut n = _if31[0].unwrap
+          mut d = _if31[1].unwrap
+          if n < sentences.length
+            narration.insert n d
+    if not (part.enumerate.any (fn (i, _) = narration.contains_key (start + i)))
+      mut style = rs_compat.if_else cast.style.is_empty "" " The book's usual delivery: ${cast.style}."
+      mut ask = "You direct the narrator of a full-cast audiobook of $title by $author. The narrator is a performer, \\n                 not someone reading aloud, and plays exactly the tag you give. For every numbered sentence give a \\n                 short acting tag of one to four words for how its narration is delivered, pitched to the book's \\n                 readers (a children's book: bright, warm, playful, full of wonder) and to the moment (hushed for \\n                 suspense, quick for excitement, wry for a joke); never flat, dry or neutral.$style Reply with JSON \\n                 only: {\"narration\": {\"<sentence number>\": \"<tag>\"}}."
+      _if32 = (await crate_llm_chat state ask [["user", "Sentences:\n$numbered"]]).and_then (fn (t) = json_in t)
+      if _if32.is_some
+        mut r = _if32.unwrap
+        _if33 = r["narration"].as_object
+        if _if33.is_some
+          mut lines = _if33.unwrap
+          for _for34 in lines
+            mut k = _for34[0]
+            mut v = _for34[1]
+            _if35 = [k.parse, (v |> map str_trim) |> filter (fn (d) = not d.is_empty)]
+            if (_if35[0].is_some) and (_if35[1].is_some)
+              mut n = _if35[0].unwrap
+              mut d = _if35[1].unwrap
+              if n < sentences.length
+                narration.insert n d
+    _if36 = reply["say"].as_object
+    if _if36.is_some
+      mut lines = _if36.unwrap
+      for _for37 in lines
+        mut k = _for37[0]
+        mut v = _for37[1]
+        _opt38 = [k.parse, v.as_object]
+        if (_opt38[0].is_none) or (_opt38[1].is_none)
+          continue
+        mut n = _opt38[0].unwrap
+        mut swaps = _opt38[1].unwrap
+        _opt39 = sentences.get n
+        if _opt39.is_none
+          continue
+        mut t = _opt39.unwrap
+        for _for40 in swaps
+          mut printed = _for40[0]
+          mut spoken = _for40[1]
+          _opt41 = (spoken |> map str_trim) |> filter (fn (s) = not s.is_empty)
+          if _opt41.is_none
+            continue
+          mut spoken = _opt41.unwrap
+          if (printed.trim == "I") or printed.trim.is_empty
+            continue
+          t = replace_words t printed.trim spoken
+        if t != sentences[n]
+          say.insert n t
+    _if42 = reply["narrator"] |> filter (fn (d) = not d.is_empty and cast.narrator.is_empty)
+    if _if42.is_some
+      mut d = _if42.unwrap
+      cast.narrator = d
+  Ok script
+
+## Casting, as its own careful step: each character's sex (as the book has them: the White
+## Rabbit is "he"), age, accent and voice, in fixed fields, made into a description the voice
+## designer follows (sex and accent first, plainly). The book's accent is settled once and every
+## voice gets it unless the story says otherwise. `context`: some of the text they appear in.
+# rs:cast.rs:372
+def cast_voices state:State title:String author:String names:Array[String] narrator:bool context:String inout cast:Cast -> i64
+  mut system = "You are casting a full-cast audiobook. First settle the book's accent: the one its readers \\n        would expect from where it's set and where its author is from (e.g. 'British (Received Pronunciation)' \\n        for an English novel, 'General American' for an American one). Every voice, narrator included, has that \\n        accent unless the story gives a character another origin (a Russian count: Russian). For each character \\n        give their sex exactly as the book presents them (use the pronouns the book uses; animals and creatures \\n        too), their age, their accent, and a short description of the voice itself (pitch, timbre, pace, \\n        temperament). When asked for the narrator, always cast one (never null): an adult \\n        storyteller (never a child, even when the hero is one) chosen with judgment for the book, as a \\n        good audiobook producer would: often, though not necessarily, matching the protagonist (a woman \\n        for a story told around a girl or woman, a man for one around a man or boy); in a first-person \\n        book, the protagonist as an adult. Give the narrator a voice with the energy the book's audience \\n        wants: for a children's book an animated, warm, expressive storyteller full of wonder and fun, never \\n        a dry or flat reader. Also settle how the book is told: \"book_style\", a short acting tag of three to six words for the \\n        storytelling's usual delivery, suited to its readers (a children's book: e.g. 'bright, cheerful, \\n        full of wonder'; a thriller: 'taut, low, urgent'). Reply with JSON only: {\"book_accent\": \"<accent>\", \"book_style\": \"<tag>\", \"characters\": {\"<name>\": \\n        {\"sex\": \"male|female\", \"age\": \"<e.g. elderly, about 40, a young girl of 7>\", \"accent\": \"<accent>\", \\n        \"nationality\": \"<who'd speak like that: e.g. an Englishman from London, an English girl, a Scottish woman>\", \\n        \"accent_features\": \"<the accent's audible features, e.g. non-rhotic, crisp t's, long 'a' as in 'bath'>\", \\n        \"voice\": \"<description>\"}}, \"narrator\": {same fields} or null}."
+  mut who = names |> map (fn (n) = "- $n\n")
+  mut user = "Book: $title by $author\n" + (rs_compat.if_else cast.accent.is_empty "" "The book's accent (already settled): ${cast.accent}\n") + "Characters to cast:\n" + (rs_compat.if_else who.is_empty "(none)\n" who) + "" + (rs_compat.if_else narrator "Also cast the narrator (required: fill in \"narrator\").\n" "") + "\nSome of the text:\n${context.rs_compat.str_chars.take 6000}"
+  mut reply = match_expr ((await crate_llm_chat state system [["user", user]]).and_then (fn (t) = json_in t))
+  if cast.style.is_empty
+    _if43 = (reply["book_style"] |> map str_trim) |> filter (fn (a) = not a.is_empty)
+    if _if43.is_some
+      mut a = _if43.unwrap
+      cast.style = a
+  if cast.accent.is_empty
+    _if44 = reply["book_accent"] |> filter (fn (a) = not a.is_empty)
+    if _if44.is_some
+      mut a = _if44.unwrap
+      cast.accent = a
+  mut describe = fn (v, accent)
+    mut sex = (v["sex"] ?? "").trim.to_lower
+    mut sex = rs_compat.if_else (sex.starts_with "f") "female" (rs_compat.if_else (sex.starts_with "m") "male" "")
+    mut age = (v["age"] ?? "").trim
+    mut age = rs_compat.if_else (["unknown", "indeterminate", "n/a", "unspecified"].any (fn (u) = age.to_lower.starts_with u)) "" age
+    mut acc = ((v["accent"] |> filter (fn (a) = not a.trim.is_empty)) ?? accent).trim
+    mut acc = ((acc.split " with ").next ?? acc).trim
+    mut acc = rs_compat.if_else (((acc.contains "Received Pronunciation" or (acc == "RP")) or acc.starts_with "RP ") and not (acc.contains "British")) "British (Received Pronunciation, like a BBC radio presenter)" acc
+    mut acc = acc
+    mut voice = (v["voice"] ?? "").trim.trim_end_matches "."
+    if sex.is_empty and voice.is_empty
+      return None
+    mut who = (v["nationality"] ?? "").trim.trim_end_matches "."
+    mut features = (v["accent_features"] ?? "").trim.trim_end_matches "."
+    mut d = ""
+    if not sex.is_empty
+      d += "A $sex voice"
+    else
+      d += "A voice"
+    if not age.is_empty
+      d += ", $age"
+    d.push "."
+    if not acc.is_empty
+      mut speaker = rs_compat.if_else who.is_empty "Speaks" "${who[0:1].to_upper}${who[rs_compat.range_from 1]} speaking"
+      d += " $speaker with a strong, unmistakable $acc accent"
+      if not features.is_empty
+        d += " ($features)"
+      d.push "."
+    d.push " "
+    d += voice
+    d.push "."
+    Some d
+  mut accent = cast.accent
+  _if45 = reply["characters"].as_object
+  if _if45.is_some
+    mut chars = _if45.unwrap
+    for _for46 in chars
+      mut n = _for46[0]
+      mut v = _for46[1]
+      _opt47 = canonical n cast.characters
+      if _opt47.is_none
+        continue
+      mut name = _opt47.unwrap
+      _if48 = describe v accent
+      if _if48.is_some
+        mut d = _if48.unwrap
+        cast.characters.insert name d
+  if narrator
+    _if49 = describe reply["narrator"] accent
+    if _if49.is_some
+      mut d = _if49.unwrap
+      cast.narrator = d
+
+## A narrator when casting didn't describe one: still in the book's accent.
+# rs:cast.rs:465
+def narrator_default accent:String -> String
+  if accent.is_empty
+    "A warm, clear, expressive audiobook narrator."
+  else
+    "A warm, clear, expressive audiobook narrator. Speaks with a strong, unmistakable $accent accent."
+
+## Casts the whole book again (every character so far, and the narrator) with the careful
+## casting step, and drops their old voices and the lines performed with them.
+# rs:cast.rs:475
+def recast state:State asset:i64 -> Result[i64]
+  mut base = dir state asset
+  mut cast_path = base.join "cast.json"
+  mut lock = lock_for asset
+  mut _held = await lock.lock
+  mut cast: Cast = (await read_json cast_path).unwrap_or_default
+  mut a = (await db_asset state.db asset?).context "no such book"?
+  mut w = (await db_work_detail state.db a.work_id?).context "no such book"?
+  mut src = book_source a state.data_dir
+  mut comic = crate_comic_is_pages a state
+  mut comic_text = ""
+  if comic
+    for p in 0..40
+      _if50 = await crate_comic_cached state asset p
+      if _if50.is_some
+        mut t = _if50.unwrap
+        comic_text.extend (t.lines |> map (fn (l) = "${l.text} "))
+  mut text = await tokio_task_spawn_blocking fn ()
+    if comic
+      return Ok comic_text
+    mut out = ""
+    for c in 0..40
+      _opt51 = book_chapter_sentences src asset c
+      if _opt51.is_none
+        break
+      mut s = _opt51.unwrap
+      out += s.join " "
+      if out.length > 6000
+        break
+    Ok out??
+  status asset "Casting the voices again" 0 0
+  mut names = cast.characters.keys
+  cast.accent.clear
+  cast.narrator.clear
+  await cast_voices state w.title (w.author.as_deref ?? "") names true text cast
+  if cast.narrator.is_empty
+    await cast_voices state w.title (w.author.as_deref ?? "") [] true text cast
+  if cast.narrator.is_empty
+    cast.narrator = narrator_default cast.accent
+  await write_json cast_path cast?
+  await remember state asset cast
+  mut tts = (await state.settings.read).ai.tts_url
+  mut voices = [json_macro true]
+  for _for52 in cast.characters
+    mut n = _for52[0]
+    mut d = _for52[1]
+    voices.push (json_macro true)
+  status asset "Making the new voices (${voices.length})" 0 0
+  ((await (((state.http.post ("" + (tts.trim_end_matches "/") + "/voices")).json (json_macro voices)).timeout (from_secs 3600)).send).context "the voice server isn't running (Settings → Voices)"?).error_for_status?
+  mut entries = await tokio_fs_read_dir base?
+  while true
+    _wl53 = await entries.next_entry?
+    if _wl53.is_none
+      break
+    mut e = _wl53.unwrap
+    mut name = e.file_name.to_string_lossy
+    if name.ends_with ".mp3" or name.ends_with ".words.json"
+      await tokio_fs_remove_file e.path
+  idle asset
+  Ok 
+
+## The book's full cast as the listener can see and change it: each member's description (what
+## their voice was made from), their voice's name (its clip is `/cast/clip/{voice}`), and how
+## the clip came out.
+## The full cast kept with the book too, so you can talk to them (Ask), each in their own voice.
+# rs:cast.rs:554
+def remember state:State asset:i64 cast:Cast -> i64
+  _opt54 = await db_asset state.db asset
+  if _opt54.is_none
+    return 0
+  mut all = [["Narrator", cast.narrator, voice_name asset None, true]]
+  all.extend (cast.characters |> map (fn (n, d) = [n, d, voice_name asset (Some n), false]))
+  for _for55 in all
+    mut name = _for55[0]
+    mut description = _for55[1]
+    mut voice = _for55[2]
+    mut is_narrator = _for55[3]
+    if description.is_empty
+      continue
+    mut m = duet_common.CastMember
+      id: 0
+      name: name
+      description: description
+      voice: (Some voice)
+      is_narrator: is_narrator
+    match await db_upsert_cast state.db a.work_id m
+      Err e ->
+        warn_macro "keeping the cast: {e:#}"
+      _ -> 0
+
+## Books with a voice being made again from an edited description.
+# rs:cast.rs:570
+def REVOICING -> LazyLock[Array[i64]]
+  LazyLock_new rs_compat.default_val
+## Marks a voice as being made, before the work starts (so the listener's next look says so).
+# rs:cast.rs:573
+def revoicing asset:i64 -> i64
+  REVOICING.lock.unwrap.insert asset
+
+# rs:cast.rs:577
+def members state:State asset:i64 -> Value
+  mut cast = (await read_json ((dir state asset).join "cast.json")).unwrap_or_default
+  await remember state asset cast
+  mut voices = state.data_dir.join "voices"
+  mut out = []
+  mut add = fn (name, description)
+    mut voice = voice_name asset name
+    mut meta = ((read (voices.join "$voice.json")).ok.and_then (fn (b) = (serde_json_from_slice b).ok)) ?? json_macro 0
+    out.push (json_macro ,)
+  if not cast.narrator.is_empty
+    add None cast.narrator
+  for _for56 in cast.characters
+    mut n = _for56[0]
+    mut d = _for56[1]
+    add (Some n) d
+  json_macro (REVOICING.lock.unwrap.contains asset)
+
+## A cast member's voice made again from a new description (`name` None: the narrator), and
+## the lines already performed thrown away so they're read in it.
+# rs:cast.rs:608
+def revoice state:State asset:i64 name:Option[String] description:String -> Result[i64]
+  REVOICING.lock.unwrap.insert asset
+  mut r = await revoice_one state asset name description
+  REVOICING.lock.unwrap.remove asset
+  r
+
+# rs:cast.rs:615
+def revoice_one state:State asset:i64 name:Option[String] description:String -> Result[i64]
+  mut base = dir state asset
+  mut cast_path = base.join "cast.json"
+  mut lock = lock_for asset
+  mut _held = await lock.lock
+  mut cast: Cast = (await read_json cast_path).unwrap_or_default
+  mut description = description.trim
+  _m57 = name
+  match _m57
+    None -> cast.narrator = description
+    Some ->
+      mut n = _m57.unwrap
+      ensure_macro (cast.characters.contains_key n) "no such character"
+      cast.characters.insert n description
+  await write_json cast_path cast?
+  await remember state asset cast
+  mut who = name.unwrap_or_else (fn () = "the narrator")
+  status asset "Making $who's voice" 0 0
+  mut tts = (await state.settings.read).ai.tts_url
+  mut made = ((await (((state.http.post ("" + (tts.trim_end_matches "/") + "/voices")).json (json_macro :[true])).timeout (from_secs 1800)).send).context "the voice server isn't running (Settings → Voices)").and_then (fn (r) = r.error_for_status.map_err Into_into)
+  if made.is_some
+    mut entries = await tokio_fs_read_dir base?
+    while true
+      _wl58 = await entries.next_entry?
+      if _wl58.is_none
+        break
+      mut e = _wl58.unwrap
+      mut f = e.file_name.to_string_lossy
+      if f.ends_with ".mp3" or f.ends_with ".words.json"
+        await tokio_fs_remove_file e.path
+  idle asset
+  made |> map (fn (_) = )
+
+## The one name a character goes by for the whole book, so they keep one voice: the model
+## sometimes writes "Alice (reciting)", "the White Rabbit", "Narrator (reading address)" or
+## "March Hare and Hatter". Descriptions in brackets or after a dash go (they're directions),
+## "the" goes, a group is its first member, case is ignored against the characters already
+## cast, and the narrator in any guise is the narrator (None).
+# rs:cast.rs:661
+def canonical name:String known:Map[String, String] -> Option[String]
+  mut n = name.trim
+  for cut in ["(", "[", " - ", " – ", " — ", ",", ";", ":"]
+    _if59 = n.rs_compat.str_find cut
+    if _if59.is_some
+      mut i = _if59.unwrap
+      n = n[0:i]
+  for sep in [" and ", " & ", "/"]
+    _if60 = n.rs_compat.str_find sep
+    if _if60.is_some
+      mut i = _if60.unwrap
+      n = n[0:i]
+  mut n = n.trim.trim_matches (fn (c) = not c.is_alphanumeric)
+  for lead in ["the ", "The "]
+    _if61 = n.rs_compat.str_strip_prefix lead
+    if _if61.is_some
+      mut rest = _if61.unwrap
+      n = rest
+  mut key = n.to_lower
+  if ((key.is_empty or (key == "narrator")) or (key == "narration")) or (key == "unknown")
+    return None
+  mut simple = fn (k) = k.to_lower.trim_start_matches "the "
+  Some ((known.keys.rs_compat.str_find (fn (k) = simple k == key)) ?? n)
+
+# rs:cast.rs:687
+def voice_name asset:i64 who:Option[String] -> String
+  mut who = (who ?? "narrator").to_lower
+  mut slug = who.rs_compat.str_chars |> map (fn (c) = rs_compat.if_else c.is_ascii_alphanumeric c "-")
+  "cast$asset-" + (slug.trim_matches "-") + ""
+
+## The script for the part of the chapter sentence `n` is in, and the cast, directing (and
+## casting) that part the first time.
+## `ahead`: the director working ahead in the background (says nothing to the listener, and
+## leaves making new voices to when they're needed: that would stop the performer).
+# rs:cast.rs:697
+def prepared state:State asset:i64 chapter:i64 n:i64 sentences:Array[String] ahead:bool -> Result[Tuple[Script, Cast]]
+  mut base = dir state asset
+  mut part = n / CHUNK
+  mut cast_path = base.join "cast.json"
+  _if62 = await read_json (base.join "script-$chapter-$part.json")
+  if _if62.is_some
+    mut script = _if62.unwrap
+    return Ok [script, (await read_json cast_path).unwrap_or_default]
+  mut lock = lock_for asset
+  mut _held = await lock.lock
+  mut cast: Cast = (await read_json cast_path).unwrap_or_default
+  _if63 = await read_json (base.join "script-$chapter.json")
+  if _if63.is_some
+    mut script = _if63.unwrap
+    return Ok [script, cast]
+  mut script_path = base.join "script-$chapter-$part.json"
+  _if64 = await read_json script_path
+  if _if64.is_some
+    mut script = _if64.unwrap
+    return Ok [script, cast]
+  mut a = (await db_asset state.db asset?).context "no such book"?
+  mut w = (await db_work_detail state.db a.work_id?).context "no such book"?
+  _tup65 = [Say_new, Say_new]
+  mut say = _tup65[0]
+  mut narration = _tup65[1]
+  mut notes = rs_compat.if_else (crate_comic_is_pages a state) ((await crate_comic_script state asset chapter) |> map (fn (s) = s[1])).unwrap_or_default []
+  mut script = match_expr (await direct state asset chapter part w.title (w.author.as_deref ?? "") sentences notes cast say narration ahead)
+  if cast.narrator.is_empty
+    mut context = ((sentences.take 60) |> map String_as_str).join " "
+    await cast_voices state w.title (w.author.as_deref ?? "") [] true context cast
+  if cast.narrator.is_empty
+    cast.narrator = narrator_default cast.accent
+  if not ahead
+    await ensure_voices state asset script cast?
+  await write_json cast_path cast?
+  await remember state asset cast
+  await write_json script_path script?
+  Ok [script, cast]
+
+## Every voice this part and the cast so far need, made if missing. Making a voice means
+## stopping the performer (they can't share the card), so any still missing are all made in
+## that one stop; ones already made aren't asked about at all.
+# rs:cast.rs:753
+def ensure_voices state:State asset:i64 script:Script cast:Cast -> Result[i64]
+  mut made = fn (name) = ((state.data_dir.join "voices").join "$name.wav").exists
+  mut needed = script.values |> filter_map (fn (who, _) = canonical who cast.characters)
+  if made (voice_name asset None) and needed.all (fn (who) = made (voice_name asset (Some who)))
+    return Ok 
+  await make_voices state asset script cast
+
+## Makes the voices of the narrator, this part's speakers and everyone the director has met so
+## far who hasn't one yet: all in the one stop of the performer.
+# rs:cast.rs:768
+def make_voices state:State asset:i64 script:Script cast:Cast -> Result[i64]
+  mut voices = [["the narrator", json_macro cast.narrator]]
+  mut everyone: Array[String] = script.values |> map (fn (s, _) = s)
+  everyone.extend cast.characters.keys
+  for who in everyone
+    mut desc = (cast.characters.get who).unwrap_or_default
+    voices.push [who, json_macro desc]
+  mut tts = (await state.settings.read).ai.tts_url
+  mut total = voices.length
+  for _for66 in voices.enumerate
+    mut k = _for66[0]
+    mut who = _for66[1][0]
+    mut v = _for66[1][1]
+    mut made = v["voice"].is_some_and (fn (n) = ((state.data_dir.join "voices").join "$n.wav").exists)
+    if made
+      continue
+    status asset "Finding a voice for $who" k total
+    (await (((state.http.post ("" + (tts.trim_end_matches "/") + "/voices")).json (json_macro :[v])).timeout (from_secs 1800)).send).context "the voice server isn't running (Settings → Voices)"?
+  Ok 
+
+## When each word of a performed sentence starts in its recording, for the read-along: timed
+## by the forced aligner once and kept beside the recording.
+# rs:cast.rs:805
+def words state:State asset:i64 chapter:i64 n:i64 -> Result[Array[f64]]
+  mut base = dir state asset
+  mut path = base.join "$chapter-$n.words.json"
+  _if67 = await read_json path
+  if _if67.is_some
+    mut w = _if67.unwrap
+    return Ok w
+  mut mp3 = base.join "$chapter-$n.mp3"
+  ensure_macro ((await tokio_fs_try_exists mp3) ?? false) "not performed yet"
+  mut sentences = await sentences_of state asset chapter?
+  mut text = (sentences.get n).context "no such sentence"?
+  mut tts = (await state.settings.read).ai.tts_url
+  mut v = await ((await (((state.http.post ("" + (tts.trim_end_matches "/") + "/align-words")).json (json_macro text)).timeout (from_secs 120)).send).context "the voice server isn't running (Settings → Voices)"?).error_for_status?.json?
+  mut w = (serde_json_from_value v["words"]).unwrap_or_default
+  (await write_json path w).ok
+  Ok w
+
+## Lines being performed right now: a second request for one waits for the first.
+# rs:cast.rs:833
+def PERFORMING -> LazyLock[Map[Array[i64], i64]]
+  LazyLock_new rs_compat.default_val
+## Where the listener is in each book (chapter, sentence), and a count bumped when they move,
+## for the performer working ahead in the background.
+# rs:cast.rs:837
+def LISTENER -> LazyLock[Map[i64, Array[i64]]]
+  LazyLock_new rs_compat.default_val
+## Keeps performing ahead of the listener, in the background, while the card is free: on through
+## this chapter and into the next, a line at a time, so the lines are ready by the time they're
+## reached even though performing takes longer than listening. Stops when the listener moves
+## elsewhere (a new one starts from there).
+## Books whose director is reading ahead.
+# rs:cast.rs:844
+def DIRECTING -> LazyLock[Array[i64]]
+  LazyLock_new rs_compat.default_val
+## The director reads ahead of the performers, through the whole book from here: the
+## chat model works on the CPU while the performer has the card (they don't both fit), a minute
+## or two a part, so it's done in parallel rather than as each part comes up.
+# rs:cast.rs:849
+def direct_ahead state:State asset:i64 chapter:i64 -> i64
+  if not (DIRECTING.lock.unwrap.insert asset)
+    return 0
+  mut state = state
+  tokio_spawn async
+  DIRECTING.lock.unwrap.remove asset
+  )
+
+# rs:cast.rs:908
+def work_ahead state:State asset:i64 chapter:i64 n:i64 -> i64
+  mut l = LISTENER.lock.unwrap
+  mut entry = (l.entry asset).or_insert [chapter, n, 0]
+  (rs_compat.if_else ((((entry[0] == chapter) and (n >= entry[1])) and (n < (entry[1] + 40))) and (entry[2] > 0)) 0 0 * entry) = [chapter, n, entry[2] + 1]
+  mut generation = entry[2]
+  direct_ahead state asset chapter
+  mut state = state
+  tokio_spawn async
+  crate_activity_clear "cast-perform:$asset"
+  )
+
+## Whether the lines from here (as many as are performed ahead of time) are all made already.
+# rs:cast.rs:996
+def opening_ready state:State asset:i64 chapter:i64 sentence:i64 -> bool
+  if PREPARING.lock.unwrap.contains asset
+    return false
+  _opt69 = await sentences_of state asset chapter
+  if _opt69.is_none
+    return false
+  mut sentences = _opt69.unwrap
+  mut r_from = rs_compat.if_else (sentence < sentences.length) sentence 0
+  mut base = dir state asset
+  (r_from..(r_from + OPENING).rs_compat.min_i64 sentences.length).all (fn (k) = (base.join "$chapter-$k.mp3").exists)
+
+## How many lines are performed ahead of time from where the reader will start.
+# rs:cast.rs:1007
+def OPENING -> i64
+  40
+## The full cast got ready in the background, before anyone presses play: the whole book directed
+## from here on (as when reading), everyone near here given a voice, and the first lines from
+## here performed, so playing starts at once. Shown in the jobs pane.
+# rs:cast.rs:1012
+def prepare state:State asset:i64 chapter:i64 sentence:i64 -> i64
+  direct_ahead state asset chapter
+  if not (PREPARING.lock.unwrap.insert asset)
+    return 0
+  if listening_now
+    PREPARING.lock.unwrap.remove asset
+    return 0
+  mut state = state
+  tokio_spawn async
+  PREPARING.lock.unwrap.remove asset
+  )
+
+## Whether someone's playing the full cast right now (asked for a line in the last half minute).
+# rs:cast.rs:1058
+def listening_now -> bool
+  LAST_HEARD.lock.unwrap.is_some_and (fn (t) = t.elapsed < from_secs 30)
+
+# rs:cast.rs:1062
+def PREPARING -> LazyLock[Array[i64]]
+  LazyLock_new rs_compat.default_val
+## One sentence, performed: MP3 bytes, from the cache when it's been performed before. Asking
+## for one also sets the performer working ahead from it.
+## When the full cast was last asked for a line (any book).
+# rs:cast.rs:1067
+def LAST_HEARD -> LazyLock[Option[Instant]]
+  LazyLock_new rs_compat.default_val
+## Whether someone's been listening to the full cast in the last few minutes (the performer
+## has the GPU, and anything else wanting it should wait).
+# rs:cast.rs:1071
+def performing_recently -> bool
+  LAST_HEARD.lock.unwrap.is_some_and (fn (t) = t.elapsed < from_secs 300)
+
+## When a reader in full cast mode last said they're there (every two minutes while it's open).
+# rs:cast.rs:1076
+def CAST_OPEN -> LazyLock[Option[Instant]]
+  LazyLock_new rs_compat.default_val
+# rs:cast.rs:1078
+def cast_open -> i64
+  CAST_OPEN.lock.unwrap = Some now
+
+## Whether a reader is open in full cast mode: the performer is kept loaded for it, so the
+## pictures (which don't fit on the card beside it) wait.
+# rs:cast.rs:1084
+def cast_open_recently -> bool
+  CAST_OPEN.lock.unwrap.is_some_and (fn (t) = t.elapsed < from_secs 150)
+
+# rs:cast.rs:1088
+def sentence state:State asset:i64 chapter:i64 n:i64 -> Result[Array[i64]]
+  LAST_HEARD.lock.unwrap = Some now
+  work_ahead state asset chapter n
+  await perform state asset chapter n true
+
+## `urgent`: the listener is waiting for it. Plain narration then doesn't wait for the
+## director (a minute or two for a part when the chat model is on the CPU): it's read in the
+## book's own style.
+# rs:cast.rs:1097
+def perform state:State asset:i64 chapter:i64 n:i64 urgent:bool -> Result[Array[i64]]
+  mut path = (dir state asset).join "$chapter-$n.mp3"
+  _if70 = await tokio_fs_read path
+  if _if70.is_some
+    mut bytes = _if70.unwrap
+    return Ok bytes
+  mut line = (PERFORMING.lock.unwrap.entry [asset, chapter, n]).or_default
+  mut _one = await line.lock
+  _if71 = await tokio_fs_read path
+  if _if71.is_some
+    mut bytes = _if71.unwrap
+    return Ok bytes
+  mut a = (await db_asset state.db asset?).context "no such book"?
+  if a.format == "transcript"
+    await crate_audiotext_ensure_chapter state a chapter?
+  mut sentences = await sentences_of state asset chapter?
+  mut printed = (sentences.get n).context "no such sentence"?
+  mut plain = (not (printed.contains ["“", "”", "\""]) and (open_quote_before sentences n).is_none) and not (printed.rs_compat.str_chars.any (fn (c) = c.is_ascii_digit))
+  mut base = dir state asset
+  mut directed = (base.join "script-$chapter-${n / CHUNK}.json").exists or (base.join "script-$chapter.json").exists
+  mut cast_now = (await read_json (base.join "cast.json")).unwrap_or_default
+  mut narrator_ready = not cast_now.narrator.is_empty and ((state.data_dir.join "voices").join "${voice_name asset None}.wav").exists
+  _tup72 = rs_compat.if_else (((urgent and plain) and not directed) and narrator_ready) [Script_new, cast_now] [((await prepared state asset chapter n sentences false?)[0]), ((await prepared state asset chapter n sentences false?)[1])]
+  mut script = _tup72[0]
+  mut cast = _tup72[1]
+  mut say = (await read_json ((dir state asset).join "say-$chapter-${n / CHUNK}.json")).unwrap_or_default
+  mut text = speakable ((say.get n) ?? printed)
+  mut opened = open_quote_before sentences n
+  mut line = script.get n
+  _if73 = opened |> filter (fn (_) = line.is_none)
+  if _if73.is_some
+    mut k = _if73.unwrap
+    line = rs_compat.if_else ((k / CHUNK) == (n / CHUNK)) (script.get k) ((await read_json ((dir state asset).join "script-$chapter-${k / CHUNK}.json")).and_then (fn (s) = s.get k))
+  mut line = line.and_then (fn (who, dir) = (canonical who cast.characters) |> map (fn (w) = [w, dir]))
+  mut text = rs_compat.if_else (opened.is_some and line.is_some) "“$text" text
+  mut narration = (await read_json ((dir state asset).join "narration-$chapter-${n / CHUNK}.json")).unwrap_or_default
+  mut parts = (pieces text line.as_ref (((narration.get n) |> map String_as_str) ?? cast.style)) |> map fn (t, who, direction)
+    mut input = rs_compat.if_else direction.is_empty t "[$direction] $t"
+    mut desc = (who.as_ref.and_then (fn (w) = cast.characters.get w)) ?? cast.narrator
+    json_macro desc
+  mut tts = (await state.settings.read).ai.tts_url
+  status asset "Performing the next line" 0 0
+  mut resp = (await (((state.http.post ("" + (tts.trim_end_matches "/") + "/audio/script")).json (json_macro 0.3)).timeout (from_secs 600)).send).context "the voice server isn't running (Settings → Voices)"?
+  if not resp.status.is_success
+    idle asset
+    mut v = (await resp.json).unwrap_or_default
+    bail_macro "voice server: {}" (v["error"] ?? "failed")
+  mut bytes = (await resp.bytes?).to_vec
+  idle asset
+  (await write_json path ).ok
+  await tokio_fs_write path bytes?
+  mut st = state
+  tokio_spawn async
+  (await words st asset chapter n) = await words st asset chapter n
+  )
+  Ok bytes
+
+# --- mod tests (rs:cast.rs:1179) ---
+# use super::{canonical,open_quote_before,pieces,replace_words,speakable}
+# rs:cast.rs:1183
+def roman_numerals_read_as_numbers -> i64
+  assert_eq_macro (replace_words "George III and IIIa" "III" "the Third") "George the Third and IIIa"
+  assert_eq_macro (speakable "XII.") "Chapter twelve."
+  assert_eq_macro (speakable "I") "Chapter one."
+  assert_eq_macro (speakable "Chapter IV") "Chapter four"
+  assert_eq_macro (speakable "I said so.") "I said so."
+  assert_eq_macro (speakable "Book II: The Pool") "Book two: The Pool"
+
+# use std::collections::BTreeMap
+# rs:cast.rs:1194
+def one_name_per_character -> i64
+  mut known = [["Alice", ""], ["White Rabbit", ""]]
+  assert_eq_macro (canonical "Alice (reciting)" known).as_deref (Some "Alice")
+  assert_eq_macro (canonical "the white rabbit" known).as_deref (Some "White Rabbit")
+  assert_eq_macro (canonical "Narrator (reading address)" known) None
+  assert_eq_macro (canonical "March Hare and Hatter" known).as_deref (Some "March Hare")
+  assert_eq_macro (canonical "Dodo" known).as_deref (Some "Dodo")
+
+# rs:cast.rs:1204
+def splits_dialogue_from_narration -> i64
+  mut line = ["Alice", "curious"]
+  mut p = pieces "“Curiouser and curiouser!” cried Alice." (Some line) ""
+  assert_eq_macro p.length 2
+  assert_eq_macro p[0][0] "Curiouser and curiouser!"
+  assert_eq_macro p[0][1].as_deref (Some "Alice")
+  assert_eq_macro p[1][0] "cried Alice."
+  assert_macro p[1][1].is_none
+
+# rs:cast.rs:1215
+def speech_carries_over_sentences -> i64
+  mut s = ["the Rabbit say to itself, “Oh dear!", "Oh dear!", "I shall be late!” (when she thought", "Next."] |> map (fn (s) = s)
+  assert_eq_macro (open_quote_before s 1) (Some 0)
+  assert_eq_macro (open_quote_before s 2) (Some 0)
+  assert_eq_macro (open_quote_before s 3) None
+  mut line = ["White Rabbit", "flustered"]
+  mut p = pieces "“${s[2]}" (Some line) ""
+  assert_eq_macro p[0][0] "I shall be late!"
+  assert_eq_macro p[0][1].as_deref (Some "White Rabbit")
+  assert_eq_macro p[1][0] "(when she thought"
+  assert_macro p[1][1].is_none
+

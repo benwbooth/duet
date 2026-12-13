@@ -1,0 +1,447 @@
+## Duet SQLite3 database layer (schema, works, assets, positions, sync_maps, jobs, downloads, shows, settings).
+import fs
+import json
+import models
+from models import Asset, CastMember, DownloadItem, DuetSettings, JobItem, PodcastEpisode, PodcastShow, Position, SyncSpan, Track, WorkDetail, WorkSummary
+import sqlite
+import string
+
+def _esc s:String -> String
+  mut out = s.replace "\\" "\\\\"
+  out = out.replace "\t" "\\t"
+  out = out.replace "\n" "\\n"
+  out = out.replace "\r" ""
+  out
+
+def _unesc s:String -> String
+  mut out = s.replace "\\n" "\n"
+  out = out.replace "\\t" "\t"
+  out = out.replace "\\\\" "\\"
+  out
+
+def _to_i64 s:String fallback:i64=0 -> i64
+  s.trim.to_i64 ?? fallback
+
+def _to_bool s:String -> bool
+  t = s.trim
+  t == "1" or t == "true"
+
+def _bool_i b:bool -> String
+  if b
+    return "1"
+  "0"
+
+def open_db data_dir:String -> sqlite.Db
+  _ = fs.mkdir_p data_dir
+  db_path = "${data_dir}/duet.db"
+  db = sqlite.open db_path
+  if not (sqlite.is_open db)
+    return db
+  _ = sqlite.exec db "PRAGMA foreign_keys = ON;"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS works (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT DEFAULT '', series TEXT DEFAULT '', series_index INTEGER DEFAULT 0, year INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, description TEXT DEFAULT '', match_key TEXT NOT NULL);"
+  _ = sqlite.exec db "CREATE INDEX IF NOT EXISTS works_match ON works(match_key);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS assets (id INTEGER PRIMARY KEY, work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE, kind TEXT NOT NULL, format TEXT NOT NULL, path TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL DEFAULT 0, duration_secs INTEGER NOT NULL DEFAULT 0, origin TEXT NOT NULL DEFAULT 'scan');"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS tracks (asset_id INTEGER NOT NULL REFERENCES assets(id) ON DELETE CASCADE, idx INTEGER NOT NULL, title TEXT NOT NULL, duration_secs INTEGER NOT NULL, url TEXT NOT NULL DEFAULT '', PRIMARY KEY (asset_id, idx));"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS positions (work_id INTEGER PRIMARY KEY REFERENCES works(id) ON DELETE CASCADE, chapter INTEGER NOT NULL DEFAULT 0, sentence INTEGER NOT NULL DEFAULT 0, track INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, fraction_pct INTEGER NOT NULL DEFAULT 0);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS sync_spans (work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE, chapter INTEGER NOT NULL, sentence INTEGER NOT NULL, track INTEGER NOT NULL, start_sec INTEGER NOT NULL, end_sec INTEGER NOT NULL);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS cast_members (id INTEGER PRIMARY KEY, work_id INTEGER NOT NULL REFERENCES works(id) ON DELETE CASCADE, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', voice TEXT NOT NULL DEFAULT '', is_narrator INTEGER NOT NULL DEFAULT 0);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, work_id INTEGER NOT NULL, work_title TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'queued', progress_pct INTEGER NOT NULL DEFAULT 0, message TEXT NOT NULL DEFAULT '');"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS downloads (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL, progress_pct INTEGER NOT NULL DEFAULT 0, size_bytes INTEGER NOT NULL DEFAULT 0, error_msg TEXT NOT NULL DEFAULT '');"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS shows (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', feed_url TEXT NOT NULL UNIQUE, auto_ad_skip INTEGER NOT NULL DEFAULT 1);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS episodes (id INTEGER PRIMARY KEY, show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', duration_secs INTEGER NOT NULL DEFAULT 0, progress_secs INTEGER NOT NULL DEFAULT 0, has_ad_scan INTEGER NOT NULL DEFAULT 0, ad_segments INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '');"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);"
+  db
+
+def _settings_to_json s:models.DuetSettings -> String
+  mut dirs: Array[String] = []
+  for d in s.library_dirs
+    dirs.push (json.quote d)
+  fields = [
+    json.kv "library_dirs_raw" (s.library_dirs.join "|"),
+    json.kv "import_dir" s.import_dir,
+    json.kv "inbox_dir" s.inbox_dir,
+    json.kv "proxy_url" s.proxy_url,
+    json.kv_bool "setup_done" s.setup_done,
+    json.kv_bool "src_gutenberg" s.src_gutenberg,
+    json.kv_bool "src_standard_ebooks" s.src_standard_ebooks,
+    json.kv_bool "src_internet_archive" s.src_internet_archive,
+    json.kv_bool "src_librivox" s.src_librivox,
+    json.kv_bool "src_annas_archive" s.src_annas_archive,
+    json.kv_bool "src_libgen" s.src_libgen,
+    json.kv_bool "src_audiobookbay" s.src_audiobookbay,
+    json.kv_bool "qbit_enabled" s.qbit_enabled,
+    json.kv "qbit_url" s.qbit_url,
+    json.kv_bool "vpn_enabled" s.vpn_enabled,
+    json.kv "chat_endpoint" s.chat_endpoint,
+    json.kv "chat_model" s.chat_model,
+    json.kv "tts_endpoint" s.tts_endpoint,
+    json.kv "reader_theme" s.reader_theme,
+    json.kv_int "reader_font_size" s.reader_font_size,
+    json.kv "reader_layout" s.reader_layout,
+    json.kv_bool "reader_follow_audio" s.reader_follow_audio,
+    json.kv_bool "reader_page_curl" s.reader_page_curl,
+    json.kv_bool "eink_mode" s.eink_mode,
+    json.kv_bool "dark_ui" s.dark_ui
+  ]
+  json.obj fields
+
+def settings_to_json s:models.DuetSettings -> String
+  _settings_to_json s
+
+def save_settings db:sqlite.Db s:models.DuetSettings -> ()
+  if not (sqlite.is_open db)
+    return ()
+  raw = _settings_to_json s
+  sql = "INSERT INTO settings (id, data) VALUES (1, ${sqlite.sql_quote raw}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;"
+  _ = sqlite.exec db sql
+
+def load_settings db:sqlite.Db -> DuetSettings
+  mut s = models.default_settings
+  if not (sqlite.is_open db)
+    return s
+  rows = sqlite.query db "SELECT data FROM settings WHERE id = 1;"
+  if rows.is_empty
+    save_settings db s
+    return s
+  raw = rows[0][0]
+  dirs_raw = (json.get raw "library_dirs_raw") ?? ""
+  if not dirs_raw.is_empty
+    mut dirs: Array[String] = []
+    for part in (dirs_raw.split "|")
+      t = part.trim
+      if not t.is_empty
+        dirs.push t
+    s.library_dirs = dirs
+  elif raw.contains "\"library_dirs_raw\":\"\""
+    s.library_dirs = []
+  s.import_dir = (json.get raw "import_dir") ?? s.import_dir
+  s.inbox_dir = (json.get raw "inbox_dir") ?? s.inbox_dir
+  s.proxy_url = (json.get raw "proxy_url") ?? s.proxy_url
+  s.setup_done = ((json.get raw "setup_done") ?? "true") == "true"
+  s.src_gutenberg = ((json.get raw "src_gutenberg") ?? "true") == "true"
+  s.src_standard_ebooks = ((json.get raw "src_standard_ebooks") ?? "true") == "true"
+  s.src_internet_archive = ((json.get raw "src_internet_archive") ?? "true") == "true"
+  s.src_librivox = ((json.get raw "src_librivox") ?? "true") == "true"
+  s.src_annas_archive = ((json.get raw "src_annas_archive") ?? "false") == "true"
+  s.src_libgen = ((json.get raw "src_libgen") ?? "false") == "true"
+  s.src_audiobookbay = ((json.get raw "src_audiobookbay") ?? "false") == "true"
+  s.qbit_enabled = ((json.get raw "qbit_enabled") ?? "false") == "true"
+  s.qbit_url = (json.get raw "qbit_url") ?? s.qbit_url
+  s.vpn_enabled = ((json.get raw "vpn_enabled") ?? "false") == "true"
+  s.chat_endpoint = (json.get raw "chat_endpoint") ?? s.chat_endpoint
+  s.chat_model = (json.get raw "chat_model") ?? s.chat_model
+  s.tts_endpoint = (json.get raw "tts_endpoint") ?? s.tts_endpoint
+  s.reader_theme = (json.get raw "reader_theme") ?? s.reader_theme
+  fs_s = (json.get raw "reader_font_size") ?? "16"
+  s.reader_font_size = _to_i64 fs_s 16
+  s.reader_layout = (json.get raw "reader_layout") ?? s.reader_layout
+  s.reader_follow_audio = ((json.get raw "reader_follow_audio") ?? "true") == "true"
+  s.reader_page_curl = ((json.get raw "reader_page_curl") ?? "true") == "true"
+  s.eink_mode = ((json.get raw "eink_mode") ?? "false") == "true"
+  s.dark_ui = ((json.get raw "dark_ui") ?? "true") == "true"
+  s
+
+def list_works db:sqlite.Db -> Array[models.WorkSummary]
+  mut out: Array[models.WorkSummary] = []
+  if not (sqlite.is_open db)
+    return out
+  q = "SELECT w.id, w.title, COALESCE(w.author,''), COALESCE(w.series,''), w.series_index, w.year, EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='ebook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin!='generated'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin='generated'), EXISTS(SELECT 1 FROM sync_spans s WHERE s.work_id=w.id), COALESCE((SELECT p.fraction_pct FROM positions p WHERE p.work_id=w.id), 0) FROM works w ORDER BY (SELECT COALESCE(p2.fraction_pct, 0) FROM positions p2 WHERE p2.work_id=w.id) DESC, w.id ASC;"
+  rows = sqlite.query db q
+  for r in rows
+    if r.length >= 12
+      title = _unesc r[1]
+      out.push (WorkSummary {
+        id: _to_i64 r[0],
+        title: title,
+        author: _unesc r[2],
+        series: _unesc r[3],
+        series_index: _to_i64 r[4],
+        year: _to_i64 r[5],
+        has_ebook: _to_bool r[6],
+        has_audiobook: _to_bool r[7],
+        has_narration: _to_bool r[8],
+        has_cast: _to_bool r[9],
+        has_sync: _to_bool r[10],
+        progress_pct: _to_i64 r[11],
+        cover_hue: models.hue_of title
+      })
+  out
+
+def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
+  mut sum = WorkSummary {
+    id: work_id, title: "Unknown Book", author: "", series: "", series_index: 0, year: 0,
+    has_ebook: false, has_audiobook: false, has_narration: false, has_cast: false,
+    has_sync: false, progress_pct: 0, cover_hue: 28
+  }
+  mut desc = ""
+  mut pages: i64 = 0
+  mut assets: Array[models.Asset] = []
+  mut pos = Position { chapter: 0, sentence: 0, track: 0, seconds: 0, fraction_pct: 0 }
+  mut cast: Array[models.CastMember] = []
+  mut spans: Array[models.SyncSpan] = []
+
+  if sqlite.is_open db
+    wr = sqlite.query db "SELECT id, title, COALESCE(author,''), COALESCE(series,''), series_index, year, pages, COALESCE(description,'') FROM works WHERE id = $work_id;"
+    if not wr.is_empty and wr[0].length >= 8
+      t = _unesc wr[0][1]
+      sum.title = t
+      sum.author = _unesc wr[0][2]
+      sum.series = _unesc wr[0][3]
+      sum.series_index = _to_i64 wr[0][4]
+      sum.year = _to_i64 wr[0][5]
+      pages = _to_i64 wr[0][6]
+      desc = _unesc wr[0][7]
+      sum.cover_hue = models.hue_of t
+
+    ar = sqlite.query db "SELECT id, work_id, kind, format, path, size_bytes, duration_secs, origin FROM assets WHERE work_id = $work_id ORDER BY kind DESC, id ASC;"
+    for row in ar
+      if row.length >= 8
+        aid = _to_i64 row[0]
+        akind = row[2]
+        aorig = row[7]
+        if akind == "ebook"
+          sum.has_ebook = true
+        elif akind == "audiobook"
+          sum.has_audiobook = true
+          if aorig == "generated"
+            sum.has_cast = true
+          else
+            sum.has_narration = true
+        mut trks: Array[models.Track] = []
+        tr = sqlite.query db "SELECT idx, title, duration_secs, url FROM tracks WHERE asset_id = $aid ORDER BY idx ASC;"
+        for trow in tr
+          if trow.length >= 4
+            trks.push (Track { index: _to_i64 trow[0], title: _unesc trow[1], duration_secs: _to_i64 trow[2], url: _unesc trow[3] })
+        assets.push (Asset {
+          id: aid, work_id: work_id, kind: akind, format: row[3], path: _unesc row[4],
+          size_bytes: _to_i64 row[5], duration_secs: _to_i64 row[6], origin: aorig, tracks: trks
+        })
+
+    pr = sqlite.query db "SELECT chapter, sentence, track, seconds, fraction_pct FROM positions WHERE work_id = $work_id;"
+    if not pr.is_empty and pr[0].length >= 5
+      pos = Position {
+        chapter: _to_i64 pr[0][0], sentence: _to_i64 pr[0][1],
+        track: _to_i64 pr[0][2], seconds: _to_i64 pr[0][3], fraction_pct: _to_i64 pr[0][4]
+      }
+      sum.progress_pct = pos.fraction_pct
+
+    cr = sqlite.query db "SELECT id, name, description, voice, is_narrator FROM cast_members WHERE work_id = $work_id ORDER BY is_narrator DESC, id ASC;"
+    for crow in cr
+      if crow.length >= 5
+        cast.push (CastMember {
+          id: _to_i64 crow[0], name: _unesc crow[1], description: _unesc crow[2],
+          voice: _unesc crow[3], is_narrator: _to_bool crow[4]
+        })
+
+    sr = sqlite.query db "SELECT chapter, sentence, track, start_sec, end_sec FROM sync_spans WHERE work_id = $work_id ORDER BY chapter ASC, sentence ASC;"
+    for srow in sr
+      if srow.length >= 5
+        spans.push (SyncSpan {
+          chapter: _to_i64 srow[0], sentence: _to_i64 srow[1],
+          track: _to_i64 srow[2], start_sec: _to_i64 srow[3], end_sec: _to_i64 srow[4]
+        })
+    if not spans.is_empty
+      sum.has_sync = true
+
+  WorkDetail {
+    summary: sum, description: desc, pages: pages, subjects: ["Classic", "Literature"],
+    assets: assets, position: pos, cast: cast, sync_spans: spans
+  }
+
+def save_position db:sqlite.Db work_id:i64 pos:models.Position -> ()
+  if not (sqlite.is_open db)
+    return ()
+  sql = "INSERT INTO positions (work_id, chapter, sentence, track, seconds, fraction_pct) VALUES ($work_id, ${pos.chapter}, ${pos.sentence}, ${pos.track}, ${pos.seconds}, ${pos.fraction_pct}) ON CONFLICT(work_id) DO UPDATE SET chapter=excluded.chapter, sentence=excluded.sentence, track=excluded.track, seconds=excluded.seconds, fraction_pct=excluded.fraction_pct;"
+  _ = sqlite.exec db sql
+
+def upsert_work_and_asset db:sqlite.Db title:String author:String year:i64 desc:String kind:String fmt:String fpath:String size_bytes:i64 dur_secs:i64 origin:String -> i64
+  if not (sqlite.is_open db)
+    return 0
+  mk = models.match_key title author
+  existing = sqlite.query db "SELECT id FROM works WHERE match_key = ${sqlite.sql_quote mk} LIMIT 1;"
+  mut wid: i64 = 0
+  if existing.is_empty
+    _ = sqlite.exec db "INSERT INTO works (title, author, year, description, match_key) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, $year, ${sqlite.sql_quote (_esc desc)}, ${sqlite.sql_quote mk});"
+    r2 = sqlite.query db "SELECT last_insert_rowid();"
+    if not r2.is_empty
+      wid = _to_i64 r2[0][0]
+  else
+    wid = _to_i64 existing[0][0]
+
+  a_ex = sqlite.query db "SELECT id FROM assets WHERE path = ${sqlite.sql_quote (_esc fpath)};"
+  if a_ex.is_empty
+    _ = sqlite.exec db "INSERT INTO assets (work_id, kind, format, path, size_bytes, duration_secs, origin) VALUES ($wid, ${sqlite.sql_quote kind}, ${sqlite.sql_quote fmt}, ${sqlite.sql_quote (_esc fpath)}, $size_bytes, $dur_secs, ${sqlite.sql_quote origin});"
+  wid
+
+def list_jobs db:sqlite.Db -> Array[models.JobItem]
+  mut out: Array[models.JobItem] = []
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, kind, work_id, work_title, status, progress_pct, message FROM jobs ORDER BY id DESC;"
+  for r in rows
+    if r.length >= 7
+      out.push (JobItem {
+        id: _to_i64 r[0], kind: r[1], work_id: _to_i64 r[2], work_title: _unesc r[3],
+        status: r[4], progress_pct: _to_i64 r[5], message: _unesc r[6]
+      })
+  out
+
+def add_job db:sqlite.Db kind:String work_id:i64 work_title:String status:String pct:i64 msg:String -> i64
+  if not (sqlite.is_open db)
+    return 0
+  _ = sqlite.exec db "INSERT INTO jobs (kind, work_id, work_title, status, progress_pct, message) VALUES (${sqlite.sql_quote kind}, $work_id, ${sqlite.sql_quote (_esc work_title)}, ${sqlite.sql_quote status}, $pct, ${sqlite.sql_quote (_esc msg)});"
+  r = sqlite.query db "SELECT last_insert_rowid();"
+  if r.is_empty
+    return 0
+  _to_i64 r[0][0]
+
+def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
+  mut out: Array[models.DownloadItem] = []
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, name, kind, source, state, progress_pct, size_bytes, error_msg FROM downloads ORDER BY rowid DESC;"
+  for r in rows
+    if r.length >= 8
+      out.push (DownloadItem {
+        id: r[0], name: _unesc r[1], kind: r[2], source: r[3], state: r[4],
+        progress_pct: _to_i64 r[5], size_bytes: _to_i64 r[6], error_msg: _unesc r[7]
+      })
+  out
+
+def add_download db:sqlite.Db id:String name:String kind:String source:String state:String pct:i64 size_bytes:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "INSERT OR REPLACE INTO downloads (id, name, kind, source, state, progress_pct, size_bytes, error_msg) VALUES (${sqlite.sql_quote id}, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote kind}, ${sqlite.sql_quote source}, ${sqlite.sql_quote state}, $pct, $size_bytes, '');"
+
+def delete_download db:sqlite.Db id:String -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM downloads WHERE id = ${sqlite.sql_quote id};"
+
+def save_sync_spans db:sqlite.Db work_id:i64 spans:Array[models.SyncSpan] -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM sync_spans WHERE work_id = $work_id;"
+  for sp in spans
+    _ = sqlite.exec db "INSERT INTO sync_spans (work_id, chapter, sentence, track, start_sec, end_sec) VALUES ($work_id, ${sp.chapter}, ${sp.sentence}, ${sp.track}, ${sp.start_sec}, ${sp.end_sec});"
+
+def update_work_meta db:sqlite.Db work_id:i64 title:String author:String -> ()
+  if not (sqlite.is_open db)
+    return ()
+  if not title.trim.is_empty
+    _ = sqlite.exec db "UPDATE works SET title = ${sqlite.sql_quote (_esc title.trim)} WHERE id = $work_id;"
+  if not author.trim.is_empty
+    _ = sqlite.exec db "UPDATE works SET author = ${sqlite.sql_quote (_esc author.trim)} WHERE id = $work_id;"
+
+def list_shows db:sqlite.Db -> Array[models.PodcastShow]
+  mut out: Array[models.PodcastShow] = []
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT s.id, s.title, s.author, s.category, s.feed_url, s.auto_ad_skip, (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id) FROM shows s ORDER BY s.id ASC;"
+  for r in rows
+    if r.length >= 7
+      title = _unesc r[1]
+      out.push (PodcastShow {
+        id: _to_i64 r[0], title: title, author: _unesc r[2], category: _unesc r[3],
+        feed_url: _unesc r[4], episode_count: _to_i64 r[6], auto_ad_skip: _to_bool r[5],
+        cover_hue: models.hue_of title
+      })
+  out
+
+def add_show db:sqlite.Db title:String author:String category:String feed_url:String -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
+
+def list_episodes db:sqlite.Db -> Array[models.PodcastEpisode]
+  mut out: Array[models.PodcastEpisode] = []
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT e.id, e.show_id, s.title, e.title, e.published, e.duration_secs, e.progress_secs, e.has_ad_scan, e.ad_segments, e.summary FROM episodes e JOIN shows s ON s.id=e.show_id ORDER BY e.id ASC;"
+  for r in rows
+    if r.length >= 10
+      out.push (PodcastEpisode {
+        id: _to_i64 r[0], show_id: _to_i64 r[1], show_title: _unesc r[2],
+        title: _unesc r[3], published: r[4], duration_secs: _to_i64 r[5],
+        progress_secs: _to_i64 r[6], has_ad_scan: _to_bool r[7],
+        ad_segments: _to_i64 r[8], summary: _unesc r[9]
+      })
+  out
+
+def seed_starter_library db:sqlite.Db -> ()
+  if not (sqlite.is_open db)
+    return ()
+  cnt_r = sqlite.query db "SELECT COUNT(*) FROM works;"
+  if not cnt_r.is_empty and (_to_i64 cnt_r[0][0]) > 0
+    return ()
+
+  _ = sqlite.exec db "BEGIN TRANSACTION;"
+
+  ## 1. Moby-Dick (Synced Ebook + Audiobook + Full Cast)
+  w1 = upsert_work_and_asset db "Moby-Dick; or, The Whale" "Herman Melville" 1851 "The voyage of the whaling ship Pequod and Captain Ahab's obsessive pursuit of the white whale." "ebook" "epub" "starter://moby-dick.epub" 1240000 0 "scan"
+  _ = upsert_work_and_asset db "Moby-Dick; or, The Whale" "Herman Melville" 1851 "" "audiobook" "m4b" "starter://moby-dick.m4b" 418000000 84200 "scan"
+  _ = upsert_work_and_asset db "Moby-Dick; or, The Whale" "Herman Melville" 1851 "" "audiobook" "opus" "starter://moby-dick-cast" 295000000 79400 "generated"
+  _ = sqlite.exec db "UPDATE works SET pages=635 WHERE id=$w1;"
+  save_position db w1 (Position { chapter: 0, sentence: 2, track: 0, seconds: 19, fraction_pct: 38 })
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($w1, 'Ishmael (Narrator)', 'Thoughtful New England sailor with measured cadence', 'qwen3-ishmael', 1);"
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($w1, 'Captain Ahab', 'Gravelly, commanding sea captain', 'qwen3-ahab', 0);"
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($w1, 'Queequeg', 'Calm, resonant South Seas harpooneer', 'qwen3-queequeg', 0);"
+  mut si: i64 = 0
+  while si < 12
+    st = si * 7
+    en = st + 6
+    _ = sqlite.exec db "INSERT INTO sync_spans (work_id, chapter, sentence, track, start_sec, end_sec) VALUES ($w1, 0, $si, 0, $st, $en);"
+    si += 1
+
+  ## 2. Pride and Prejudice (Synced Ebook + Audiobook)
+  w2 = upsert_work_and_asset db "Pride and Prejudice" "Jane Austen" 1813 "Elizabeth Bennet navigates manners, upbringing, morality, and marriage in Regency England." "ebook" "epub" "starter://pride-and-prejudice.epub" 760000 0 "scan"
+  _ = upsert_work_and_asset db "Pride and Prejudice" "Jane Austen" 1813 "" "audiobook" "mp3" "starter://pride-and-prejudice-mp3" 264000000 41200 "scan"
+  _ = sqlite.exec db "UPDATE works SET pages=432 WHERE id=$w2;"
+  save_position db w2 (Position { chapter: 0, sentence: 1, track: 0, seconds: 8, fraction_pct: 64 })
+  si = 0
+  while si < 10
+    st = si * 6
+    en = st + 5
+    _ = sqlite.exec db "INSERT INTO sync_spans (work_id, chapter, sentence, track, start_sec, end_sec) VALUES ($w2, 0, $si, 0, $st, $en);"
+    si += 1
+
+  ## 3. Frankenstein (Ebook + AI Full Cast)
+  w3 = upsert_work_and_asset db "Frankenstein" "Mary Shelley" 1818 "Victor Frankenstein creates a sapient creature in an unorthodox scientific experiment." "ebook" "epub" "starter://frankenstein.epub" 540000 0 "scan"
+  _ = upsert_work_and_asset db "Frankenstein" "Mary Shelley" 1818 "" "audiobook" "opus" "starter://frankenstein-cast" 142000000 28900 "generated"
+  _ = sqlite.exec db "UPDATE works SET pages=280 WHERE id=$w3;"
+  save_position db w3 (Position { chapter: 0, sentence: 0, track: 0, seconds: 0, fraction_pct: 14 })
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($w3, 'Robert Walton', 'Earnest Arctic explorer writing home', 'qwen3-walton', 1);"
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($w3, 'Victor Frankenstein', 'Feverish, intense young natural philosopher', 'qwen3-victor', 0);"
+
+  ## 4. The Odyssey (Ebook + LibriVox Audiobook)
+  w4 = upsert_work_and_asset db "The Odyssey" "Homer" 1899 "Odysseus' ten-year journey home to Ithaca after the fall of Troy." "ebook" "epub" "starter://odyssey.epub" 890000 0 "scan"
+  _ = upsert_work_and_asset db "The Odyssey" "Homer" 1899 "" "audiobook" "m4b" "starter://odyssey.m4b" 312000000 52400 "scan"
+  _ = sqlite.exec db "UPDATE works SET pages=541 WHERE id=$w4;"
+  si = 0
+  while si < 8
+    st = si * 8
+    en = st + 7
+    _ = sqlite.exec db "INSERT INTO sync_spans (work_id, chapter, sentence, track, start_sec, end_sec) VALUES ($w4, 0, $si, 0, $st, $en);"
+    si += 1
+
+  ## 5. Meditations (Ebook)
+  w5 = upsert_work_and_asset db "Meditations" "Marcus Aurelius" 180 "Personal writings of the Roman Emperor on Stoic philosophy and self-discipline." "ebook" "epub" "starter://meditations.epub" 410000 0 "scan"
+  _ = sqlite.exec db "UPDATE works SET pages=254 WHERE id=$w5;"
+
+  ## 6. The War of the Worlds (Audiobook only)
+  _ = upsert_work_and_asset db "The War of the Worlds" "H. G. Wells" 1898 "Martian tripods invade Victorian England." "audiobook" "m4b" "starter://war-of-the-worlds.m4b" 198000000 23400 "scan"
+
+  ## Seed background jobs & downloads
+  _ = add_job db "sync" w2 "Pride and Prejudice" "done" 100 "Aligned 2,840 sentences with 14 MP3 tracks"
+  _ = add_job db "full_cast" w3 "Frankenstein" "running" 68 "Recording Chapter 9 dialogue (Victor & Creature)"
+  add_download db "dl-1" "The Count of Monte Cristo (Standard Ebooks)" "ebook" "Standard Ebooks" "imported" 100 1840000
+  add_download db "dl-2" "Great Expectations (LibriVox)" "audiobook" "LibriVox" "downloading" 54 340000000
+
+  ## Seed Podcasts & Episodes
+  add_show db "In Our Time" "BBC Radio 4" "History & Ideas" "https://podcasts.files.bbci.co.uk/b006qykl.rss"
+  add_show db "Acquired" "Ben Gilbert & David Rosenthal" "Technology" "https://feeds.transistor.fm/acquired"
+  add_show db "The Rest Is History" "Tom Holland & Dominic Sandbrook" "History" "https://feeds.megaphone.fm/GLT4787413333"
+  _ = sqlite.exec db "INSERT OR IGNORE INTO episodes (id, show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES (1, 1, 'The Library of Alexandria', 'Today', 2760, 840, 1, 0, 'Melvyn Bragg and guests discuss the scholars, scrolls and legacy of the ancient world''s greatest library.');"
+  _ = sqlite.exec db "INSERT OR IGNORE INTO episodes (id, show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES (2, 2, 'TSMC: The Foundry That Powers Everything', 'Yesterday', 14200, 3120, 1, 4, 'Morris Chang''s vision and how Taiwan Semiconductor reshaped modern computing. 4 sponsor segments auto-skipped.');"
+  _ = sqlite.exec db "INSERT OR IGNORE INTO episodes (id, show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES (3, 3, 'The Fall of Constantinople, 1453', 'Tuesday', 3640, 0, 1, 2, 'Siege warfare, Mehmed II, and the final days of Byzantium.');"
+  _ = sqlite.exec db "COMMIT;"

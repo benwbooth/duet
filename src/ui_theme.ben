@@ -1,0 +1,121 @@
+## Duet visual theme tokens (Lamp-lit Study Dark & Cream Paper Light + Hearth Liquid Glass).
+import ui
+
+struct DuetTheme
+  dark: bool
+  window_bg: Color
+  sidebar_bg: Color
+  toolbar_bg: Color
+  card_bg: Color
+  surface_2: Color
+  border: Color
+  fg: Color
+  fg_muted: Color
+  accent: Color
+  accent_soft: Color
+  accent_fg: Color
+  good: Color
+  good_soft: Color
+  now_bg: Color
+  ai_bg: Color
+  ai_fg: Color
+
+def dark -> DuetTheme
+  DuetTheme {
+    dark: true,
+    window_bg: ui.rgb 21 18 15,
+    sidebar_bg: ui.rgb 27 23 19,
+    toolbar_bg: ui.rgb 24 20 17,
+    card_bg: ui.rgb 33 28 23,
+    surface_2: ui.rgb 44 38 32,
+    border: ui.rgb 58 49 41,
+    fg: ui.rgb 239 230 218,
+    fg_muted: ui.rgb 165 151 138,
+    accent: ui.rgb 227 162 106,
+    accent_soft: ui.rgb 58 42 29,
+    accent_fg: ui.rgb 29 20 13,
+    good: ui.rgb 124 196 151,
+    good_soft: ui.rgb 31 51 39,
+    now_bg: ui.rgb 77 60 20,
+    ai_bg: ui.rgb 48 36 58,
+    ai_fg: ui.rgb 208 175 235
+  }
+
+def light -> DuetTheme
+  DuetTheme {
+    dark: false,
+    window_bg: ui.rgb 247 242 234,
+    sidebar_bg: ui.rgb 239 231 218,
+    toolbar_bg: ui.rgb 244 237 226,
+    card_bg: ui.rgb 255 252 247,
+    surface_2: ui.rgb 242 233 220,
+    border: ui.rgb 220 208 190,
+    fg: ui.rgb 42 35 29,
+    fg_muted: ui.rgb 118 106 94,
+    accent: ui.rgb 156 90 44,
+    accent_soft: ui.rgb 242 224 204,
+    accent_fg: ui.rgb 255 250 243,
+    good: ui.rgb 52 118 76,
+    good_soft: ui.rgb 218 238 223,
+    now_bg: ui.rgb 252 226 155,
+    ai_bg: ui.rgb 236 225 248,
+    ai_fg: ui.rgb 112 66 156
+  }
+
+def for_mode is_dark:bool -> DuetTheme
+  if is_dark
+    return dark
+  light
+
+def ui_theme_for is_dark:bool -> Theme
+  if is_dark
+    mut th = ui.hearth_dark
+    th.bg = ui.rgb 21 18 15
+    th.surface = ui.rgb 33 28 23
+    th.panel = ui.rgb 44 38 32
+    th.accent = ui.rgb 227 162 106
+    th.text = ui.rgb 239 230 218
+    th.muted = ui.rgb 165 151 138
+    th.border = ui.rgb 58 49 41
+    return th
+  mut lth = ui.hearth_light
+  lth.bg = ui.rgb 247 242 234
+  lth.surface = ui.rgb 255 252 247
+  lth.panel = ui.rgb 242 233 220
+  lth.accent = ui.rgb 156 90 44
+  lth.text = ui.rgb 42 35 29
+  lth.muted = ui.rgb 118 106 94
+  lth.border = ui.rgb 220 208 190
+  lth
+
+## Generates rich book-cloth cover colors from title hue (matching Duet's `.cover.placeholder`).
+def cover_bg hue:i64 -> Color
+  h = hue % 360
+  if h < 45
+    return ui.rgb 112 64 42
+  if h < 90
+    return ui.rgb 98 78 38
+  if h < 135
+    return ui.rgb 52 88 58
+  if h < 180
+    return ui.rgb 42 86 92
+  if h < 225
+    return ui.rgb 46 72 110
+  if h < 270
+    return ui.rgb 68 58 106
+  if h < 315
+    return ui.rgb 98 54 84
+  ui.rgb 108 50 56
+
+def cover_spine hue:i64 -> Color
+  c = cover_bg hue
+  mut r = c.r - 22
+  mut g = c.g - 22
+  mut b = c.b - 22
+  if r < 12
+    r = 12
+  if g < 12
+    g = 12
+  if b < 12
+    b = 12
+  ui.rgb r g b
