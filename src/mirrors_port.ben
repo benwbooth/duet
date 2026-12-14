@@ -1,0 +1,37 @@
+## Auto-ported from crates/server/src/mirrors.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Compiled-in seed sets from Open SLUM and mirror failover ordering.
+import string
+
+## Compiled-in seed sets (SLUM's last report, ported from mirrors.rs:34-41).
+def ANNAS_ARCHIVE -> Array[String]
+  ["https://annas-archive.gl", "https://annas-archive.pk", "https://annas-archive.gd", "https://annas-archive.li"]
+
+def LIBGEN -> Array[String]
+  ["https://libgen.li", "https://libgen.bz", "https://libgen.vg", "https://libgen.la", "https://libgen.gl", "https://libgen.lc", "https://libgen.gs", "https://libgen.me", "https://libgen.pw"]
+
+def AUDIOBOOK_BAY -> Array[String]
+  ["https://audiobookbay.lu", "https://theaudiobookbay.se", "https://audiobookbay.fi", "https://audiobookbay.is"]
+
+def _strip_trailing_slashes s:String -> String
+  mut t = s.trim
+  while t.ends_with "/"
+    t = t[0:t.length - 1]
+  t
+
+def _contains arr:Array[String] v:String -> bool
+  for x in arr
+    if x == v
+      return true
+  false
+
+## The configured primary first, then the known set, de-duplicated and trailing-slash normalized (ported from mirrors.rs:60).
+def ordered configured:String known:Array[String] -> Array[String]
+  mut out: Array[String] = []
+  c0 = _strip_trailing_slashes configured
+  if not c0.is_empty
+    out.push c0
+  for k in known
+    ck = _strip_trailing_slashes k
+    if (not ck.is_empty) and (not (_contains out ck))
+      out.push ck
+  out

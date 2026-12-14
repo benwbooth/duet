@@ -1,0 +1,122 @@
+## Auto-ported from crates/common/src/reading.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Shared reading/listening logic: edition picking and SyncIndex lookup/estimation.
+import string
+
+## Ebook formats the server renders as chapters (ported from reading.rs:11).
+def READABLE -> Array[String]
+  ["epub", "txt", "md", "html", "htm", "xhtml", "transcript"]
+
+def readable fmt:String -> bool
+  for f in READABLE
+    if f == fmt
+      return true
+  false
+
+## Picks best ebook index from parallel arrays of (kind, format, origin):
+## original readable first, then generated readable, then PDF, then any ebook.
+def pick_ebook_index kinds:Array[String] formats:Array[String] origins:Array[String] -> i64
+  mut i: i64 = 0
+  while i < kinds.length
+    if kinds[i] == "ebook" and (readable formats[i]) and origins[i] != "generated"
+      return i
+    i += 1
+  i = 0
+  while i < kinds.length
+    if kinds[i] == "ebook" and (readable formats[i])
+      return i
+    i += 1
+  i = 0
+  while i < kinds.length
+    if kinds[i] == "ebook" and formats[i] == "pdf"
+      return i
+    i += 1
+  i = 0
+  while i < kinds.length
+    if kinds[i] == "ebook"
+      return i
+    i += 1
+  -1
+
+## Picks best audiobook index: original before generated.
+def pick_audio_index kinds:Array[String] origins:Array[String] -> i64
+  mut i: i64 = 0
+  while i < kinds.length
+    if kinds[i] == "audiobook" and origins[i] != "generated"
+      return i
+    i += 1
+  i = 0
+  while i < kinds.length
+    if kinds[i] == "audiobook"
+      return i
+    i += 1
+  -1
+
+## SyncIndex entry (ported from reading.rs:38).
+struct SyncEntry
+  chapter: i64
+  sentence: i64
+  track: i64
+  start_sec: i64
+  end_sec: i64
+
+struct SyncIndex
+  by_time: Array[SyncEntry]
+
+def sync_index_new entries:Array[SyncEntry] -> SyncIndex
+  SyncIndex { by_time: entries }
+
+def sync_index_has_chapter idx:SyncIndex chapter:i64 -> bool
+  for sp in idx.by_time
+    if sp.chapter == chapter
+      return true
+  false
+
+def sync_index_is_empty idx:SyncIndex -> bool
+  idx.by_time.is_empty
+
+## Looks up the active sentence at (track, sec) with +2s tail tolerance (ported from reading.rs:68).
+def sync_index_at idx:SyncIndex track:i64 sec:i64 -> i64
+  mut best: i64 = -1
+  for sp in idx.by_time
+    if sp.track == track and sec >= sp.start_sec and sec <= (sp.end_sec + 2)
+      best = sp.sentence
+  best
+
+## Looks up the active sentence within a specific chapter at `sec`.
+def sync_index_at_chapter idx:SyncIndex chapter:i64 sec:i64 -> i64
+  mut best: i64 = -1
+  for sp in idx.by_time
+    if sp.chapter == chapter and sec >= sp.start_sec and sec <= sp.end_sec
+      return sp.sentence
+    if sp.chapter == chapter and sec >= sp.start_sec
+      best = sp.sentence
+  best
+
+## Estimates start time (in seconds) for a sentence in a chapter using surrounding synced spans (ported from reading.rs:78).
+def sync_index_estimate idx:SyncIndex chapter:i64 sentence:i64 -> i64
+  mut has_before = false
+  mut b_sent: i64 = 0
+  mut b_sec: i64 = 0
+  mut has_after = false
+  mut a_sent: i64 = 0
+  mut a_sec: i64 = 0
+  for sp in idx.by_time
+    if sp.chapter == chapter
+      if sp.sentence <= sentence and ((not has_before) or sp.sentence > b_sent)
+        has_before = true
+        b_sent = sp.sentence
+        b_sec = sp.start_sec
+      if sp.sentence >= sentence and ((not has_after) or sp.sentence < a_sent)
+        has_after = true
+        a_sent = sp.sentence
+        a_sec = sp.start_sec
+  if has_before and has_after and a_sent > b_sent
+    return b_sec + ((a_sec - b_sec) * (sentence - b_sent)) / (a_sent - b_sent)
+  if has_before
+    return b_sec + (sentence - b_sent) * 5
+  if has_after
+    est = a_sec - (a_sent - sentence) * 5
+    if est < 0
+      return 0
+    return est
+  sentence * 5

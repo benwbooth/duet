@@ -15,7 +15,7 @@ struct HttpClientResp
 
 def _libc sym:String -> i64
   unsafe
-    h = ffi.dlopen ""
+    h = ffi.dlopen "libc.so.6"
     ffi.dlsym h sym
 
 def _i32_sext v:i64 -> i64
@@ -121,7 +121,7 @@ def http_request host:String port:i64 method:String path:String body:String="" -
   if not lines.is_empty
     words = lines[0].split " "
     if words.length >= 2
-      status = words[1].to_i64 ?? 0
+      status = string.parse_i64 words[1] 0
   HttpClientResp { ok: status >= 200 and status < 400, status: status, body: rbody, err: "" }
 
 def fetch_version host:String port:i64 -> HttpClientResp

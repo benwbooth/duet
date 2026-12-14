@@ -203,7 +203,7 @@ def test_client_manifest_and_http host_port:String -> i64
     host = parts[0]
     mut port: i64 = 8484
     if parts.length >= 2
-      port = parts[1].to_i64 ?? 8484
+      port = string.parse_i64 parts[1] 8484
     r1 = client.fetch_version host port
     r2 = client.fetch_library host port
     r3 = client.fetch_work host port 1
@@ -509,6 +509,21 @@ def test_http_client_live base_url:String -> i64
   0
 
 def run_self_test suite:String -> i64
+  if suite == "all"
+    mut rc: i64 = 0
+    rc += test_sentence_splitter
+    rc += test_sync_index_editions
+    rc += test_podcast_shows_models
+    rc += test_library_scanner_db
+    rc += test_audio_align_cast
+    rc += test_indexers_qbit_vpn
+    rc += test_web_spa_bundle
+    rc += test_ui_interactive
+    rc += test_client_manifest_and_http ""
+    if rc == 0
+      print "PASS all: 9/9 self-test suites passed"
+      return 0
+    return 1
   if suite == "sentence_splitter"
     return test_sentence_splitter
   elif suite == "sync_index_editions"

@@ -1,0 +1,242 @@
+## Auto-ported from crates/common/src/text.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Sentence segmentation & title normalization shared by the chapter renderer, aligner, and full-cast pipeline.
+import string
+
+## Bumped whenever `sentences` splits differently, so data numbered by sentence is renumbered once.
+def SEGMENTATION_VERSION -> i64
+  2
+
+def _is_ws b:i64 -> bool
+  b == 32 or b == 9 or b == 10 or b == 13
+
+def _is_alpha b:i64 -> bool
+  (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
+
+def _is_upper b:i64 -> bool
+  b >= 65 and b <= 90
+
+def _is_lower b:i64 -> bool
+  b >= 97 and b <= 122
+
+def _is_digit b:i64 -> bool
+  b >= 48 and b <= 57
+
+def _is_alnum b:i64 -> bool
+  _is_alpha b or _is_digit b
+
+def _to_lower s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b >= 65 and b <= 90
+      out += str_from_byte (b + 32)
+    else
+      out += str_from_byte b
+    i += 1
+  out
+
+def _is_sentence_end b:i64 -> bool
+  b == 46 or b == 33 or b == 63
+
+def _is_closing_punct b:i64 -> bool
+  b == 46 or b == 33 or b == 63 or b == 34 or b == 39 or b == 41 or b == 93
+
+def _trim_start_non_alnum s:String -> String
+  mut i: i64 = 0
+  while i < s.length
+    if _is_alnum (str_byte_at s i)
+      break
+    i += 1
+  s[i:]
+
+def _trim_end_non_alnum s:String -> String
+  mut j = s.length
+  while j > 0
+    if _is_alnum (str_byte_at s (j - 1))
+      break
+    j -= 1
+  s[0:j]
+
+def _contains_str arr:Array[String] needle:String -> bool
+  for x in arr
+    if x == needle
+      return true
+  false
+
+def _is_all_caps s:String -> bool
+  mut alpha_cnt: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    if _is_lower b
+      return false
+    if _is_alpha b
+      alpha_cnt += 1
+    i += 1
+  alpha_cnt > 1
+
+def _is_roman s:String -> bool
+  if s.is_empty or s == "I"
+    return false
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    if b != 73 and b != 86 and b != 88 and b != 76 and b != 67 and b != 68 and b != 77
+      return false
+    i += 1
+  true
+
+## Whether the `.` right after `before` is an abbreviation's rather than the sentence's end,
+## given the word that follows it (ported from text.rs:54).
+def is_abbreviation before:String next_raw:String -> bool
+  if before.is_empty
+    return false
+  if _is_ws (str_byte_at before (before.length - 1))
+    return false
+  ## Extract last two whitespace-separated words from `before`
+  mut words: Array[String] = []
+  mut cur = ""
+  mut idx: i64 = 0
+  while idx < before.length
+    b = str_byte_at before idx
+    if _is_ws b
+      if not cur.is_empty
+        words.push cur
+        cur = ""
+    else
+      cur += str_from_byte b
+    idx += 1
+  if not cur.is_empty
+    words.push cur
+  if words.is_empty
+    return false
+  word = _trim_start_non_alnum words[words.length - 1]
+  mut prev = ""
+  if words.length >= 2
+    prev = _trim_start_non_alnum words[words.length - 2]
+  if word.is_empty
+    return false
+  lower = _to_lower word
+  next = _trim_start_non_alnum next_raw
+  mut next_capitalized = false
+  mut next_starts_digit = false
+  if not next.is_empty
+    nb = str_byte_at next 0
+    next_capitalized = _is_upper nb
+    next_starts_digit = _is_digit nb
+  next_all_caps = _is_all_caps next
+  word_all_caps = _is_all_caps word
+
+  TITLES = ["mr", "mrs", "ms", "messrs", "mme", "mlle", "dr", "prof", "rev", "fr", "hon", "capt", "col", "gen", "lt", "sgt", "cpl", "pvt", "maj", "adm", "cmdr", "cdr", "gov", "sen", "rep", "pres", "supt", "det", "insp", "mt", "ft"]
+  NUMBERED = ["no", "nos", "vol", "vols", "pp", "p", "fig", "figs", "ch", "sec", "op"]
+  OTHERS = ["dept", "depts", "inc", "ltd", "co", "corp", "bros", "assn", "univ", "jr", "sr", "esq", "etc", "vs", "cf", "approx", "est", "ave", "blvd", "rd", "hwy", "sq", "apt", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri", "sat", "sun", "min", "hr", "hrs", "oz", "lb", "lbs", "ft", "in", "yd", "mi", "mph", "gal", "qt", "pt", "doz"]
+
+  continues = (not next_capitalized) or (word_all_caps and next_all_caps)
+  if word.length == 1 and _is_upper (str_byte_at word 0)
+    return true
+  if _contains_str TITLES lower
+    return _is_upper (str_byte_at word 0)
+  if lower == "st"
+    street = (not prev.is_empty) and _is_upper (str_byte_at prev 0)
+    return (not street) or continues
+  if _contains_str NUMBERED lower
+    numeral = _trim_end_non_alnum next
+    return next_starts_digit or (_is_roman numeral)
+  if _contains_str OTHERS lower
+    return continues
+  if word.contains "."
+    parts = word.split "."
+    mut all_short = true
+    for p in parts
+      if p.is_empty or p.length > 2
+        all_short = false
+        break
+    if all_short
+      return continues
+  false
+
+## Splits `text` into deterministic sentences matching `crates/common/src/text.rs`.
+def split_sentences text:String -> Array[String]
+  mut out: Array[String] = []
+  n = text.length
+  mut start: i64 = -1
+  mut i: i64 = 0
+  while i < n
+    b = str_byte_at text i
+    if start < 0
+      if _is_ws b
+        i += 1
+        continue
+      start = i
+    if _is_sentence_end b
+      mut j = i + 1
+      while j < n and _is_closing_punct (str_byte_at text j)
+        j += 1
+      spaced_ellipsis = (b == 46) and (j < n) and (str_byte_at text j == 32) and ((j + 1) < n) and (str_byte_at text (j + 1) == 46)
+      at_break = ((j >= n) or _is_ws (str_byte_at text j)) and (not spaced_ellipsis)
+      ## Look ahead to next non-whitespace word
+      mut k = j
+      while k < n and _is_ws (str_byte_at text k)
+        k += 1
+      mut continues = false
+      if k < n
+        continues = _is_lower (str_byte_at text k)
+      mut nw_end = k
+      while nw_end < n and (not _is_ws (str_byte_at text nw_end))
+        nw_end += 1
+      next_word = text[k:nw_end]
+      is_abbr = (b == 46) and (j == i + 1) and (is_abbreviation text[start:i] next_word)
+      if at_break and (not continues) and (not is_abbr)
+        seg = text[start:j].trim
+        if not seg.is_empty
+          out.push seg
+        start = -1
+        i = j
+        continue
+    elif b == 10 and (i + 1) < n and (str_byte_at text (i + 1) == 10)
+      seg = text[start:i].trim
+      if not seg.is_empty
+        out.push seg
+      start = -1
+    i += 1
+  if start >= 0
+    seg = text[start:n].trim
+    if not seg.is_empty
+      out.push seg
+  out
+
+## Lowercases, strips parentheticals/punctuation, collapses whitespace, and drops leading articles.
+def normalize s:String -> String
+  mut out = ""
+  mut prev_sp = true
+  mut in_paren: i64 = 0
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if b == 40 or b == 91
+      in_paren += 1
+    elif b == 41 or b == 93
+      if in_paren > 0
+        in_paren -= 1
+    elif in_paren == 0
+      mut c = b
+      if c >= 65 and c <= 90
+        c = c + 32
+      if _is_alnum c
+        out += str_from_byte c
+        prev_sp = false
+      elif not prev_sp
+        out += " "
+        prev_sp = true
+    i += 1
+  mut t = out.trim
+  if t.starts_with "the "
+    t = t[4:]
+  elif t.starts_with "a "
+    t = t[2:]
+  elif t.starts_with "an "
+    t = t[3:]
+  t.trim

@@ -1,0 +1,60 @@
+## Auto-ported from crates/server/src/dict.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Inflected English word base-form candidate generator for dictionary lookup.
+import string
+
+def _to_lower s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    if b >= 65 and b <= 90
+      out += str_from_byte (b + 32)
+    else
+      out += str_from_byte b
+    i += 1
+  out
+
+def _contains arr:Array[String] v:String -> bool
+  for x in arr
+    if x == v
+      return true
+  false
+
+def _try_suffix inout out:Array[String] w:String suffix:String replace:String -> ()
+  if w.ends_with suffix and w.length > suffix.length
+    stem = w[0:w.length - suffix.length]
+    cand = "$stem$replace"
+    if cand.length > 1 and (not (_contains out cand))
+      out.push cand
+    if replace.is_empty and stem.length > 2
+      b1 = str_byte_at stem (stem.length - 1)
+      b2 = str_byte_at stem (stem.length - 2)
+      if b1 == b2
+        short_s = stem[0:stem.length - 1]
+        if short_s.length > 1 and (not (_contains out short_s))
+          out.push short_s
+
+## The word, then the base forms it might be an inflection of (ported from dict.rs:15).
+## E.g., "Treading" -> ["treading", "tread"], "stopped" -> ["stopped", "stopp", "stop"], "hurried" -> ["hurried", "hurry", ...].
+def candidates word:String -> Array[String]
+  w = _to_lower word.trim
+  mut out: Array[String] = []
+  if w.is_empty
+    return out
+  out.push w
+  _try_suffix out w "ies" "y"
+  _try_suffix out w "ied" "y"
+  _try_suffix out w "ier" "y"
+  _try_suffix out w "iest" "y"
+  _try_suffix out w "ily" "y"
+  _try_suffix out w "es" ""
+  _try_suffix out w "s" ""
+  _try_suffix out w "ed" ""
+  _try_suffix out w "ed" "e"
+  _try_suffix out w "ing" ""
+  _try_suffix out w "ing" "e"
+  _try_suffix out w "er" ""
+  _try_suffix out w "est" ""
+  _try_suffix out w "ly" ""
+  _try_suffix out w "'s" ""
+  out

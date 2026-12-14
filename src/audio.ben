@@ -103,7 +103,7 @@ def stop inout eng:AudioEngine -> ()
     eng.mpv_ctx = 0
   if fs.path_exists eng.pid_file
     pid_s = ((fs.read_text eng.pid_file) ?? "").trim
-    pid = pid_s.to_i64 ?? 0
+    pid = string.parse_i64 pid_s 0
     if pid > 0
       _ = process.kill_pid pid 15
     _ = fs.remove_file eng.pid_file

@@ -1,8 +1,12 @@
 ## Duet pure-BenLang chapter layout, comic metadata, dictionary lookup, audio alignment, and full-cast speaker attribution.
+## Powered by ben-port v2 transpiled modules (dict_port, comic_port, resegment_port).
+import comic_port
+import dict_port
 import json
 import library
 import models
 from models import Asset, CastMember, SyncSpan, WorkDetail
+import resegment_port
 import string
 
 struct DictEntry
@@ -75,26 +79,11 @@ def define_word raw_word:String -> DictEntry
   w = _strip_punct raw_word
   if w.is_empty
     return DictEntry { word: "", pos: "unknown", definition: "Provide a word to look up its literary definition.", etymology: "" }
-  hit = _lookup_exact w
-  if not hit.definition.is_empty
-    return hit
-  ## Try simple English inflection stems (-s, -es, -ed, -ing)
-  if w.ends_with "s" and w.length > 3
-    s1 = _lookup_exact w[0:w.length - 1]
-    if not s1.definition.is_empty
-      return s1
-  if w.ends_with "es" and w.length > 4
-    s2 = _lookup_exact w[0:w.length - 2]
-    if not s2.definition.is_empty
-      return s2
-  if w.ends_with "ed" and w.length > 4
-    s3 = _lookup_exact w[0:w.length - 2]
-    if not s3.definition.is_empty
-      return s3
-  if w.ends_with "ing" and w.length > 5
-    s4 = _lookup_exact w[0:w.length - 3]
-    if not s4.definition.is_empty
-      return s4
+  ## Use ben-port v2 transpiled dict_port.candidates (crates/server/src/dict.rs) for full English inflection stemming
+  for cand in dict_port.candidates w
+    hit = _lookup_exact cand
+    if not hit.definition.is_empty
+      return hit
   DictEntry {
     word: w,
     pos: "lexical entry",
@@ -113,7 +102,7 @@ def dict_entry_json e:DictEntry -> String
 def detect_comic_info work:WorkDetail -> ComicInfo
   for a in work.assets
     fmt = models.to_lower a.format
-    if fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"
+    if comic_port.is_comic_format fmt
       tl = models.to_lower work.summary.title
       is_rtl = (tl.contains "manga") or (tl.contains "akira") or (tl.contains "vol.")
       mut pg = work.pages
@@ -124,6 +113,9 @@ def detect_comic_info work:WorkDetail -> ComicInfo
   if pg2 <= 0
     pg2 = 12
   ComicInfo { is_comic: false, format: "epub", pages: pg2, rtl: false, spread: false }
+
+def renumber_sentences old_sents:Array[String] new_sents:Array[String] -> resegment_port.Renumber
+  resegment_port.renumber old_sents new_sents
 
 def comic_info_json work:WorkDetail -> String
   ci = detect_comic_info work

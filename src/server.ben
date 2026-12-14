@@ -1,5 +1,8 @@
 ## Pure-BenLang HTTP/1.1 API & Web UI server for Duet (`--listen`, `--data-dir`, `--web-dir`).
+import activity_port
+from activity_port import ActivityTask
 import db
+import error_port
 import ffi
 import fs
 import indexers
@@ -118,7 +121,7 @@ def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
   if sz <= 0
     return true
   unsafe
-    h = ffi.dlopen ""
+    h = ffi.dlopen "libc.so.6"
     fn_fopen = ffi.dlsym h "fopen"
     fn_fread = ffi.dlsym h "fread"
     fn_fclose = ffi.dlsym h "fclose"
@@ -167,7 +170,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
     _ = _stream_disk_file cfd a.path (_mime_for_ext a.format)
     return true
   elif sub == "tracks" and parts.length >= 3
-    tidx = parts[2].to_i64 ?? 0
+    tidx = string.parse_i64 parts[2] 0
     mut tpath = ""
     if tidx >= 0 and tidx < a.tracks.length
       tpath = a.tracks[tidx].url
@@ -179,7 +182,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
     _ = _stream_disk_file cfd tpath (_mime_for_ext (_ext_of tpath))
     return true
   elif sub == "pages" and parts.length >= 3
-    pidx = parts[2].to_i64 ?? 0
+    pidx = string.parse_i64 parts[2] 0
     if (models.to_lower a.format) == "cbz" and (fs.path_exists a.path)
       pages = library.cbz_page_entries a.path
       if pidx >= 0 and pidx < pages.length
@@ -224,7 +227,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
     _ = net.net_write cfd (_http_format_response (_http_json 200 body))
     return true
   elif sub == "chapters" and parts.length >= 3
-    cidx = parts[2].to_i64 ?? 0
+    cidx = string.parse_i64 parts[2] 0
     wd = db.get_work_detail dbh a.work_id
     _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.chapter_layout_json wd cidx)))
     return true
@@ -307,7 +310,7 @@ def _parse_id_from_path path:String prefix:String -> i64
   parts = rest.split "/"
   if parts.is_empty
     return 0
-  parts[0].to_i64 ?? 0
+  string.parse_i64 parts[0] 0
 
 def _query_param query:String key:String -> String
   if query.is_empty
@@ -348,11 +351,11 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
     return SrvHttpResp { status: 200, content_type: "image/svg+xml; charset=utf-8", body: (_cover_svg wd) }
   elif sub == "position"
     if req.method == "PUT"
-      ch = ((json.get req.body "chapter") ?? "0").to_i64 ?? wd.position.chapter
-      se = ((json.get req.body "sentence") ?? "0").to_i64 ?? wd.position.sentence
-      tr = ((json.get req.body "track") ?? "0").to_i64 ?? wd.position.track
-      sc = ((json.get req.body "seconds") ?? "0").to_i64 ?? wd.position.seconds
-      fp = ((json.get req.body "fraction_pct") ?? "0").to_i64 ?? wd.position.fraction_pct
+      ch = string.parse_i64 ((json.get req.body "chapter") ?? "0") wd.position.chapter
+      se = string.parse_i64 ((json.get req.body "sentence") ?? "0") wd.position.sentence
+      tr = string.parse_i64 ((json.get req.body "track") ?? "0") wd.position.track
+      sc = string.parse_i64 ((json.get req.body "seconds") ?? "0") wd.position.seconds
+      fp = string.parse_i64 ((json.get req.body "fraction_pct") ?? "0") wd.position.fraction_pct
       np = Position { chapter: ch, sentence: se, track: tr, seconds: sc, fraction_pct: fp }
       db.save_position dbh wid np
       return _http_json 200 (json.obj [json.kv "ok" "true", json.kv_int "chapter" ch, json.kv_int "sentence" se, json.kv_int "seconds" sc, json.kv_int "fraction_pct" fp])
@@ -392,13 +395,13 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
       return _http_json 200 (json.arr citems)
     mut ch_idx: i64 = 0
     if parts.length >= 3
-      ch_idx = parts[2].to_i64 ?? 0
+      ch_idx = string.parse_i64 parts[2] 0
     return _http_json 200 (reader_api.chapter_layout_json wd ch_idx)
   elif sub == "transcript" and req.method == "POST"
     jid = db.add_job dbh "transcribe" wid wd.summary.title "done" 100 "Generated clean EPUB transcript from audiobook chapters"
     return _http_json 201 (json.obj [json.kv_int "job_id" jid, json.kv_int "work_id" wid, json.kv "status" "done"])
   elif sub == "merge" and req.method == "POST"
-    src_id = ((json.get req.body "source_id") ?? ((json.get req.body "from_id") ?? "0")).to_i64 ?? 0
+    src_id = string.parse_i64 ((json.get req.body "source_id") ?? ((json.get req.body "from_id") ?? "0")) 0
     ok_m = db.merge_works dbh wid src_id
     if not ok_m
       return _http_json 400 (json.obj [json.kv "error" "invalid merge work ids"])
@@ -476,7 +479,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
         s.reader_layout = rl
       rfs = (json.get req.body "reader_font_size") ?? ""
       if not rfs.is_empty
-        fs_v = rfs.to_i64 ?? s.reader_font_size
+        fs_v = string.parse_i64 rfs s.reader_font_size
         if fs_v >= 12 and fs_v <= 28
           s.reader_font_size = fs_v
       du = (json.get req.body "dark_ui") ?? ""
@@ -569,7 +572,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   elif path == "/api/jobs"
     if req.method == "POST"
       kind = (json.get req.body "kind") ?? "sync"
-      wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
+      wid = string.parse_i64 ((json.get req.body "work_id") ?? "1") 1
       wd = db.get_work_detail dbh wid
       jid = db.add_job dbh kind wid wd.summary.title "queued" 0 "Queued $kind job"
       return _http_json 201 (json.obj [json.kv_int "id" jid, json.kv "status" "queued"])
@@ -590,12 +593,15 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
     jobs = db.list_jobs dbh
     mut items: Array[String] = []
     for j in jobs
-      items.push (json.obj [
-        json.kv_int "id" j.id,
-        json.kv "kind" j.kind,
-        json.kv "title" j.work_title,
-        json.kv "status" j.status
-      ])
+      t = ActivityTask {
+        key: "job:${j.id}",
+        kind: j.kind,
+        title: j.work_title,
+        detail: j.message,
+        done: j.progress_pct,
+        total: 100
+      }
+      items.push (activity_port.activity_task_json t)
     return _http_json 200 (json.arr items)
   elif path == "/api/downloads"
     if req.method == "POST"
@@ -726,7 +732,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
     return _http_json 200 (json.arr items)
   elif path == "/api/assistant/ask" and req.method == "POST"
     q = (json.get req.body "question") ?? ""
-    wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
+    wid = string.parse_i64 ((json.get req.body "work_id") ?? "1") 1
     wd = db.get_work_detail dbh wid
     s = db.load_settings dbh
     excerpt = library.chapter_text_for wd wd.position.chapter
@@ -746,13 +752,18 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
       css = (fs.read_text css_p) ?? ""
       return SrvHttpResp { status: 200, content_type: "text/css; charset=utf-8", body: css }
     return SrvHttpResp { status: 200, content_type: "text/css; charset=utf-8", body: (web_bundle.generate_css) }
+  elif path == "/icon.svg"
+    return SrvHttpResp { status: 200, content_type: "image/svg+xml", body: (web_bundle.embedded_main_icon_svg) }
+  elif path == "/manifest.webmanifest"
+    return SrvHttpResp { status: 200, content_type: "application/manifest+json; charset=utf-8", body: (web_bundle.embedded_main_manifest) }
   elif not (path.starts_with "/api/")
     idx_p = "${web_dir}/index.html"
     if fs.path_exists idx_p
       html = (fs.read_text idx_p) ?? ""
       return _http_html 200 html
     return _http_html 200 (web_bundle.generate_index_html)
-  _http_json 404 (json.obj [json.kv "error" "not found"])
+  err = error_port.api_error_not_found path
+  _http_json err.status (error_port.api_error_json err)
 
 def parse_listen_addr addr:String -> Array[String]
   parts = addr.split ":"
@@ -767,7 +778,7 @@ def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
 
   hp = parse_listen_addr listen_addr
   host = hp[0]
-  port = hp[1].to_i64 ?? 8484
+  port = string.parse_i64 hp[1] 8484
   lres = net.net_listen host port
   if lres.is_err
     print "duet: failed to bind $listen_addr"

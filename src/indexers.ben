@@ -1,10 +1,12 @@
 ## Pure-BenLang HTTP/RSS/Torznab/Discover indexers, qBittorrent live probe, VPN/proxy probe, and OpenAI-compatible LLM client.
+## Mirror failover lists powered by ben-port v2 transpiled `mirrors_port` (crates/server/src/mirrors.rs).
 import env
 import ffi
 import fs
 import http_client
 from http_client import HttpResponse
 import json
+import mirrors_port
 import models
 from models import DuetSettings, SearchHit
 import string
@@ -61,7 +63,7 @@ def _curl_proxy_request method:String url:String body:String headers:Array[Strin
     lc = _open_libcurl
     if lc == 0
       return HttpResponse { status: 0, body: "", error: "libcurl.so.4 not available" }
-    libc = ffi.dlopen ""
+    libc = ffi.dlopen "libc.so.6"
     fn_global_init = ffi.dlsym lc "curl_global_init"
     fn_init = ffi.dlsym lc "curl_easy_init"
     fn_setopt = ffi.dlsym lc "curl_easy_setopt"
@@ -170,28 +172,17 @@ def _curl_proxy_request method:String url:String body:String headers:Array[Strin
 
 def _libc_sym sym:String -> i64
   unsafe
-    h = ffi.dlopen ""
+    h = ffi.dlopen "libc.so.6"
     ffi.dlsym h sym
 
 def file_size_bytes path:String -> i64
   if path.is_empty or (not (fs.path_exists path))
     return 0
-  unsafe
-    fn_fopen = _libc_sym "fopen"
-    fn_fseek = _libc_sym "fseek"
-    fn_ftell = _libc_sym "ftell"
-    fn_fclose = _libc_sym "fclose"
-    p = ffi.cstr path
-    m = ffi.cstr "rb"
-    f = ffi.call2 fn_fopen p m
-    if f == 0
-      return 0
-    _ = ffi.call3 fn_fseek f 0 2
-    sz = ffi.call1 fn_ftell f
-    _ = ffi.call1 fn_fclose f
-    if sz < 0
-      return 0
-    sz
+  sz = fs.file_size path
+  if sz > 0
+    return sz
+  raw = (fs.read_text path) ?? ""
+  raw.length
 
 def url_encode s:String -> String
   mut out = ""
@@ -344,8 +335,8 @@ def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit
         fmt = "pdf"
       elif tl.contains "cbz"
         fmt = "cbz"
-      sz = size_s.trim.to_i64 ?? 0
-      seeds = seed_s.trim.to_i64 ?? 0
+      sz = string.parse_i64 size_s.trim 0
+      seeds = string.parse_i64 seed_s.trim 0
       out.push (SearchHit {
         id: "tz-$idx",
         title: title,
@@ -368,10 +359,10 @@ def _parse_duration_str raw:String -> i64
   if t.contains ":"
     parts = t.split ":"
     if parts.length == 3
-      return (parts[0].to_i64 ?? 0) * 3600 + (parts[1].to_i64 ?? 0) * 60 + (parts[2].to_i64 ?? 0)
+      return (string.parse_i64 parts[0] 0) * 3600 + (string.parse_i64 parts[1] 0) * 60 + (string.parse_i64 parts[2] 0)
     if parts.length == 2
-      return (parts[0].to_i64 ?? 0) * 60 + (parts[1].to_i64 ?? 0)
-  v = t.to_i64 ?? 0
+      return (string.parse_i64 parts[0] 0) * 60 + (string.parse_i64 parts[1] 0)
+  v = string.parse_i64 t 0
   if v > 0
     return v
   1800
@@ -680,14 +671,19 @@ def qbit_status_json enabled:bool qbit_url:String -> String
   ]
 
 def annas_search_url base_url:String query:String -> String
-  mut base = base_url.trim
-  if base.is_empty
-    base = "https://annas-archive.org"
-  if base.ends_with "/"
-    base = base[0:base.length - 1]
+  ordered_m = mirrors_port.ordered base_url mirrors_port.ANNAS_ARCHIVE
+  mut base = "https://annas-archive.org"
+  if not ordered_m.is_empty
+    base = ordered_m[0]
   qt = query.trim
   q = string.replace qt " " "+"
   "${base}/search?q=$q"
+
+def _json_str_arr items:Array[String] -> String
+  mut q: Array[String] = []
+  for it in items
+    q.push (json.quote it)
+  json.arr q
 
 def mirrors_status_json s:DuetSettings -> String
   json.obj [
@@ -697,5 +693,8 @@ def mirrors_status_json s:DuetSettings -> String
     json.kv_bool "librivox" s.src_librivox,
     json.kv_bool "annas_archive" s.src_annas_archive,
     json.kv_bool "libgen" s.src_libgen,
-    json.kv_bool "audiobookbay" s.src_audiobookbay
+    json.kv_bool "audiobookbay" s.src_audiobookbay,
+    json.kv "annas_archive_mirrors" (_json_str_arr mirrors_port.ANNAS_ARCHIVE),
+    json.kv "libgen_mirrors" (_json_str_arr mirrors_port.LIBGEN),
+    json.kv "audiobookbay_mirrors" (_json_str_arr mirrors_port.AUDIOBOOK_BAY)
   ]

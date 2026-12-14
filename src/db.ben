@@ -20,7 +20,7 @@ def _unesc s:String -> String
   out
 
 def _to_i64 s:String fallback:i64=0 -> i64
-  s.trim.to_i64 ?? fallback
+  string.parse_i64 s.trim fallback
 
 def _to_bool s:String -> bool
   t = s.trim

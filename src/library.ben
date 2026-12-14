@@ -1,10 +1,14 @@
 ## Duet library scanner, real EPUB/HTML/TXT/MD/PDF/CBZ reader, live HTTP Discover, real downloads, cast extraction, and Daily Briefing.
+## Book format classification & edition target keys powered by ben-port v2 transpiled modules (book_port, editions_port).
+import book_port
 import db
+import editions_port
 import ffi
 import fs
 import indexers
 import models
 from models import Asset, BriefingSegment, CastMember, DuetSettings, SearchHit, WorkDetail
+import reading_port
 import sqlite
 import string
 
@@ -38,7 +42,7 @@ def _file_uri path:String -> String
   mut abs = path
   if not (abs.starts_with "/")
     unsafe
-      libc = ffi.dlopen ""
+      libc = ffi.dlopen "libc.so.6"
       fn_rp = ffi.dlsym libc "realpath"
       fn_cfree = ffi.dlsym libc "free"
       if fn_rp != 0
@@ -69,7 +73,13 @@ def _stem path:String -> String
   base
 
 def _is_ebook_ext ext:String -> bool
-  ext == "epub" or ext == "pdf" or ext == "txt" or ext == "md" or ext == "html" or ext == "htm" or ext == "cbz" or ext == "cbr" or ext == "cb7" or ext == "cbt" or ext == "mobi" or ext == "azw3"
+  (reading_port.readable ext) or ext == "pdf" or ext == "cbz" or ext == "cbr" or ext == "cb7" or ext == "cbt" or (book_port.is_convertible ext)
+
+def edition_download_key kind:String title:String url:String -> String
+  mh = editions_port.magnet_hash url
+  if not mh.is_empty
+    return editions_port.torrent_key mh
+  editions_port.direct_key kind title
 
 def _is_audio_ext ext:String -> bool
   ext == "m4b" or ext == "mp3" or ext == "m4a" or ext == "flac" or ext == "ogg" or ext == "opus" or ext == "wav"
@@ -91,7 +101,7 @@ def audio_duration_secs path:String size_bytes:i64 -> i64
     if ext == "wav" or ext == "flac"
       mut hdr_dur: i64 = 0
       unsafe
-        libc = ffi.dlopen ""
+        libc = ffi.dlopen "libc.so.6"
         fn_fopen = ffi.dlsym libc "fopen"
         fn_fread = ffi.dlsym libc "fread"
         fn_fclose = ffi.dlsym libc "fclose"
@@ -142,8 +152,9 @@ def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
     if name.starts_with "."
       continue
     full = "$dir/$name"
-    if fs_is_dir full
-      sub = fs.list_dir full
+    sub = fs.list_dir full
+    is_dir_p = (fs_is_dir full) or ((not sub.is_empty) and (not (sub.length == 1 and sub[0] == full)))
+    if is_dir_p
       mut audio_files: Array[String] = []
       mut total_sz: i64 = 0
       mut total_dur: i64 = 0
@@ -301,7 +312,7 @@ def zip_extract_entry_to_file zip_path:String entry:String dst_path:String -> bo
     la = _open_libarchive
     if la == 0
       return false
-    libc = ffi.dlopen ""
+    libc = ffi.dlopen "libc.so.6"
     fn_new = ffi.dlsym la "archive_read_new"
     fn_filt = ffi.dlsym la "archive_read_support_filter_all"
     fn_fmt = ffi.dlsym la "archive_read_support_format_all"
@@ -368,7 +379,7 @@ def _zip_read_entry zip_path:String entry:String -> String
     la = _open_libarchive
     if la == 0
       return ""
-    libc = ffi.dlopen ""
+    libc = ffi.dlopen "libc.so.6"
     fn_new = ffi.dlsym la "archive_read_new"
     fn_filt = ffi.dlsym la "archive_read_support_filter_all"
     fn_fmt = ffi.dlsym la "archive_read_support_format_all"

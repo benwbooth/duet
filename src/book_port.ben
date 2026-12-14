@@ -1,0 +1,46 @@
+## Auto-ported from crates/server/src/book.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Book format classification, convertible formats, HTML block elements, and converted EPUB path helper.
+import fs
+import string
+
+## Formats Calibre's ebook-convert turns into EPUB (ported from book.rs:29).
+def CONVERTIBLE -> Array[String]
+  ["mobi", "azw", "azw3", "azw4", "prc", "pdb", "fb2", "fbz", "docx", "rtf", "odt", "lit", "lrf", "chm", "djvu", "htmlz", "txtz", "pml", "rb", "snb", "tcr"]
+
+## HTML block elements used when walking chapter DOMs (ported from book.rs:56).
+def BLOCKS -> Array[String]
+  ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "td", "th", "pre", "section", "article", "header", "footer", "figcaption", "dd", "dt", "body", "aside", "caption"]
+
+def is_convertible fmt:String -> bool
+  for f in CONVERTIBLE
+    if f == fmt
+      return true
+  false
+
+def is_block_tag tag:String -> bool
+  for b in BLOCKS
+    if b == tag
+      return true
+  false
+
+def converted_path data_dir:String asset_id:i64 -> String
+  "${data_dir}/converted/${asset_id}.epub"
+
+## Classifies where an ebook asset's readable content comes from (ported from book.rs:34).
+def source_kind fmt:String data_dir:String asset_id:i64 -> String
+  if fmt == "transcript"
+    return "transcript"
+  if fmt == "epub"
+    return "epub"
+  if fmt == "txt" or fmt == "md"
+    return "text"
+  if fmt == "html" or fmt == "htm" or fmt == "xhtml"
+    return "html"
+  if fmt == "pdf"
+    return "pdf"
+  if fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"
+    return "comic"
+  conv = converted_path data_dir asset_id
+  if fs.path_exists conv
+    return "epub"
+  "needs_conversion"

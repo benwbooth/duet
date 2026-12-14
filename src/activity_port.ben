@@ -1,0 +1,21 @@
+## Auto-ported from crates/server/src/activity.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Background activity tracking model & JSON serialization for the jobs/activity pane.
+import json
+
+struct ActivityTask
+  key: String
+  kind: String
+  title: String
+  detail: String
+  done: i64
+  total: i64
+
+def activity_task_json t:ActivityTask -> String
+  json.obj [
+    json.kv "key" t.key,
+    json.kv "kind" t.kind,
+    json.kv "title" t.title,
+    json.kv "detail" t.detail,
+    json.kv_int "done" t.done,
+    json.kv_int "total" t.total
+  ]

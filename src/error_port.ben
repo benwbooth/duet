@@ -1,0 +1,16 @@
+## Auto-ported from crates/server/src/error.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## API error type: an HTTP status code and a JSON-serializable error message.
+import json
+
+struct ApiError
+  status: i64
+  message: String
+
+def api_error_not_found what:String -> ApiError
+  ApiError { status: 404, message: "$what not found" }
+
+def api_error_bad_request msg:String -> ApiError
+  ApiError { status: 400, message: msg }
+
+def api_error_json err:ApiError -> String
+  json.obj [json.kv "error" err.message]

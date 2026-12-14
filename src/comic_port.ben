@@ -1,0 +1,47 @@
+## Auto-ported from crates/server/src/comic.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Comic page reading version, ComicInfo metadata defaults, and cache path helpers.
+import string
+
+## Bumped when the way comic pages are read changes (ported from comic.rs:24).
+def COMIC_VERSION -> i64
+  1
+
+struct ComicLine
+  panel: i64
+  kind: String      ## "speech" | "thought" | "caption" | "sfx" | "sign"
+  speaker: String
+  text: String
+  original: String
+
+struct ComicInfo
+  is_comic: bool
+  format: String
+  pages: i64
+  rtl: bool
+  spread: bool
+  translate: bool
+  language: String
+  rtl_chosen: bool
+  translate_chosen: bool
+
+def comic_info_default -> ComicInfo
+  ComicInfo {
+    is_comic: false,
+    format: "epub",
+    pages: 0,
+    rtl: false,
+    spread: false,
+    translate: false,
+    language: "",
+    rtl_chosen: false,
+    translate_chosen: false
+  }
+
+def comic_cache_dir data_dir:String asset_id:i64 -> String
+  "${data_dir}/cache/comic/${asset_id}"
+
+def comic_info_path data_dir:String asset_id:i64 -> String
+  "${data_dir}/comic/${asset_id}.json"
+
+def is_comic_format fmt:String -> bool
+  fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"

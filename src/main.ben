@@ -6,6 +6,7 @@ import library
 import models
 import self_test
 import server
+import string
 import ui
 import ui_app
 import web_bundle
@@ -150,13 +151,13 @@ def _run_gui opts:cli.CliOpts -> i64
   elif init_theme == "dark"
     app.settings.dark_ui = true
 
-  mut win_w: i64 = (env.get_env_or "DUET_WIN_W" "1160").to_i64 ?? 1160
-  mut win_h: i64 = (env.get_env_or "DUET_WIN_H" "760").to_i64 ?? 760
+  mut win_w: i64 = string.parse_i64 (env.get_env_or "DUET_WIN_W" "1160") 1160
+  mut win_h: i64 = string.parse_i64 (env.get_env_or "DUET_WIN_H" "760") 760
   if win_w < 640
     win_w = 640
   if win_h < 420
     win_h = 420
-  mut scroll_y: i64 = (env.get_env_or "BENUI_SCROLL_Y" "0").to_i64 ?? 0
+  mut scroll_y: i64 = string.parse_i64 (env.get_env_or "BENUI_SCROLL_Y" "0") 0
   is_shot = not (env.get_env_or "BENUI_SCREENSHOT" "").is_empty
 
   if opts.mode == "screenshot"

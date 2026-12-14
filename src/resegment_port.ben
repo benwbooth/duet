@@ -1,0 +1,78 @@
+## Auto-ported from crates/server/src/resegment.rs via ben-port v2 (Rust -> BenLang Waves A-D).
+## Sentence renumbering map when `text_port.SEGMENTATION_VERSION` changes.
+import string
+
+## Old sentence number -> new sentence number mapping for a chapter (ported from resegment.rs:62).
+struct Renumber
+  changed: bool
+  new_of: Array[i64]
+  whole: Array[bool]
+  count: i64
+
+def _non_ws_len s:String -> i64
+  mut cnt: i64 = 0
+  mut i: i64 = 0
+  while i < s.length
+    b = str_byte_at s i
+    if b != 32 and b != 9 and b != 10 and b != 13
+      cnt += 1
+    i += 1
+  cnt
+
+def _arrays_equal a:Array[String] b:Array[String] -> bool
+  if a.length != b.length
+    return false
+  mut i: i64 = 0
+  while i < a.length
+    if a[i] != b[i]
+      return false
+    i += 1
+  true
+
+## Computes the sentence renumbering from `old` to `new` (ported from resegment.rs:76).
+def renumber old_sents:Array[String] new_sents:Array[String] -> Renumber
+  if _arrays_equal old_sents new_sents
+    return Renumber { changed: false, new_of: [], whole: [], count: new_sents.length }
+  mut old_at: Array[i64] = []
+  mut acc: i64 = 0
+  for s in old_sents
+    old_at.push acc
+    acc += _non_ws_len s
+  old_total = acc
+
+  mut new_at: Array[i64] = []
+  acc = 0
+  for s in new_sents
+    new_at.push acc
+    acc += _non_ws_len s
+  new_total = acc
+
+  mut new_of: Array[i64] = []
+  mut whole: Array[bool] = []
+  if old_total != new_total
+    for _ in old_sents
+      new_of.push -1
+      whole.push false
+    return Renumber { changed: true, new_of: new_of, whole: whole, count: new_sents.length }
+
+  for o in old_at
+    mut pp: i64 = 0
+    while pp < new_at.length and new_at[pp] <= o
+      pp += 1
+    if pp > 0
+      new_of.push (pp - 1)
+    else
+      new_of.push 0
+
+  mut idx: i64 = 0
+  while idx < old_sents.length
+    j = new_of[idx]
+    mut dup_cnt: i64 = 0
+    for k in new_of
+      if k == j
+        dup_cnt += 1
+    same = (j >= 0 and j < new_sents.length) and (new_sents[j] == old_sents[idx]) and (dup_cnt == 1)
+    whole.push same
+    idx += 1
+
+  Renumber { changed: true, new_of: new_of, whole: whole, count: new_sents.length }

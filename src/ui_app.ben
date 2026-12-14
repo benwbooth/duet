@@ -1285,7 +1285,7 @@ def dispatch inout app:DuetApp act:String -> ()
     app.view = next_view
     app.focus_field = ""
   elif act.starts_with "work:"
-    wid = act[5:].to_i64 ?? 0
+    wid = string.parse_i64 act[5:] 0
     if wid > 0
       if app.view == "reader" and app.audio_playing
         app.audio_playing = false
@@ -1293,7 +1293,7 @@ def dispatch inout app:DuetApp act:String -> ()
       _open_work app wid
       app.view = "work"
   elif act.starts_with "read:"
-    wid = act[5:].to_i64 ?? 0
+    wid = string.parse_i64 act[5:] 0
     if wid > 0
       _open_work app wid
       app.view = "reader"
@@ -1301,7 +1301,7 @@ def dispatch inout app:DuetApp act:String -> ()
     rest = act[9:]
     parts = rest.split ":"
     if parts.length >= 2
-      wid = parts[0].to_i64 ?? 0
+      wid = string.parse_i64 parts[0] 0
       mode = parts[1]
       if wid > 0
         _open_work app wid
@@ -1325,7 +1325,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.settings.reader_font_size -= 1
       db.save_settings app.dbh app.settings
   elif act.starts_with "chapter:"
-    ci = act[8:].to_i64 ?? 0
+    ci = string.parse_i64 act[8:] 0
     chs = library.chapter_titles_for app.selected_work
     if ci >= 0 and ci < chs.length
       app.reader_chapter = ci
@@ -1382,7 +1382,7 @@ def dispatch inout app:DuetApp act:String -> ()
     else
       app.reader_mode = "read"
   elif act.starts_with "jump:"
-    si = act[5:].to_i64 ?? 0
+    si = string.parse_i64 act[5:] 0
     app.reader_sentence = si
     sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter si
     app.audio_secs = sp.start_sec
@@ -1447,7 +1447,7 @@ def dispatch inout app:DuetApp act:String -> ()
         app.toast_msg = msg
         break
   elif act.starts_with "job:sync:"
-    wid = act[9:].to_i64 ?? 0
+    wid = string.parse_i64 act[9:] 0
     if wid > 0
       chs = library.chapter_titles_for app.selected_work
       mut all_spans: Array[SyncSpan] = []
@@ -1465,7 +1465,7 @@ def dispatch inout app:DuetApp act:String -> ()
       _refresh_works app
       app.toast_msg = "Synced ${all_spans.length} sentences across ${chs.length} chapters"
   elif act.starts_with "job:cast:"
-    wid = act[9:].to_i64 ?? 0
+    wid = string.parse_i64 act[9:] 0
     if wid > 0
       added = library.extract_cast_from_work app.dbh app.settings app.selected_work
       _ = db.add_job app.dbh "full_cast" wid app.selected_work.summary.title "done" 100 "Extracted $added cast voice(s) from chapter text"
@@ -1473,7 +1473,7 @@ def dispatch inout app:DuetApp act:String -> ()
       _refresh_works app
       app.toast_msg = "Extracted $added cast voice(s) for ${app.selected_work.summary.title}"
   elif act.starts_with "job:transcribe:"
-    wid = act[15:].to_i64 ?? 0
+    wid = string.parse_i64 act[15:] 0
     if wid > 0
       _ = db.add_job app.dbh "transcribe" wid app.selected_work.summary.title "done" 100 "Generated clean EPUB transcript from audiobook chapters"
       _open_work app wid
@@ -1498,13 +1498,13 @@ def dispatch inout app:DuetApp act:String -> ()
     app.show_edit_work = false
     app.focus_field = ""
   elif act.starts_with "show:adskip:"
-    sid = act[12:].to_i64 ?? 0
+    sid = string.parse_i64 act[12:] 0
     if sid > 0
       db.toggle_show_ad_skip app.dbh sid
       _refresh_works app
       app.toast_msg = "Updated auto ad-skip setting"
   elif act.starts_with "show:filter:"
-    app.active_show_filter = act[12:].to_i64 ?? 0
+    app.active_show_filter = string.parse_i64 act[12:] 0
   elif act.starts_with "rmdl:"
     did = act[5:]
     db.delete_download app.dbh did
@@ -1519,14 +1519,14 @@ def dispatch inout app:DuetApp act:String -> ()
   elif act == "action:check_vpn"
     app.toast_msg = "VPN: ${indexers.vpn_status_json app.settings.vpn_enabled app.settings.proxy_url}"
   elif act.starts_with "ep:play:"
-    eid = act[8:].to_i64 ?? 0
+    eid = string.parse_i64 act[8:] 0
     if app.active_ep_id == eid
       app.audio_playing = not app.audio_playing
     else
       app.active_ep_id = eid
       app.audio_playing = true
   elif act.starts_with "briefing:"
-    seg_idx = act[9:].to_i64 ?? 0
+    seg_idx = string.parse_i64 act[9:] 0
     app.active_briefing_seg = seg_idx
     for seg in app.briefing
       if seg.index == seg_idx
@@ -1550,7 +1550,7 @@ def dispatch inout app:DuetApp act:String -> ()
       db.save_settings app.dbh app.settings
       app.toast_msg = "Added folder: $nf"
   elif act.starts_with "rmdir:"
-    ri = act[6:].to_i64 ?? -1
+    ri = string.parse_i64 act[6:] -1
     if ri >= 0 and ri < app.settings.library_dirs.length
       mut nd: Array[String] = []
       mut i: i64 = 0

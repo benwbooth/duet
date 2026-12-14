@@ -1,5 +1,9 @@
 ## Duet shared domain models, normalization, sentence splitter, and SyncIndex (pure BenLang).
+## Core text segmentation & reading SyncIndex powered by ben-port v2 transpiled modules (text_port, reading_port).
+import reading_port
+from reading_port import SyncEntry
 import string
+import text_port
 
 struct Track
   index: i64
@@ -244,14 +248,7 @@ def strip_paren s:String -> String
   out
 
 def title_key s:String -> String
-  base = normalize (strip_paren s)
-  if base.starts_with "the "
-    return base[4:].trim
-  if base.starts_with "a "
-    return base[2:].trim
-  if base.starts_with "an "
-    return base[3:].trim
-  base
+  text_port.normalize s
 
 def match_key title:String author:String -> String
   tk = title_key title
@@ -279,90 +276,46 @@ def is_abbrev w:String -> bool
   lw = to_lower w
   lw == "mr." or lw == "mrs." or lw == "ms." or lw == "dr." or lw == "prof." or lw == "sr." or lw == "jr." or lw == "st." or lw == "vs." or lw == "etc." or lw == "e.g." or lw == "i.e." or lw == "ch." or lw == "vol." or lw == "no." or lw == "pp."
 
-## Deterministic sentence splitter so sentence numbers match sync spans everywhere.
+## Deterministic sentence splitter delegated to ben-port v2 transpiled `text_port` (crates/common/src/text.rs).
 def split_sentences text:String -> Array[String]
-  mut out: Array[String] = []
-  cleaned = text.replace "\r\n" "\n"
-  mut cur = ""
-  mut last_word = ""
-  mut i: i64 = 0
-  n = cleaned.length
-  while i < n
-    ch = cleaned[i:i + 1]
-    cur += ch
-    if ch == " " or ch == "\n" or ch == "\t"
-      last_word = ""
-    else
-      last_word += ch
-    mut is_end = false
-    if ch == "." or ch == "!" or ch == "?"
-      if ch == "." and (is_abbrev last_word)
-        is_end = false
-      elif i + 1 >= n
-        is_end = true
-      else
-        nxt = cleaned[i + 1:i + 2]
-        if nxt == " " or nxt == "\n" or nxt == "\t"
-          is_end = true
-        elif nxt == "\"" or nxt == "'" or nxt == ")"
-          cur += nxt
-          i += 1
-          if i + 1 >= n
-            is_end = true
-          else
-            after_q = cleaned[i + 1:i + 2]
-            if after_q == "\n" or after_q == "\t"
-              is_end = true
-            elif after_q == " "
-              if i + 2 < n
-                nb = str_byte_at cleaned (i + 2)
-                if nb >= 97 and nb <= 122
-                  is_end = false
-                else
-                  is_end = true
-              else
-                is_end = true
-    elif ch == "\n" and i + 1 < n and cleaned[i + 1:i + 2] == "\n"
-      is_end = true
-    if is_end
-      trimmed = cur.trim
-      if not trimmed.is_empty
-        out.push trimmed
-      cur = ""
-      last_word = ""
-    i += 1
-  rem = cur.trim
-  if not rem.is_empty
-    out.push rem
-  out
+  text_port.split_sentences (text.replace "\r\n" "\n")
 
-## Binary/linear lookup in SyncSpans: finds sentence index for (track, sec).
-def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
+def _to_sync_index spans:Array[SyncSpan] -> reading_port.SyncIndex
+  mut entries: Array[SyncEntry] = []
   for sp in spans
-    if sp.track == track and sec >= sp.start_sec and sec <= sp.end_sec
-      return sp.sentence
+    entries.push (SyncEntry {
+      chapter: sp.chapter,
+      sentence: sp.sentence,
+      track: sp.track,
+      start_sec: sp.start_sec,
+      end_sec: sp.end_sec
+    })
+  reading_port.sync_index_new entries
+
+## Lookup in SyncIndex (delegated to ben-port v2 `reading_port`): finds sentence index for (track, sec).
+def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
   if spans.is_empty
     return 0
+  idx = _to_sync_index spans
+  hit = reading_port.sync_index_at idx track sec
+  if hit >= 0
+    return hit
   mut best_sent: i64 = 0
   for sp in spans
     if sp.track == track and sp.start_sec <= sec
       best_sent = sp.sentence
   best_sent
 
-## Chapter-aware lookup in SyncSpans: finds sentence index for (chapter, sec).
+## Chapter-aware lookup in SyncIndex (delegated to ben-port v2 `reading_port`): finds sentence index for (chapter, sec).
 def sync_sentence_at_chapter spans:Array[SyncSpan] chapter:i64 sec:i64 -> i64
-  mut found_ch = false
-  for sp in spans
-    if sp.chapter == chapter
-      found_ch = true
-      if sec >= sp.start_sec and sec <= sp.end_sec
-        return sp.sentence
-  if found_ch
-    mut best_sent: i64 = 0
-    for sp in spans
-      if sp.chapter == chapter and sp.start_sec <= sec
-        best_sent = sp.sentence
-    return best_sent
+  if spans.is_empty
+    return 0
+  idx = _to_sync_index spans
+  if reading_port.sync_index_has_chapter idx chapter
+    hit = reading_port.sync_index_at_chapter idx chapter sec
+    if hit >= 0
+      return hit
+    return 0
   sync_sentence_at spans 0 sec
 
 def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> SyncSpan
