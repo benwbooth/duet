@@ -238,6 +238,7 @@ def test_ui_interactive -> i64
   dir = "/tmp/duet_selftest_ui"
   _ = fs.remove_tree dir
   mut app = ui_app.app_new dir
+  app.settings.import_dir = "$dir/imports"
 
   ## 1. Library view at standard (1160x760) & 130% HiDPI logical (880x600)
   t1 = ui_app.render app 1160 760 0
