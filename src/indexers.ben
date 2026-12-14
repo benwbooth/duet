@@ -1,22 +1,176 @@
-## Pure-BenLang Torznab XML parser, qBittorrent client payloads, VPN/proxy checks, and Anna's Archive helpers.
+## Pure-BenLang HTTP/RSS/Torznab/Discover indexers, qBittorrent live probe, VPN/proxy probe, and OpenAI-compatible LLM client.
+import env
+import ffi
+import fs
 import json
 import models
 from models import DuetSettings, SearchHit
+import process
 import string
+
+struct RssEpisode
+  title: String
+  published: String
+  duration_secs: i64
+  summary: String
+
+struct RssFeed
+  ok: bool
+  title: String
+  author: String
+  category: String
+  episodes: Array[RssEpisode]
+  err: String
+
+struct LlmReply
+  ok: bool
+  text: String
+  err: String
+
+def _sh_q s:String -> String
+  rep = s.replace "'" "'\"'\"'"
+  "'$rep'"
+
+def _libc_sym sym:String -> i64
+  unsafe
+    h = ffi.dlopen ""
+    ffi.dlsym h sym
+
+def file_size_bytes path:String -> i64
+  if path.is_empty or (not (fs.path_exists path))
+    return 0
+  unsafe
+    fn_fopen = _libc_sym "fopen"
+    fn_fseek = _libc_sym "fseek"
+    fn_ftell = _libc_sym "ftell"
+    fn_fclose = _libc_sym "fclose"
+    p = ffi.cstr path
+    m = ffi.cstr "rb"
+    f = ffi.call2 fn_fopen p m
+    if f == 0
+      return 0
+    _ = ffi.call3 fn_fseek f 0 2
+    sz = ffi.call1 fn_ftell f
+    _ = ffi.call1 fn_fclose f
+    if sz < 0
+      return 0
+    sz
+
+def url_encode s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    b = str_byte_at s i
+    if (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95 or b == 46 or b == 126
+      out += str_from_byte b
+    elif b == 32
+      out += "%20"
+    else
+      out += "+"
+    i += 1
+  out
+
+def _network_disabled -> bool
+  (env.get_env_or "DUET_OFFLINE" "") == "1"
+
+def http_get_url url:String proxy_url:String="" timeout_s:i64=5 -> String
+  if url.trim.is_empty
+    return ""
+  if url.starts_with "file://"
+    return (fs.read_text url[7:]) ?? ""
+  if _network_disabled
+    return ""
+  if (not (url.starts_with "http://")) and (not (url.starts_with "https://"))
+    if fs.path_exists url
+      return (fs.read_text url) ?? ""
+    return ""
+  tmp = "/tmp/duet_http_get.tmp"
+  _ = fs.remove_file tmp
+  mut pflag = ""
+  if not proxy_url.trim.is_empty
+    pflag = " --proxy ${_sh_q proxy_url.trim}"
+  cmd = "curl -sSL --max-time $timeout_s$pflag -A 'duet-ben/0.1' -o ${_sh_q tmp} ${_sh_q url} 2>/dev/null"
+  r = process.run_sh cmd
+  if r.is_err
+    _ = fs.remove_file tmp
+    return ""
+  out = (fs.read_text tmp) ?? ""
+  _ = fs.remove_file tmp
+  out
+
+def http_post_json url:String body:String proxy_url:String="" timeout_s:i64=8 -> String
+  if _network_disabled or url.trim.is_empty
+    return ""
+  in_tmp = "/tmp/duet_http_post_in.tmp"
+  out_tmp = "/tmp/duet_http_post_out.tmp"
+  _ = fs.remove_file in_tmp
+  _ = fs.remove_file out_tmp
+  _ = fs.write_text in_tmp body
+  mut pflag = ""
+  if not proxy_url.trim.is_empty
+    pflag = " --proxy ${_sh_q proxy_url.trim}"
+  cmd = "curl -sS --max-time $timeout_s$pflag -X POST -H 'Content-Type: application/json' --data-binary @${_sh_q in_tmp} -o ${_sh_q out_tmp} ${_sh_q url} 2>/dev/null"
+  r = process.run_sh cmd
+  _ = fs.remove_file in_tmp
+  if r.is_err
+    _ = fs.remove_file out_tmp
+    return ""
+  out = (fs.read_text out_tmp) ?? ""
+  _ = fs.remove_file out_tmp
+  out
+
+def http_download_file url:String dst_path:String proxy_url:String="" timeout_s:i64=30 -> i64
+  if url.trim.is_empty or dst_path.trim.is_empty
+    return -1
+  if url.starts_with "file://"
+    src = url[7:]
+    if not (fs.path_exists src)
+      return -1
+    cr = fs.copy_file src dst_path
+    if cr.is_err
+      return -1
+    return file_size_bytes dst_path
+  if _network_disabled
+    return -1
+  mut pflag = ""
+  if not proxy_url.trim.is_empty
+    pflag = " --proxy ${_sh_q proxy_url.trim}"
+  cmd = "curl -sSL --fail --max-time $timeout_s$pflag -A 'duet-ben/0.1' -o ${_sh_q dst_path} ${_sh_q url} 2>/dev/null"
+  r = process.run_sh cmd
+  if r.is_err
+    _ = fs.remove_file dst_path
+    return -1
+  file_size_bytes dst_path
 
 def _xml_tag_value xml:String tag:String -> String
   open_t = "<$tag>"
   close_t = "</$tag>"
-  s_idx = xml.index_of open_t
-  if s_idx < 0
-    return ""
-  after = xml[s_idx + open_t.length:]
+  mut s_idx = xml.index_of open_t
+  mut after = ""
+  if s_idx >= 0
+    after = xml[s_idx + open_t.length:]
+  else
+    open_a = "<$tag "
+    s_idx = xml.index_of open_a
+    if s_idx < 0
+      return ""
+    rest = xml[s_idx + open_a.length:]
+    gt = rest.index_of ">"
+    if gt < 0
+      return ""
+    after = rest[gt + 1:]
   e_idx = after.index_of close_t
   if e_idx < 0
     return ""
-  val = after[0:e_idx].trim
+  mut val = after[0:e_idx].trim
   if val.starts_with "<![CDATA[" and val.ends_with "]]>"
-    return val[9:val.length - 3].trim
+    val = val[9:val.length - 3].trim
+  val = val.replace "&amp;" "&"
+  val = val.replace "&lt;" "<"
+  val = val.replace "&gt;" ">"
+  val = val.replace "&quot;" "\""
+  val = val.replace "&#39;" "'"
   val
 
 def _torznab_attr xml:String name:String -> String
@@ -72,15 +226,254 @@ def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit
     idx += 1
   out
 
+def _parse_duration_str raw:String -> i64
+  t = raw.trim
+  if t.is_empty
+    return 1800
+  if t.contains ":"
+    parts = t.split ":"
+    if parts.length == 3
+      return (parts[0].to_i64 ?? 0) * 3600 + (parts[1].to_i64 ?? 0) * 60 + (parts[2].to_i64 ?? 0)
+    if parts.length == 2
+      return (parts[0].to_i64 ?? 0) * 60 + (parts[1].to_i64 ?? 0)
+  v = t.to_i64 ?? 0
+  if v > 0
+    return v
+  1800
+
+## Parses a real podcast RSS/Atom feed XML into show metadata + episodes.
+def parse_rss_feed xml:String -> RssFeed
+  if xml.trim.is_empty
+    return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "empty RSS payload" }
+  mut head = xml
+  first_item = xml.index_of "<item"
+  if first_item > 0
+    head = xml[0:first_item]
+  mut title = _xml_tag_value head "title"
+  if title.is_empty
+    return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "missing <title> in RSS feed" }
+  mut author = _xml_tag_value head "itunes:author"
+  if author.is_empty
+    author = _xml_tag_value head "author"
+  if author.is_empty
+    author = "RSS Podcast"
+  mut category = "Podcast"
+  cat_idx = head.index_of "itunes:category"
+  if cat_idx >= 0
+    rest = head[cat_idx:]
+    tx = rest.index_of "text=\""
+    if tx >= 0
+      r2 = rest[tx + 6:]
+      q = r2.index_of "\""
+      if q > 0
+        category = r2[0:q]
+  mut eps: Array[RssEpisode] = []
+  chunks = xml.split "<item"
+  mut idx: i64 = 1
+  while idx < chunks.length and eps.length < 15
+    ch = chunks[idx]
+    etitle = _xml_tag_value ch "title"
+    if not etitle.is_empty
+      mut pub = _xml_tag_value ch "pubDate"
+      if pub.length > 16
+        pub = pub[0:16]
+      if pub.is_empty
+        pub = "Recent"
+      dur = _parse_duration_str (_xml_tag_value ch "itunes:duration")
+      mut desc = _xml_tag_value ch "itunes:summary"
+      if desc.is_empty
+        desc = _xml_tag_value ch "description"
+      if desc.length > 220
+        desc = "${desc[0:217]}..."
+      eps.push (RssEpisode { title: etitle, published: pub, duration_secs: dur, summary: desc })
+    idx += 1
+  RssFeed { ok: true, title: title, author: author, category: category, episodes: eps, err: "" }
+
+def fetch_rss_feed url:String proxy_url:String="" -> RssFeed
+  raw = http_get_url url proxy_url 8
+  if raw.is_empty
+    return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "could not fetch $url" }
+  parse_rss_feed raw
+
+## Live Project Gutenberg search via Gutendex JSON API.
+def search_gutenberg_live query:String proxy_url:String="" -> Array[SearchHit]
+  mut out: Array[SearchHit] = []
+  url = "https://gutendex.com/books/?search=${url_encode query}"
+  raw = http_get_url url proxy_url 4
+  if raw.is_empty or (not (raw.contains "\"results\""))
+    return out
+  chunks = raw.split "{\"id\":"
+  mut i: i64 = 1
+  while i < chunks.length and out.length < 5
+    ch = "{\"id\":${chunks[i]}"
+    title = (json.get ch "title") ?? ""
+    if not title.is_empty
+      mut author = (json.get ch "name") ?? "Project Gutenberg"
+      mut dl_url = (json.get ch "application/epub+zip") ?? ""
+      mut fmt = "epub"
+      if dl_url.is_empty
+        dl_url = (json.get ch "text/plain; charset=us-ascii") ?? ((json.get ch "text/plain; charset=utf-8") ?? "")
+        fmt = "txt"
+      out.push (SearchHit {
+        id: "pg-$i",
+        title: title,
+        author: author,
+        kind: "ebook",
+        source: "Project Gutenberg",
+        format: fmt,
+        size_bytes: 0,
+        seeders: 0,
+        info_url: dl_url,
+        picked: false
+      })
+    i += 1
+  out
+
+## Live LibriVox audiobook search via LibriVox JSON API.
+def search_librivox_live query:String proxy_url:String="" -> Array[SearchHit]
+  mut out: Array[SearchHit] = []
+  url = "https://librivox.org/api/feed/audiobooks/?title=^${url_encode query}&format=json&limit=5"
+  raw = http_get_url url proxy_url 4
+  if raw.is_empty or (not (raw.contains "\"books\""))
+    return out
+  chunks = raw.split "{\"id\":"
+  mut i: i64 = 1
+  while i < chunks.length and out.length < 5
+    ch = "{\"id\":${chunks[i]}"
+    title = (json.get ch "title") ?? ""
+    if not title.is_empty
+      first_n = (json.get ch "first_name") ?? ""
+      last_n = (json.get ch "last_name") ?? ""
+      mut author = "$first_n $last_n".trim
+      if author.is_empty
+        author = "LibriVox"
+      dl_url = (json.get ch "url_zip_file") ?? ((json.get ch "url_librivox") ?? "")
+      out.push (SearchHit {
+        id: "lv-$i",
+        title: title,
+        author: author,
+        kind: "audiobook",
+        source: "LibriVox",
+        format: "mp3",
+        size_bytes: 0,
+        seeders: 0,
+        info_url: dl_url,
+        picked: false
+      })
+    i += 1
+  out
+
+## Live Internet Archive text search via Advanced Search JSON API.
+def search_ia_live query:String proxy_url:String="" -> Array[SearchHit]
+  mut out: Array[SearchHit] = []
+  url = "https://archive.org/advancedsearch.php?q=${url_encode query}+AND+mediatype:texts&fl%5B%5D=identifier,title,creator&rows=5&output=json"
+  raw = http_get_url url proxy_url 4
+  if raw.is_empty or (not (raw.contains "\"docs\""))
+    return out
+  chunks = raw.split "{\"identifier\":"
+  mut i: i64 = 1
+  while i < chunks.length and out.length < 5
+    ch = "{\"identifier\":${chunks[i]}"
+    ident = (json.get ch "identifier") ?? ""
+    title = (json.get ch "title") ?? ""
+    if (not ident.is_empty) and (not title.is_empty)
+      author = (json.get ch "creator") ?? "Internet Archive"
+      out.push (SearchHit {
+        id: "ia-$i",
+        title: title,
+        author: author,
+        kind: "ebook",
+        source: "Internet Archive",
+        format: "epub",
+        size_bytes: 0,
+        seeders: 0,
+        info_url: "https://archive.org/download/$ident/${ident}.epub",
+        picked: false
+      })
+    i += 1
+  out
+
+## Live Standard Ebooks search via Atom OPDS feed.
+def search_standard_ebooks_live query:String proxy_url:String="" -> Array[SearchHit]
+  mut out: Array[SearchHit] = []
+  url = "https://standardebooks.org/feeds/opds/all?query=${url_encode query}"
+  raw = http_get_url url proxy_url 4
+  if raw.is_empty or (not (raw.contains "<entry>"))
+    return out
+  chunks = raw.split "<entry>"
+  mut i: i64 = 1
+  while i < chunks.length and out.length < 5
+    ch = chunks[i]
+    title = _xml_tag_value ch "title"
+    if not title.is_empty
+      author = _xml_tag_value ch "name"
+      mut href = ""
+      acq = ch.index_of "application/epub+zip"
+      if acq >= 0
+        sub = ch[0:acq]
+        h_idx = sub.index_of "href=\""
+        if h_idx >= 0
+          r2 = sub[h_idx + 6:]
+          q = r2.index_of "\""
+          if q > 0
+            href = r2[0:q]
+            if href.starts_with "/"
+              href = "https://standardebooks.org$href"
+      out.push (SearchHit {
+        id: "se-$i",
+        title: title,
+        author: author,
+        kind: "ebook",
+        source: "Standard Ebooks",
+        format: "epub",
+        size_bytes: 0,
+        seeders: 0,
+        info_url: href,
+        picked: false
+      })
+    i += 1
+  out
+
+## Real OpenAI-compatible chat completion call to settings.chat_endpoint.
+def ask_llm_chat endpoint:String model:String sys_prompt:String user_prompt:String proxy_url:String="" -> LlmReply
+  if endpoint.trim.is_empty
+    return LlmReply { ok: false, text: "", err: "chat_endpoint not configured" }
+  sys_msg = json.obj [json.kv "role" "system", json.kv "content" sys_prompt]
+  usr_msg = json.obj [json.kv "role" "user", json.kv "content" user_prompt]
+  payload = json.obj [
+    json.kv "model" model,
+    "\"messages\":[$sys_msg,$usr_msg]",
+    json.kv_bool "stream" false
+  ]
+  raw = http_post_json endpoint payload proxy_url 8
+  if raw.is_empty
+    return LlmReply { ok: false, text: "", err: "endpoint unreachable ($endpoint)" }
+  content = (json.get raw "content") ?? ""
+  if content.is_empty
+    return LlmReply { ok: false, text: "", err: "no assistant content returned" }
+  LlmReply { ok: true, text: content, err: "" }
+
 def validate_proxy_url raw:String -> bool
   t = models.to_lower raw.trim
   if t.is_empty
     return true
   (t.starts_with "http://") or (t.starts_with "https://") or (t.starts_with "socks5://")
 
+def _detect_vpn_iface -> String
+  for name in ["wg0", "tun0", "mullvad0", "proton0", "tailscale0"]
+    if fs.path_exists "/sys/class/net/$name"
+      return name
+  ""
+
 def vpn_status_json vpn_enabled:bool proxy_url:String -> String
+  iface = _detect_vpn_iface
+  mut exit_ip = ""
+  if not _network_disabled
+    exit_ip = (http_get_url "https://api.ipify.org" proxy_url 3).trim
   mut state = "direct"
-  if vpn_enabled
+  if not iface.is_empty
+    state = "vpn_active"
+  elif vpn_enabled
     state = "vpn_enabled"
   elif not proxy_url.trim.is_empty
     state = "proxy"
@@ -88,6 +481,8 @@ def vpn_status_json vpn_enabled:bool proxy_url:String -> String
     json.kv_bool "vpn_enabled" vpn_enabled,
     json.kv "proxy_url" proxy_url,
     json.kv_bool "proxy_valid" (validate_proxy_url proxy_url),
+    json.kv "vpn_iface" iface,
+    json.kv "exit_ip" exit_ip,
     json.kv "mode" state
   ]
 
@@ -99,13 +494,27 @@ def qbit_status_json enabled:bool qbit_url:String -> String
   u = models.to_lower qbit_url.trim
   if (u.starts_with "http://") or (u.starts_with "https://")
     ok_url = true
+  mut base = qbit_url.trim
+  if base.ends_with "/"
+    base = base[0:base.length - 1]
+  mut reachable = false
+  mut version = ""
+  if enabled and ok_url and (not _network_disabled)
+    ver = (http_get_url "${base}/api/v2/app/version" "" 2).trim
+    if (not ver.is_empty) and ver.length < 32
+      reachable = true
+      version = ver
   mut st = "disabled"
-  if enabled and ok_url
-    st = "configured"
+  if enabled and reachable
+    st = "connected"
+  elif enabled and ok_url
+    st = "configured_unreachable"
   json.obj [
     json.kv_bool "enabled" enabled,
     json.kv "url" qbit_url,
     json.kv_bool "url_valid" ok_url,
+    json.kv_bool "reachable" reachable,
+    json.kv "version" version,
     json.kv "status" st
   ]
 

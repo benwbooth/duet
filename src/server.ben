@@ -1,5 +1,6 @@
 ## Pure-BenLang HTTP/1.1 API & Web UI server for Duet (`--listen`, `--data-dir`, `--web-dir`).
 import db
+import ffi
 import fs
 import http
 from http import HttpRequest, HttpResponse
@@ -7,12 +8,180 @@ import indexers
 import json
 import library
 import models
-from models import Position
+from models import Position, SearchHit
 import net
+import process
 import reader_api
 import sqlite
 import string
 import web_bundle
+
+def _mime_for_ext ext:String -> String
+  e = models.to_lower ext
+  if e == "epub"
+    return "application/epub+zip"
+  elif e == "pdf"
+    return "application/pdf"
+  elif e == "mp3"
+    return "audio/mpeg"
+  elif e == "m4b" or e == "m4a"
+    return "audio/mp4"
+  elif e == "ogg" or e == "opus"
+    return "audio/ogg"
+  elif e == "flac"
+    return "audio/flac"
+  elif e == "wav"
+    return "audio/wav"
+  elif e == "png"
+    return "image/png"
+  elif e == "jpg" or e == "jpeg"
+    return "image/jpeg"
+  elif e == "webp"
+    return "image/webp"
+  elif e == "gif"
+    return "image/gif"
+  elif e == "svg"
+    return "image/svg+xml"
+  elif e == "css"
+    return "text/css; charset=utf-8"
+  elif e == "html" or e == "xhtml" or e == "htm"
+    return "text/html; charset=utf-8"
+  elif e == "txt" or e == "md"
+    return "text/plain; charset=utf-8"
+  "application/octet-stream"
+
+def _ext_of path:String -> String
+  parts = path.split "."
+  if parts.length < 2
+    return ""
+  models.to_lower parts[parts.length - 1]
+
+def _sh_q s:String -> String
+  rep = s.replace "'" "'\"'\"'"
+  "'$rep'"
+
+## Streams a real file on disk directly to the client socket `cfd` (supports arbitrary binary files).
+def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
+  if fpath.is_empty or (not (fs.path_exists fpath))
+    return false
+  sz = indexers.file_size_bytes fpath
+  hdr = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: $sz\r\nConnection: close\r\n\r\n"
+  _ = net.net_write cfd hdr
+  if sz <= 0
+    return true
+  unsafe
+    h = ffi.dlopen ""
+    fn_fopen = ffi.dlsym h "fopen"
+    fn_fread = ffi.dlsym h "fread"
+    fn_fclose = ffi.dlsym h "fclose"
+    fn_write = ffi.dlsym h "write"
+    fp = ffi.call2 fn_fopen (ffi.cstr fpath) (ffi.cstr "rb")
+    if fp == 0
+      return false
+    buf = ffi.alloc 65536
+    mut left = sz
+    while left > 0
+      n = ffi.call4 fn_fread buf 1 65536 fp
+      if n <= 0
+        break
+      mut off: i64 = 0
+      while off < n
+        w = ffi.call3 fn_write cfd (buf + off) (n - off)
+        if w <= 0
+          left = 0
+          break
+        off += w
+      left -= n
+    ffi.free buf
+    _ = ffi.call1 fn_fclose fp
+  true
+
+## Handles binary/file-streaming /api/assets/{id}/... routes directly to socket. Returns true if handled.
+def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:String -> bool
+  if not (path.starts_with "/api/assets/")
+    return false
+  aid = _parse_id_from_path path "/api/assets/"
+  if aid <= 0
+    return false
+  a = db.get_asset_by_id dbh aid
+  if a.id <= 0
+    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "asset not found"])))
+    return true
+  rest = path["/api/assets/".length:]
+  parts = rest.split "/"
+  if parts.length < 2
+    return false
+  sub = parts[1]
+  if sub == "file"
+    if (a.path.starts_with "starter://") or (not (fs.path_exists a.path)) or (fs_is_dir a.path)
+      _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "asset file not on disk"])))
+      return true
+    _ = _stream_disk_file cfd a.path (_mime_for_ext a.format)
+    return true
+  elif sub == "tracks" and parts.length >= 3
+    tidx = parts[2].to_i64 ?? 0
+    mut tpath = ""
+    if tidx >= 0 and tidx < a.tracks.length
+      tpath = a.tracks[tidx].url
+    elif tidx == 0 and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
+      tpath = a.path
+    if tpath.is_empty or (not (fs.path_exists tpath))
+      _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "track not found"])))
+      return true
+    _ = _stream_disk_file cfd tpath (_mime_for_ext (_ext_of tpath))
+    return true
+  elif sub == "pages" and parts.length >= 3
+    pidx = parts[2].to_i64 ?? 0
+    if (models.to_lower a.format) == "cbz" and (fs.path_exists a.path)
+      pages = library.cbz_page_entries a.path
+      if pidx >= 0 and pidx < pages.length
+        entry = pages[pidx]
+        tmp = "/tmp/duet_srv_page.bin"
+        _ = fs.remove_file tmp
+        _ = process.run_sh "unzip -p ${_sh_q a.path} ${_sh_q entry} > ${_sh_q tmp} 2>/dev/null"
+        if fs.path_exists tmp
+          _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of entry))
+          _ = fs.remove_file tmp
+          return true
+    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "page not found"])))
+    return true
+  elif sub == "res" and parts.length >= 3
+    ## Extract internal EPUB/CBZ resource path
+    mut rpath = ""
+    mut pi: i64 = 2
+    while pi < parts.length
+      if pi > 2
+        rpath += "/"
+      rpath += parts[pi]
+      pi += 1
+    if (not rpath.is_empty) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
+      tmp = "/tmp/duet_srv_res.bin"
+      _ = fs.remove_file tmp
+      _ = process.run_sh "unzip -p ${_sh_q a.path} ${_sh_q rpath} > ${_sh_q tmp} 2>/dev/null"
+      if (indexers.file_size_bytes tmp) > 0
+        _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of rpath))
+        _ = fs.remove_file tmp
+        return true
+      _ = fs.remove_file tmp
+    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "resource not found"])))
+    return true
+  elif sub == "layout"
+    wd = db.get_work_detail dbh a.work_id
+    chs = library.chapter_titles_for wd
+    mut citems: Array[String] = []
+    mut ci: i64 = 0
+    for ct in chs
+      citems.push (json.obj [json.kv_int "index" ci, json.kv "title" ct])
+      ci += 1
+    body = json.obj [json.kv_int "asset_id" a.id, json.kv_int "work_id" a.work_id, json.kv "format" a.format, "\"chapters\":${json.arr citems}"]
+    _ = net.net_write cfd (http.http_format_response (http.http_json 200 body))
+    return true
+  elif sub == "chapters" and parts.length >= 3
+    cidx = parts[2].to_i64 ?? 0
+    wd = db.get_work_detail dbh a.work_id
+    _ = net.net_write cfd (http.http_format_response (http.http_json 200 (reader_api.chapter_layout_json wd cidx)))
+    return true
+  false
 
 def _work_summary_json w:models.WorkSummary -> String
   json.obj [
@@ -309,6 +478,12 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
       te = (json.get req.body "tts_endpoint") ?? ""
       if not te.is_empty
         s.tts_endpoint = te
+      qu = (json.get req.body "qbit_url") ?? ""
+      if not qu.is_empty
+        s.qbit_url = qu
+      pu = (json.get req.body "proxy_url") ?? ""
+      if req.body.contains "\"proxy_url\""
+        s.proxy_url = pu
       db.save_settings dbh s
       return http.http_json 200 (db.settings_to_json s)
     s = db.load_settings dbh
@@ -349,12 +524,20 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     return http.http_json 200 (json.arr items)
   elif path == "/api/downloads"
     if req.method == "POST"
-      did = (json.get req.body "id") ?? "dl-custom"
-      dname = (json.get req.body "name") ?? "New Download"
+      did = (json.get req.body "id") ?? "custom"
+      dname = (json.get req.body "name") ?? ((json.get req.body "title") ?? "New Download")
+      dauthor = (json.get req.body "author") ?? ""
       dkind = (json.get req.body "kind") ?? "ebook"
-      dsrc = (json.get req.body "source") ?? "Standard Ebooks"
-      db.add_download dbh did dname dkind dsrc "downloading" 10 1048576
-      return http.http_json 201 (json.obj [json.kv "id" did, json.kv "state" "downloading"])
+      dfmt = (json.get req.body "format") ?? "epub"
+      dsrc = (json.get req.body "source") ?? "Direct"
+      durl = (json.get req.body "url") ?? ""
+      if not durl.is_empty
+        s = db.load_settings dbh
+        hit = SearchHit { id: did, title: dname, author: dauthor, kind: dkind, source: dsrc, format: dfmt, size_bytes: 0, seeders: 0, info_url: durl, picked: true }
+        msg = library.download_and_import dbh s hit
+        return http.http_json 201 (json.obj [json.kv "id" "dl-$did", json.kv "message" msg])
+      db.add_download dbh did dname dkind dsrc "queued" 0 0
+      return http.http_json 201 (json.obj [json.kv "id" did, json.kv "state" "queued"])
     dls = db.list_downloads dbh
     mut items: Array[String] = []
     for d in dls
@@ -406,12 +589,20 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     return http.http_json 404 (json.obj [json.kv "error" "unknown show route"])
   elif path == "/api/shows"
     if req.method == "POST"
+      fu = (json.get req.body "feed_url") ?? ""
+      if not fu.is_empty
+        s = db.load_settings dbh
+        msg = library.subscribe_rss_feed dbh fu s.proxy_url
+        if not (msg.starts_with "RSS fetch failed")
+          return http.http_json 201 (json.obj [json.kv "feed_url" fu, json.kv "message" msg])
       st = (json.get req.body "title") ?? "Subscribed Show"
       au = (json.get req.body "author") ?? "RSS"
       cat = (json.get req.body "category") ?? "Podcast"
-      fu = (json.get req.body "feed_url") ?? "https://example.com/feed.xml"
-      db.add_show dbh st au cat fu
-      return http.http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" fu])
+      mut final_fu = fu
+      if final_fu.is_empty
+        final_fu = "https://example.com/feed.xml"
+      db.add_show dbh st au cat final_fu
+      return http.http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" final_fu])
     shows = db.list_shows dbh
     mut items: Array[String] = []
     for sh in shows
@@ -440,8 +631,12 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv "summary" ep.summary
       ])
     return http.http_json 200 (json.arr items)
+  elif path == "/api/briefing/generate" and req.method == "POST"
+    s = db.load_settings dbh
+    segs = library.generate_daily_briefing dbh s
+    return http.http_json 200 (json.obj [json.kv_int "segments" segs.length, json.kv "status" "done"])
   elif path == "/api/briefing"
-    segs = library.daily_briefing_segments
+    segs = library.load_briefing_segments dbh
     mut items: Array[String] = []
     for seg in segs
       items.push (json.obj [
@@ -458,8 +653,18 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     q = (json.get req.body "question") ?? ""
     wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
     wd = db.get_work_detail dbh wid
-    ans = "Based on ${wd.summary.title} up to chapter ${wd.position.chapter + 1}, sentence ${wd.position.sentence + 1}: your question '$q' relates to the opening scene without spoiling later chapters."
-    return http.http_json 200 (json.obj [json.kv "answer" ans, json.kv_int "work_id" wid])
+    s = db.load_settings dbh
+    excerpt = library.chapter_text_for wd wd.position.chapter
+    mut ctx = excerpt
+    if ctx.length > 800
+      ctx = ctx[0:800]
+    sys_p = "You are Duet's spoiler-free reading companion for ${wd.summary.title} by ${wd.summary.author}. Answer concisely using only text up to chapter ${wd.position.chapter + 1}."
+    usr_p = "Excerpt: $ctx\nQuestion: $q"
+    rep = indexers.ask_llm_chat s.chat_endpoint s.chat_model sys_p usr_p s.proxy_url
+    mut ans = rep.text
+    if not rep.ok
+      ans = "LLM offline (${rep.err}): context is ${wd.summary.title}, chapter ${wd.position.chapter + 1}, sentence ${wd.position.sentence + 1}."
+    return http.http_json 200 (json.obj [json.kv "answer" ans, json.kv_bool "llm_ok" rep.ok, json.kv_int "work_id" wid])
   elif path == "/styles.css"
     css_p = "${web_dir}/styles.css"
     if fs.path_exists css_p
@@ -504,8 +709,13 @@ def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
     raw = net.net_read cfd 16384
     if not raw.is_empty
       req = http.http_parse_request raw
-      resp = handle_request dbh web_dir req
-      _ = net.net_write cfd (http.http_format_response resp)
+      mut clean_path = req.path
+      qidx = clean_path.index_of "?"
+      if qidx >= 0
+        clean_path = clean_path[0:qidx]
+      if not (_try_handle_asset_stream dbh cfd req clean_path)
+        resp = handle_request dbh web_dir req
+        _ = net.net_write cfd (http.http_format_response resp)
     net.net_close cfd
   net.net_close lfd
   0

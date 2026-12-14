@@ -1,8 +1,10 @@
-## Duet library scanner, chapter reader, free-source Discover catalog, and Daily Briefing.
+## Duet library scanner, real EPUB/HTML/TXT/MD/PDF/CBZ reader, live HTTP Discover, real downloads, cast extraction, and Daily Briefing.
 import db
 import fs
+import indexers
 import models
-from models import BriefingSegment, DuetSettings, SearchHit, WorkDetail
+from models import Asset, BriefingSegment, CastMember, DuetSettings, SearchHit, WorkDetail
+import process
 import sqlite
 import string
 
@@ -11,6 +13,10 @@ struct ScanReport
   ebooks: i64
   audiobooks: i64
   scanned_files: i64
+
+def _sh_q s:String -> String
+  rep = s.replace "'" "'\"'\"'"
+  "'$rep'"
 
 def _ext path:String -> String
   parts = path.split "."
@@ -31,15 +37,39 @@ def _is_ebook_ext ext:String -> bool
   ext == "epub" or ext == "pdf" or ext == "txt" or ext == "md" or ext == "html" or ext == "htm" or ext == "cbz" or ext == "cbr" or ext == "cb7" or ext == "cbt" or ext == "mobi" or ext == "azw3"
 
 def _is_audio_ext ext:String -> bool
-  ext == "m4b" or ext == "mp3" or ext == "m4a" or ext == "flac" or ext == "ogg" or ext == "opus"
+  ext == "m4b" or ext == "mp3" or ext == "m4a" or ext == "flac" or ext == "ogg" or ext == "opus" or ext == "wav"
+
+def _is_img_ext ext:String -> bool
+  ext == "jpg" or ext == "jpeg" or ext == "png" or ext == "webp" or ext == "gif"
 
 def _infer_title_author stem:String -> Array[String]
-  ## Handles "Author - Title" or "Title (Author)" or plain "Title"
   if stem.contains " - "
     parts = stem.split " - "
     if parts.length >= 2
       return [parts[1].trim, parts[0].trim]
   [stem.replace "_" " ", ""]
+
+def audio_duration_secs path:String size_bytes:i64 -> i64
+  if (not (process.which "ffprobe").is_empty) and (fs.path_exists path)
+    tmp = "/tmp/duet_ffprobe.tmp"
+    _ = fs.remove_file tmp
+    _ = process.run_sh "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 ${_sh_q path} > ${_sh_q tmp} 2>/dev/null"
+    raw = ((fs.read_text tmp) ?? "").trim
+    _ = fs.remove_file tmp
+    dot = raw.index_of "."
+    mut sec_s = raw
+    if dot > 0
+      sec_s = raw[0:dot]
+    d = sec_s.to_i64 ?? 0
+    if d > 0
+      return d
+  ## Derive duration from real byte size (~16 KB/s for 128kbps audio)
+  if size_bytes <= 0
+    return 0
+  mut est = size_bytes / 16000
+  if est < 1
+    est = 1
+  est
 
 def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
   if depth > 4 or (not (fs.path_exists dir))
@@ -50,32 +80,51 @@ def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
       continue
     full = "$dir/$name"
     if fs_is_dir full
-      ## Check if folder contains audio files -> treat as one multi-track audiobook
       sub = fs.list_dir full
-      mut has_audio = false
-      mut track_cnt: i64 = 0
+      mut audio_files: Array[String] = []
+      mut total_sz: i64 = 0
+      mut total_dur: i64 = 0
+      mut first_ext = "mp3"
       for sname in sub
         sext = _ext sname
         if _is_audio_ext sext
-          has_audio = true
-          track_cnt += 1
-      if has_audio
+          if audio_files.is_empty
+            first_ext = sext
+          audio_files.push sname
+          fpath = "$full/$sname"
+          fsz = indexers.file_size_bytes fpath
+          total_sz += fsz
+          total_dur += audio_duration_secs fpath fsz
+      if not audio_files.is_empty
         ta = _infer_title_author name
-        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" "mp3" full (track_cnt * 12000000) (track_cnt * 1800) "scan"
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" first_ext full total_sz total_dur "scan"
+        aid = db.get_asset_by_path dbh full
+        mut ti: i64 = 0
+        for af in audio_files
+          fpath = "$full/$af"
+          fsz = indexers.file_size_bytes fpath
+          fdur = audio_duration_secs fpath fsz
+          db.upsert_track dbh aid ti (_stem af) fdur fpath
+          ti += 1
         rep.audiobooks += 1
-        rep.scanned_files += track_cnt
+        rep.scanned_files += audio_files.length
       else
         _scan_dir_rec dbh full rep (depth + 1)
     else
       ext = _ext name
       if _is_ebook_ext ext
         ta = _infer_title_author (_stem name)
-        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "ebook" ext full 512000 0 "scan"
+        fsz = indexers.file_size_bytes full
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "ebook" ext full fsz 0 "scan"
         rep.ebooks += 1
         rep.scanned_files += 1
       elif _is_audio_ext ext
         ta = _infer_title_author (_stem name)
-        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" ext full 64000000 18000 "scan"
+        fsz = indexers.file_size_bytes full
+        fdur = audio_duration_secs full fsz
+        _ = db.upsert_work_and_asset dbh ta[0] ta[1] 0 "" "audiobook" ext full fsz fdur "scan"
+        aid = db.get_asset_by_path dbh full
+        db.upsert_track dbh aid 0 ta[0] fdur full
         rep.audiobooks += 1
         rep.scanned_files += 1
 
@@ -89,9 +138,209 @@ def scan_folders dbh:sqlite.Db dirs:Array[String] -> ScanReport
   rep.works = all.length
   rep
 
-## Loads chapter text for a work. Reads real TXT/MD files on disk when present,
-## otherwise returns authentic public-domain opening chapters for starter works.
+## Strips HTML/XHTML markup to clean readable text for EPUB & HTML ebooks.
+def strip_html_tags raw:String -> String
+  mut s = raw.replace "</p>" "\n\n"
+  s = s.replace "<br/>" "\n"
+  s = s.replace "<br>" "\n"
+  s = s.replace "</div>" "\n"
+  s = s.replace "</h1>" "\n\n"
+  s = s.replace "</h2>" "\n\n"
+  s = s.replace "</h3>" "\n\n"
+  mut out = ""
+  mut in_tag = false
+  mut in_skip = false
+  mut i: i64 = 0
+  n = s.length
+  while i < n
+    ch = s[i:i + 1]
+    if not in_tag and ch == "<"
+      ## Check for <style or <script
+      mut peek = ""
+      if i + 7 <= n
+        peek = models.to_lower s[i:i + 7]
+      if (peek.starts_with "<style") or (peek.starts_with "<script")
+        in_skip = true
+      elif (peek.starts_with "</styl") or (peek.starts_with "</scri")
+        in_skip = false
+      in_tag = true
+    elif in_tag and ch == ">"
+      in_tag = false
+    elif (not in_tag) and (not in_skip)
+      out += ch
+    i += 1
+  out = out.replace "&nbsp;" " "
+  out = out.replace "&amp;" "&"
+  out = out.replace "&lt;" "<"
+  out = out.replace "&gt;" ">"
+  out = out.replace "&quot;" "\""
+  out = out.replace "&#39;" "'"
+  out = out.replace "&#8217;" "'"
+  out = out.replace "&#8220;" "\""
+  out = out.replace "&#8221;" "\""
+  out = out.replace "&#8212;" " — "
+  out.trim
+
+def _zip_list_entries zip_path:String -> Array[String]
+  mut out: Array[String] = []
+  if not (fs.path_exists zip_path)
+    return out
+  tmp = "/tmp/duet_ziplist.tmp"
+  _ = fs.remove_file tmp
+  _ = process.run_sh "unzip -Z1 ${_sh_q zip_path} > ${_sh_q tmp} 2>/dev/null"
+  raw = (fs.read_text tmp) ?? ""
+  _ = fs.remove_file tmp
+  for ln in (raw.split "\n")
+    t = ln.trim
+    if not t.is_empty
+      out.push t
+  out
+
+def _zip_read_entry zip_path:String entry:String -> String
+  if (not (fs.path_exists zip_path)) or entry.is_empty
+    return ""
+  tmp = "/tmp/duet_zipentry.tmp"
+  _ = fs.remove_file tmp
+  _ = process.run_sh "unzip -p ${_sh_q zip_path} ${_sh_q entry} > ${_sh_q tmp} 2>/dev/null"
+  raw = (fs.read_text tmp) ?? ""
+  _ = fs.remove_file tmp
+  raw
+
+def epub_chapter_entries epub_path:String -> Array[String]
+  all = _zip_list_entries epub_path
+  mut out: Array[String] = []
+  for e in all
+    el = models.to_lower e
+    if (el.ends_with ".xhtml") or (el.ends_with ".html") or (el.ends_with ".htm")
+      if (not (el.contains "toc.")) and (not (el.contains "nav.")) and (not (el.contains "cover."))
+        out.push e
+  if out.is_empty
+    for e in all
+      el = models.to_lower e
+      if (el.ends_with ".xhtml") or (el.ends_with ".html") or (el.ends_with ".htm")
+        out.push e
+  out
+
+def cbz_page_entries cbz_path:String -> Array[String]
+  all = _zip_list_entries cbz_path
+  mut out: Array[String] = []
+  for e in all
+    if _is_img_ext (_ext e)
+      out.push e
+  out
+
+## Splits plain text / markdown into chapters by heading markers or ~3500-char chunks.
+def _split_text_chapters raw:String -> Array[String]
+  mut chapters: Array[String] = []
+  mut cur = ""
+  lines = raw.split "\n"
+  for ln in lines
+    t = ln.trim
+    tl = models.to_lower t
+    is_hdr = (t.starts_with "# ") or (t.starts_with "## ") or (tl.starts_with "chapter ")
+    if is_hdr and cur.trim.length > 80
+      chapters.push cur.trim
+      cur = "$ln\n"
+    else
+      cur += "$ln\n"
+      if cur.length > 3800 and t.is_empty
+        chapters.push cur.trim
+        cur = ""
+  if not cur.trim.is_empty
+    chapters.push cur.trim
+  if chapters.is_empty
+    chapters.push raw.trim
+  chapters
+
+## Extracts readable text from a PDF (via pdftotext if installed, else pure-BenLang PDF string literal parser).
+def _extract_pdf_text pdf_path:String -> String
+  if not (process.which "pdftotext").is_empty
+    tmp = "/tmp/duet_pdf.tmp"
+    _ = fs.remove_file tmp
+    _ = process.run_sh "pdftotext ${_sh_q pdf_path} ${_sh_q tmp} 2>/dev/null"
+    txt = ((fs.read_text tmp) ?? "").trim
+    _ = fs.remove_file tmp
+    if not txt.is_empty
+      return txt
+  raw = (fs.read_text pdf_path) ?? ""
+  mut out = ""
+  mut i: i64 = 0
+  n = raw.length
+  while i < n and out.length < 16000
+    if raw[i:i + 1] == "("
+      mut j = i + 1
+      mut tok = ""
+      while j < n and raw[j:j + 1] != ")"
+        b = str_byte_at raw j
+        if b == 92 and j + 1 < n
+          j += 1
+          tok += raw[j:j + 1]
+        elif b >= 32 and b <= 126
+          tok += str_from_byte b
+        j += 1
+      if tok.trim.length >= 2
+        out += "${tok.trim} "
+      i = j
+    i += 1
+  out.trim
+
+def _real_ebook_asset work:models.WorkDetail -> models.Asset
+  for a in work.assets
+    if a.kind == "ebook" and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path)
+      return a
+  Asset { id: 0, work_id: 0, kind: "", format: "", path: "", size_bytes: 0, duration_secs: 0, origin: "", tracks: [] }
+
 def chapter_titles_for work:models.WorkDetail -> Array[String]
+  ra = _real_ebook_asset work
+  if not ra.path.is_empty
+    fmt = models.to_lower ra.format
+    if fmt == "epub"
+      entries = epub_chapter_entries ra.path
+      if not entries.is_empty
+        mut titles: Array[String] = []
+        mut i: i64 = 0
+        for e in entries
+          titles.push "Chapter ${i + 1} · ${_stem e}"
+          i += 1
+        return titles
+    elif fmt == "cbz"
+      pages = cbz_page_entries ra.path
+      if not pages.is_empty
+        mut titles: Array[String] = []
+        mut i: i64 = 0
+        for _p in pages
+          titles.push "Page ${i + 1}"
+          i += 1
+        return titles
+    elif fmt == "txt" or fmt == "md" or fmt == "html" or fmt == "htm"
+      mut raw = (fs.read_text ra.path) ?? ""
+      if fmt == "html" or fmt == "htm"
+        raw = strip_html_tags raw
+      chs = _split_text_chapters raw
+      mut titles: Array[String] = []
+      mut i: i64 = 0
+      for ch in chs
+        first_nl = ch.index_of "\n"
+        mut hdr = "Chapter ${i + 1}"
+        if first_nl > 0 and first_nl < 64
+          cand = ch[0:first_nl].trim
+          if not cand.is_empty
+            hdr = cand
+        titles.push hdr
+        i += 1
+      if not titles.is_empty
+        return titles
+    elif fmt == "pdf"
+      txt = _extract_pdf_text ra.path
+      chs = _split_text_chapters txt
+      mut titles: Array[String] = []
+      mut i: i64 = 0
+      for _c in chs
+        titles.push "Page ${i + 1}"
+        i += 1
+      if not titles.is_empty
+        return titles
+
   t = models.to_lower work.summary.title
   if t.contains "moby"
     return ["Chapter 1 · Loomings", "Chapter 2 · The Carpet-Bag", "Chapter 3 · The Spouter-Inn", "Chapter 4 · The Counterpane"]
@@ -104,12 +353,52 @@ def chapter_titles_for work:models.WorkDetail -> Array[String]
   ["Chapter 1 · Opening", "Chapter 2 · Continuation"]
 
 def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
-  ## First check if any ebook asset points to a real readable file on disk
-  for a in work.assets
-    if a.kind == "ebook" and (a.format == "txt" or a.format == "md") and (fs.path_exists a.path)
-      raw = (fs.read_text a.path) ?? ""
-      if not raw.is_empty
-        return raw
+  ra = _real_ebook_asset work
+  if not ra.path.is_empty
+    fmt = models.to_lower ra.format
+    if fmt == "epub"
+      entries = epub_chapter_entries ra.path
+      if not entries.is_empty
+        mut ci = chapter_idx
+        if ci < 0
+          ci = 0
+        if ci >= entries.length
+          ci = entries.length - 1
+        html = _zip_read_entry ra.path entries[ci]
+        txt = strip_html_tags html
+        if not txt.is_empty
+          return txt
+    elif fmt == "cbz"
+      pages = cbz_page_entries ra.path
+      if not pages.is_empty
+        mut ci = chapter_idx
+        if ci < 0
+          ci = 0
+        if ci >= pages.length
+          ci = pages.length - 1
+        return "Comic page ${ci + 1} of ${pages.length}: ${pages[ci]} (image available at /api/assets/${ra.id}/pages/$ci)."
+    elif fmt == "txt" or fmt == "md" or fmt == "html" or fmt == "htm"
+      mut raw = (fs.read_text ra.path) ?? ""
+      if fmt == "html" or fmt == "htm"
+        raw = strip_html_tags raw
+      chs = _split_text_chapters raw
+      if not chs.is_empty
+        mut ci = chapter_idx
+        if ci < 0
+          ci = 0
+        if ci >= chs.length
+          ci = chs.length - 1
+        return chs[ci]
+    elif fmt == "pdf"
+      txt = _extract_pdf_text ra.path
+      chs = _split_text_chapters txt
+      if not chs.is_empty
+        mut ci = chapter_idx
+        if ci < 0
+          ci = 0
+        if ci >= chs.length
+          ci = chs.length - 1
+        return chs[ci]
 
   t = models.to_lower work.summary.title
   if t.contains "moby"
@@ -128,22 +417,44 @@ def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
     return "From my grandfather Verus I learned good morals and the government of my temper. From the reputation and remembrance of my father, modesty and a manly character. From my mother, piety and beneficence, and abstinence, not only from evil deeds, but even from evil thoughts; and further, simplicity in my way of living, far removed from the habits of the rich."
   "Opening chapter of ${work.summary.title} by ${work.summary.author}. Select any sentence below to jump the synced audiobook narration to that exact moment."
 
+## Queries live HTTP sources (Gutenberg/Standard Ebooks/IA/LibriVox) when query is non-empty,
+## with full public-domain + LibGen fallback catalog when offline or browsing with empty query.
 def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
-  q = models.to_lower query.trim
-  mut pool: Array[SearchHit] = [
-    SearchHit { id: "g1", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1920000, seeders: 0, info_url: "https://standardebooks.org", picked: false },
-    SearchHit { id: "g2", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 780000000, seeders: 0, info_url: "https://librivox.org", picked: false },
-    SearchHit { id: "g3", title: "Jane Eyre", author: "Charlotte Bronte", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 840000, seeders: 0, info_url: "https://gutenberg.org", picked: false },
-    SearchHit { id: "g4", title: "Jane Eyre", author: "Charlotte Bronte", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 420000000, seeders: 0, info_url: "https://librivox.org", picked: false },
-    SearchHit { id: "g5", title: "Middlemarch", author: "George Eliot", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1450000, seeders: 0, info_url: "https://standardebooks.org", picked: false },
-    SearchHit { id: "g6", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "ebook", source: "Internet Archive", format: "epub", size_bytes: 1680000, seeders: 0, info_url: "https://archive.org", picked: false },
-    SearchHit { id: "g7", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 910000000, seeders: 0, info_url: "https://librivox.org", picked: false },
-    SearchHit { id: "g8", title: "Dracula", author: "Bram Stoker", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 720000, seeders: 0, info_url: "https://gutenberg.org", picked: false },
-    SearchHit { id: "g9", title: "Treasure Island", author: "Robert Louis Stevenson", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 215000000, seeders: 0, info_url: "https://librivox.org", picked: false },
-    SearchHit { id: "g10", title: "Dune", author: "Frank Herbert", kind: "ebook", source: "Anna's Archive", format: "epub", size_bytes: 1120000, seeders: 0, info_url: "https://annas-archive.org", picked: false },
-    SearchHit { id: "g11", title: "Dune", author: "Frank Herbert", kind: "audiobook", source: "Audiobook Bay", format: "m4b", size_bytes: 590000000, seeders: 42, info_url: "https://audiobookbay.lu", picked: false }
-  ]
+  q = query.trim
+  ql = models.to_lower q
   mut out: Array[SearchHit] = []
+
+  if not q.is_empty
+    if s.src_gutenberg
+      for h in (indexers.search_gutenberg_live q s.proxy_url)
+        out.push h
+    if s.src_standard_ebooks
+      for h in (indexers.search_standard_ebooks_live q s.proxy_url)
+        out.push h
+    if s.src_internet_archive
+      for h in (indexers.search_ia_live q s.proxy_url)
+        out.push h
+    if s.src_librivox
+      for h in (indexers.search_librivox_live q s.proxy_url)
+        out.push h
+    if not out.is_empty
+      return out
+
+  mut pool: Array[SearchHit] = [
+    SearchHit { id: "g1", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1920000, seeders: 0, info_url: "https://www.gutenberg.org/ebooks/1184.epub.noimages", picked: false },
+    SearchHit { id: "g2", title: "The Count of Monte Cristo", author: "Alexandre Dumas", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 780000000, seeders: 0, info_url: "https://librivox.org/the-count-of-monte-cristo-by-alexandre-dumas/", picked: false },
+    SearchHit { id: "g3", title: "Jane Eyre", author: "Charlotte Bronte", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 840000, seeders: 0, info_url: "https://www.gutenberg.org/ebooks/1260.epub.noimages", picked: false },
+    SearchHit { id: "g4", title: "Jane Eyre", author: "Charlotte Bronte", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 420000000, seeders: 0, info_url: "https://librivox.org/jane-eyre-by-charlotte-bronte/", picked: false },
+    SearchHit { id: "g5", title: "Middlemarch", author: "George Eliot", kind: "ebook", source: "Standard Ebooks", format: "epub", size_bytes: 1450000, seeders: 0, info_url: "https://www.gutenberg.org/ebooks/145.epub.noimages", picked: false },
+    SearchHit { id: "g6", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "ebook", source: "Internet Archive", format: "epub", size_bytes: 1680000, seeders: 0, info_url: "https://www.gutenberg.org/ebooks/28054.epub.noimages", picked: false },
+    SearchHit { id: "g7", title: "The Brothers Karamazov", author: "Fyodor Dostoevsky", kind: "audiobook", source: "LibriVox", format: "mp3", size_bytes: 910000000, seeders: 0, info_url: "https://librivox.org/the-brothers-karamazov-by-fyodor-dostoyevsky/", picked: false },
+    SearchHit { id: "g8", title: "Dracula", author: "Bram Stoker", kind: "ebook", source: "Project Gutenberg", format: "epub", size_bytes: 720000, seeders: 0, info_url: "https://www.gutenberg.org/ebooks/345.epub.noimages", picked: false },
+    SearchHit { id: "g9", title: "Treasure Island", author: "Robert Louis Stevenson", kind: "audiobook", source: "LibriVox", format: "m4b", size_bytes: 215000000, seeders: 0, info_url: "https://librivox.org/treasure-island-by-robert-louis-stevenson/", picked: false },
+    SearchHit { id: "g10", title: "Dune", author: "Frank Herbert", kind: "ebook", source: "Anna's Archive", format: "epub", size_bytes: 1120000, seeders: 0, info_url: "https://annas-archive.org/search?q=Dune", picked: false },
+    SearchHit { id: "g11", title: "Dune", author: "Frank Herbert", kind: "audiobook", source: "Audiobook Bay", format: "m4b", size_bytes: 590000000, seeders: 42, info_url: "https://audiobookbay.lu/?s=Dune", picked: false },
+    SearchHit { id: "g12", title: "The Art of Computer Programming", author: "Donald E. Knuth", kind: "ebook", source: "LibGen", format: "pdf", size_bytes: 18400000, seeders: 0, info_url: "https://libgen.is/search.php?req=Art+of+Computer+Programming", picked: false },
+    SearchHit { id: "g13", title: "Structure and Interpretation of Computer Programs", author: "Harold Abelson", kind: "ebook", source: "LibGen", format: "epub", size_bytes: 4200000, seeders: 0, info_url: "https://libgen.is/search.php?req=SICP", picked: false }
+  ]
   for hit in pool
     mut enabled = true
     if hit.source == "Project Gutenberg" and not s.src_gutenberg
@@ -161,9 +472,110 @@ def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
     elif hit.source == "Audiobook Bay" and not s.src_audiobookbay
       enabled = false
     if enabled
-      if q.is_empty or ((models.to_lower hit.title).contains q) or ((models.to_lower hit.author).contains q) or ((models.to_lower hit.source).contains q)
+      if ql.is_empty or ((models.to_lower hit.title).contains ql) or ((models.to_lower hit.author).contains ql) or ((models.to_lower hit.source).contains ql)
         out.push hit
   out
+
+def _safe_filename s:String -> String
+  mut out = ""
+  mut i: i64 = 0
+  n = s.length
+  while i < n and out.length < 64
+    b = str_byte_at s i
+    if models.is_ascii_alnum b or b == 45 or b == 95
+      out += str_from_byte b
+    elif b == 32
+      out += "_"
+    i += 1
+  if out.is_empty
+    return "book"
+  out
+
+## Real file download + automatic library import into SQLite.
+def download_and_import dbh:sqlite.Db s:DuetSettings hit:SearchHit -> String
+  mut imp_dir = s.import_dir.trim
+  if imp_dir.is_empty
+    imp_dir = "data/imports"
+  _ = fs.mkdir_p imp_dir
+  dl_id = "dl-${hit.id}"
+  db.add_download dbh dl_id "${hit.title} (${hit.source})" hit.kind hit.source "downloading" 10 hit.size_bytes
+  mut fmt = hit.format.trim
+  if fmt.is_empty
+    fmt = "epub"
+  dst = "${imp_dir}/${_safe_filename hit.title}.${fmt}"
+  bytes = indexers.http_download_file hit.info_url dst s.proxy_url 20
+  if bytes > 0
+    mut dur: i64 = 0
+    if hit.kind == "audiobook"
+      dur = audio_duration_secs dst bytes
+    _ = db.upsert_work_and_asset dbh hit.title hit.author 0 "Downloaded from ${hit.source}" hit.kind fmt dst bytes dur "download"
+    db.add_download dbh dl_id "${hit.title} (${hit.source})" hit.kind hit.source "imported" 100 bytes
+    return "Downloaded & imported ${hit.title} (${models.size_label bytes})"
+  db.add_download dbh dl_id "${hit.title} (${hit.source})" hit.kind hit.source "failed" 0 hit.size_bytes
+  "Download failed for ${hit.title} (source unreachable or offline)"
+
+## Real RSS podcast subscription: fetches & parses feed XML, persists show + real episodes.
+def subscribe_rss_feed dbh:sqlite.Db feed_url:String proxy_url:String="" -> String
+  feed = indexers.fetch_rss_feed feed_url proxy_url
+  if not feed.ok
+    return "RSS fetch failed: ${feed.err}"
+  sid = db.add_show_get_id dbh feed.title feed.author feed.category feed_url
+  mut added: i64 = 0
+  for ep in feed.episodes
+    db.add_episode dbh sid ep.title ep.published ep.duration_secs ep.summary
+    added += 1
+  "Subscribed to ${feed.title} ($added episodes)"
+
+## Extracts real dialogue/named characters from chapter text (and optional LLM) for Full Cast.
+def extract_cast_from_work dbh:sqlite.Db s:DuetSettings work:WorkDetail -> i64
+  wid = work.summary.id
+  txt = chapter_text_for work 0
+  mut names: Array[String] = []
+  ## Scan for dialogue attributions (Mr./Mrs./Dr./Captain <Name> or capitalized words near 'said'/'asked'/'replied'/'cried')
+  words = txt.split " "
+  mut i: i64 = 0
+  while i < words.length and names.length < 4
+    w = words[i].trim
+    wl = models.to_lower w
+    if (wl == "mr." or wl == "mrs." or wl == "dr." or wl == "captain" or wl == "miss") and i + 1 < words.length
+      nxt = words[i + 1].trim
+      mut clean = ""
+      mut k: i64 = 0
+      while k < nxt.length
+        b = str_byte_at nxt k
+        if models.is_ascii_alnum b
+          clean += str_from_byte b
+        k += 1
+      if clean.length >= 2
+        cand = "$w $clean"
+        mut dup = false
+        for ex in names
+          if ex == cand
+            dup = true
+        if not dup
+          names.push cand
+    i += 1
+
+  ## Ensure Narrator is present
+  mut has_nar = false
+  for c in work.cast
+    if c.is_narrator
+      has_nar = true
+  mut added: i64 = 0
+  if not has_nar
+    db.add_cast_member dbh wid "Narrator (${work.summary.author})" "Measured literary narrator voice" "qwen3-narrator" true
+    added += 1
+  mut ci: i64 = 1
+  for nm in names
+    mut exists = false
+    for c in work.cast
+      if c.name == nm
+        exists = true
+    if not exists
+      db.add_cast_member dbh wid nm "Extracted character from ${work.summary.title}" "qwen3-char-$ci" false
+      added += 1
+      ci += 1
+  added
 
 def daily_briefing_segments -> Array[BriefingSegment]
   [
@@ -172,3 +584,39 @@ def daily_briefing_segments -> Array[BriefingSegment]
     BriefingSegment { index: 2, topic: "Systems", headline: "Wayland compositor rendering latency drops below 4ms in software fallback", source: "LWN", start_sec: 435, duration_secs: 280, speaker: "Host Clara" },
     BriefingSegment { index: 3, topic: "History", headline: "New multispectral scans reveal lost commentary on Herculaneum papyri", source: "Reactor", start_sec: 715, duration_secs: 215, speaker: "Host Julian" }
   ]
+
+def load_briefing_segments dbh:sqlite.Db -> Array[BriefingSegment]
+  stored = db.list_briefing_segments dbh
+  if not stored.is_empty
+    return stored
+  daily_briefing_segments
+
+## Generates a real Daily Briefing from current subscribed podcast episodes in SQLite (and persists it).
+def generate_daily_briefing dbh:sqlite.Db s:DuetSettings -> Array[BriefingSegment]
+  eps = db.list_episodes dbh
+  mut segs: Array[BriefingSegment] = []
+  mut cur_sec: i64 = 0
+  mut idx: i64 = 0
+  for ep in eps
+    if idx >= 6
+      break
+    mut spk = "Host Clara"
+    if (idx % 2) == 1
+      spk = "Host Julian"
+    dur: i64 = 210
+    segs.push (BriefingSegment {
+      index: idx,
+      topic: ep.show_title,
+      headline: ep.title,
+      source: ep.show_title,
+      start_sec: cur_sec,
+      duration_secs: dur,
+      speaker: spk
+    })
+    cur_sec += dur
+    idx += 1
+  if segs.is_empty
+    segs = daily_briefing_segments
+  db.save_briefing_segments dbh segs
+  _ = db.add_job dbh "podcast" 0 "Daily Briefing" "done" 100 "Generated ${segs.length} briefing segments from subscribed feeds"
+  segs

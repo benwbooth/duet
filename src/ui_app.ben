@@ -1,5 +1,7 @@
 ## Duet BenUI application state, views (Library, Work, Reader, Discover, Podcasts, Briefing, Jobs, Settings), and action dispatch.
+import audio
 import db
+import fs
 import indexers
 import library
 import models
@@ -38,6 +40,7 @@ struct DuetApp
   audio_playing: bool
   audio_secs: i64
   audio_rate_x100: i64      ## 100 = 1.0x, 125 = 1.25x, 150 = 1.5x
+  audio_eng: audio.AudioEngine
   active_ep_id: i64
   active_show_filter: i64
   active_briefing_seg: i64
@@ -62,7 +65,7 @@ def app_new data_dir:String -> DuetApp
   downloads = db.list_downloads dbh
   shows = db.list_shows dbh
   episodes = db.list_episodes dbh
-  briefing = library.daily_briefing_segments
+  briefing = library.load_briefing_segments dbh
   DuetApp {
     dbh: dbh,
     settings: settings,
@@ -90,6 +93,7 @@ def app_new data_dir:String -> DuetApp
     audio_playing: false,
     audio_secs: detail.position.seconds,
     audio_rate_x100: 100,
+    audio_eng: audio.engine_new,
     active_ep_id: 1,
     active_show_filter: 0,
     active_briefing_seg: 0,
@@ -899,12 +903,33 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
     ui.Switch label="Dark Study UI theme" checked=s.dark_ui width=420 action="action:toggle_theme"
   ])
 
-  ## AI & Downloads
+  ## AI & Downloads (editable endpoints persisted to SQLite)
   items.push (ui.Card pad=16 spacing=8 radius=14 bg=th.card_bg border=th.border children=[
-    ui.Label text="AI Services & Downloads" size=15 bold=true fg=th.fg height=22,
-    ui.Label text="Chat endpoint: ${s.chat_endpoint} (model: ${s.chat_model})" size=12 fg=th.fg_muted height=18,
-    ui.Label text="TTS endpoint: ${s.tts_endpoint}" size=12 fg=th.fg_muted height=18,
-    ui.Switch label="Use qBittorrent for torrent downloads (${s.qbit_url})" checked=s.qbit_enabled width=460 action="toggle:qbit_enabled",
+    ui.Row spacing=8 height=28 children=[
+      ui.Label text="AI Services & Downloads" size=15 bold=true fg=th.fg height=22 flex=1,
+      _pri_btn "Save Endpoints" 26 12 13 11 "action:save_endpoints" th
+    ],
+    ui.Row spacing=8 height=34 children=[
+      ui.Label text="Chat endpoint:" size=12 fg=th.fg_muted width=110 height=20,
+      ui.TextField text=s.chat_endpoint placeholder="http://127.0.0.1:11434/v1/chat/completions" focused=(app.focus_field == "chat_endpoint") flex=1 action="focus:chat_endpoint"
+    ],
+    ui.Row spacing=8 height=34 children=[
+      ui.Label text="Chat model:" size=12 fg=th.fg_muted width=110 height=20,
+      ui.TextField text=s.chat_model placeholder="qwen3:8b" focused=(app.focus_field == "chat_model") flex=1 action="focus:chat_model"
+    ],
+    ui.Row spacing=8 height=34 children=[
+      ui.Label text="TTS endpoint:" size=12 fg=th.fg_muted width=110 height=20,
+      ui.TextField text=s.tts_endpoint placeholder="http://127.0.0.1:8880/v1/audio/speech" focused=(app.focus_field == "tts_endpoint") flex=1 action="focus:tts_endpoint"
+    ],
+    ui.Row spacing=8 height=34 children=[
+      ui.Label text="qBittorrent URL:" size=12 fg=th.fg_muted width=110 height=20,
+      ui.TextField text=s.qbit_url placeholder="http://127.0.0.1:8080" focused=(app.focus_field == "qbit_url") flex=1 action="focus:qbit_url"
+    ],
+    ui.Row spacing=8 height=34 children=[
+      ui.Label text="VPN / Proxy URL:" size=12 fg=th.fg_muted width=110 height=20,
+      ui.TextField text=s.proxy_url placeholder="socks5://127.0.0.1:1080 (optional)" focused=(app.focus_field == "proxy_url") flex=1 action="focus:proxy_url"
+    ],
+    ui.Switch label="Use qBittorrent for torrent downloads" checked=s.qbit_enabled width=460 action="toggle:qbit_enabled",
     ui.Switch label="Renew VPN exit IP on demand" checked=s.vpn_enabled width=460 action="toggle:vpn_enabled",
     ui.Row spacing=8 height=30 children=[
       ui.Button text="Test qBittorrent" height=28 pad=12 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:test_qbit",
@@ -962,6 +987,13 @@ def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
     ])
   extra
 
+def _chrome_buttons th:DuetTheme -> El
+  ui.Row spacing=6 pad=0 width=84 height=26 children=[
+    ui.Button text="—" width=24 height=24 pad=0 radius=12 size=11 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:minimize",
+    ui.Button text="□" width=24 height=24 pad=0 radius=12 size=11 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:maximize",
+    ui.Button text="×" width=24 height=24 pad=0 radius=12 size=13 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:close"
+  ]
+
 def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
   th = ui_theme.for_mode app.settings.dark_ui
   base_theme = ui_theme.ui_theme_for app.settings.dark_ui
@@ -1003,7 +1035,7 @@ def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
     ui.Label text=topbar_title size=13 bold=true fg=th.fg_muted height=20 flex=1,
     ui.Button text="View ▾" height=26 pad=10 radius=13 size=11 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:display",
     ui.Button text="•••" width=34 height=26 pad=6 radius=13 size=11 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:overflow",
-    ui.ChromeButtons
+    _chrome_buttons th
   ]
 
   mut main_kids: Array[El] = [
@@ -1087,6 +1119,26 @@ def _reader_total_secs app:DuetApp -> i64
       total_sec = last_sp.end_sec
   total_sec
 
+def _audio_path_for_work work:models.WorkDetail -> String
+  for a in work.assets
+    if a.kind == "audiobook" and (not (a.path.starts_with "starter://"))
+      if not a.tracks.is_empty
+        p = a.tracks[0].url
+        if fs.path_exists p
+          return p
+      if fs.path_exists a.path and (not (fs_is_dir a.path))
+        return a.path
+  ""
+
+def _sync_audio_engine inout app:DuetApp -> ()
+  if not app.audio_playing
+    audio.stop app.audio_eng
+    return ()
+  if app.view == "reader"
+    ap = _audio_path_for_work app.selected_work
+    if not ap.is_empty
+      _ = audio.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
+
 def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   if not app.audio_playing
     return false
@@ -1108,8 +1160,9 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
       else
         app.audio_secs = total_sec
         app.audio_playing = false
+        audio.stop app.audio_eng
     if app.settings.reader_follow_audio
-      app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+      app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
     _save_reader_pos app
     return true
   elif app.view == "briefing"
@@ -1146,6 +1199,7 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
 
 def dispatch inout app:DuetApp act:String -> ()
   if act == "window:close"
+    audio.stop app.audio_eng
     app.should_quit = true
     return ()
   elif act == "window:minimize"
@@ -1263,19 +1317,24 @@ def dispatch inout app:DuetApp act:String -> ()
     _save_reader_pos app
   elif act == "player:toggle"
     app.audio_playing = not app.audio_playing
+    _sync_audio_engine app
   elif act == "player:back15"
     app.audio_secs = app.audio_secs - 15
     if app.audio_secs < 0
       app.audio_secs = 0
-    app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+    app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
     _save_reader_pos app
+    if app.audio_playing
+      _sync_audio_engine app
   elif act == "player:fwd30"
     total_sec = _reader_total_secs app
     app.audio_secs = app.audio_secs + 30
     if app.audio_secs > total_sec
       app.audio_secs = total_sec
-    app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+    app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
     _save_reader_pos app
+    if app.audio_playing
+      _sync_audio_engine app
   elif act == "player:rate"
     if app.audio_rate_x100 == 100
       app.audio_rate_x100 = 125
@@ -1285,6 +1344,8 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_rate_x100 = 200
     else
       app.audio_rate_x100 = 100
+    if app.audio_playing
+      _sync_audio_engine app
   elif act == "action:scan"
     rep = library.scan_folders app.dbh app.settings.library_dirs
     _refresh_works app
@@ -1305,31 +1366,36 @@ def dispatch inout app:DuetApp act:String -> ()
     hid = act[3:]
     for h in app.search_hits
       if h.id == hid
-        db.add_download app.dbh "dl-$hid" "${h.title} (${h.source})" h.kind h.source "downloading" 25 h.size_bytes
+        msg = library.download_and_import app.dbh app.settings h
         _refresh_works app
-        app.toast_msg = "Started download: ${h.title} (${h.kind})"
+        app.toast_msg = msg
         break
   elif act.starts_with "job:sync:"
     wid = act[9:].to_i64 ?? 0
     if wid > 0
-      txt = library.chapter_text_for app.selected_work 0
-      sents = models.split_sentences txt
-      spans = reader_api.align_sentences_to_duration sents 0 0 90
-      db.save_sync_spans app.dbh wid spans
-      _ = db.add_job app.dbh "sync" wid app.selected_work.summary.title "done" 100 "Aligned ${spans.length} sentences with audio"
+      chs = library.chapter_titles_for app.selected_work
+      mut all_spans: Array[SyncSpan] = []
+      mut ci: i64 = 0
+      while ci < chs.length
+        txt = library.chapter_text_for app.selected_work ci
+        sents = models.split_sentences txt
+        cspans = reader_api.align_sentences_to_duration sents ci 0 90
+        for sp in cspans
+          all_spans.push sp
+        ci += 1
+      db.save_sync_spans app.dbh wid all_spans
+      _ = db.add_job app.dbh "sync" wid app.selected_work.summary.title "done" 100 "Aligned ${all_spans.length} sentences across ${chs.length} chapters"
       _open_work app wid
       _refresh_works app
-      app.toast_msg = "Synced ${spans.length} sentences for ${app.selected_work.summary.title}"
+      app.toast_msg = "Synced ${all_spans.length} sentences across ${chs.length} chapters"
   elif act.starts_with "job:cast:"
     wid = act[9:].to_i64 ?? 0
     if wid > 0
-      if app.selected_work.cast.is_empty
-        db.add_cast_member app.dbh wid "Narrator" "Warm, steady literary narrator" "qwen3-narrator" true
-        db.add_cast_member app.dbh wid "Protagonist" "Expressive lead character voice" "qwen3-lead" false
-      _ = db.add_job app.dbh "full_cast" wid app.selected_work.summary.title "queued" 0 "Casting character voices with Qwen3-TTS VoiceDesign"
+      added = library.extract_cast_from_work app.dbh app.settings app.selected_work
+      _ = db.add_job app.dbh "full_cast" wid app.selected_work.summary.title "done" 100 "Extracted $added cast voice(s) from chapter text"
       _open_work app wid
       _refresh_works app
-      app.toast_msg = "Queued Full Cast synthesis for ${app.selected_work.summary.title}"
+      app.toast_msg = "Extracted $added cast voice(s) for ${app.selected_work.summary.title}"
   elif act.starts_with "show:adskip:"
     sid = act[12:].to_i64 ?? 0
     if sid > 0
@@ -1366,9 +1432,15 @@ def dispatch inout app:DuetApp act:String -> ()
         app.briefing_secs = seg.start_sec
     app.audio_playing = true
   elif act == "action:gen_briefing"
-    _ = db.add_job app.dbh "podcast" 0 "Daily Briefing" "running" 45 "Synthesizing host dialogue with Qwen3-TTS"
+    app.briefing = library.generate_daily_briefing app.dbh app.settings
+    app.briefing_secs = 0
+    app.active_briefing_seg = 0
     _refresh_works app
-    app.toast_msg = "Generating fresh Daily Briefing..."
+    app.toast_msg = "Generated Daily Briefing (${app.briefing.length} segments from your feeds)"
+  elif act == "action:save_endpoints"
+    db.save_settings app.dbh app.settings
+    app.focus_field = ""
+    app.toast_msg = "Saved AI & download endpoints to SQLite"
   elif act == "action:add_folder"
     nf = app.new_folder_text.trim
     if not nf.is_empty
@@ -1390,10 +1462,10 @@ def dispatch inout app:DuetApp act:String -> ()
   elif act == "action:add_feed"
     nf = app.new_feed_text.trim
     if not nf.is_empty
-      db.add_show app.dbh "Custom RSS Show" "Subscribed Feed" "Podcast" nf
+      msg = library.subscribe_rss_feed app.dbh nf app.settings.proxy_url
       app.new_feed_text = ""
       _refresh_works app
-      app.toast_msg = "Subscribed to feed: $nf"
+      app.toast_msg = msg
   elif act == "action:ask_open"
     app.show_ask = true
     app.focus_field = "ask_text"
@@ -1404,7 +1476,16 @@ def dispatch inout app:DuetApp act:String -> ()
   elif act.starts_with "ask:"
     q = act[4:]
     if q == "recap"
-      app.ask_answer = "So far in ${app.selected_work.summary.title}, the opening introduces the narrator's motivation and sets the journey in motion (chapter ${app.reader_chapter + 1}, sentence ${app.reader_sentence + 1})."
+      raw_t = library.chapter_text_for app.selected_work app.reader_chapter
+      mut ctx = raw_t
+      if ctx.length > 800
+        ctx = ctx[0:800]
+      sys_p = "You are Duet's spoiler-free reading companion for ${app.selected_work.summary.title}. Summarize concisely without spoilers."
+      rep = indexers.ask_llm_chat app.settings.chat_endpoint app.settings.chat_model sys_p "Recap up to chapter ${app.reader_chapter + 1}, sentence ${app.reader_sentence + 1}:\n$ctx" app.settings.proxy_url
+      if rep.ok
+        app.ask_answer = rep.text
+      else
+        app.ask_answer = "LLM offline (${rep.err}): You are at chapter ${app.reader_chapter + 1}, sentence ${app.reader_sentence + 1} of ${app.selected_work.summary.title}."
     elif q == "speaker"
       raw_t = library.chapter_text_for app.selected_work app.reader_chapter
       sents = models.split_sentences raw_t
@@ -1426,7 +1507,16 @@ def dispatch inout app:DuetApp act:String -> ()
       de = reader_api.define_word target_w
       app.ask_answer = "${de.word} (${de.pos}): ${de.definition}"
     elif q == "send" and (not app.ask_text.trim.is_empty)
-      app.ask_answer = "Companion (${app.settings.chat_model}): Based on chapter ${app.reader_chapter + 1}, \"${app.ask_text}\" connects directly to the opening theme without spoiling later chapters."
+      raw_t = library.chapter_text_for app.selected_work app.reader_chapter
+      mut ctx = raw_t
+      if ctx.length > 800
+        ctx = ctx[0:800]
+      sys_p = "You are Duet's spoiler-free reading companion for ${app.selected_work.summary.title} by ${app.selected_work.summary.author}."
+      rep = indexers.ask_llm_chat app.settings.chat_endpoint app.settings.chat_model sys_p "Excerpt: $ctx\nQuestion: ${app.ask_text}" app.settings.proxy_url
+      if rep.ok
+        app.ask_answer = rep.text
+      else
+        app.ask_answer = "LLM offline (${rep.err}): could not reach ${app.settings.chat_endpoint}."
       app.ask_text = ""
   elif act == "action:dismiss_toast"
     app.toast_msg = ""

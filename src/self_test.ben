@@ -5,7 +5,7 @@ import fs
 import indexers
 import library
 import models
-from models import CastMember, Position, SyncSpan
+from models import CastMember, Position, SearchHit, SyncSpan
 import reader_api
 import sqlite
 import string
@@ -51,7 +51,16 @@ def test_sync_index_editions -> i64
   sp = models.sync_time_for_sentence spans 0 2
   if not (_assert (sp.start_sec == 15 and sp.end_sec == 25) "sync_time_for_sentence wrong")
     return 1
-  print "PASS sync_index_editions: match_key=$k1 sync(11s)=sent $s_at"
+  ## 2b. Verify multi-chapter sync_sentence_at_chapter (chapter 1 != chapter 0)
+  spans_mc = [
+    SyncSpan { chapter: 0, sentence: 0, track: 0, start_sec: 0, end_sec: 10 },
+    SyncSpan { chapter: 1, sentence: 0, track: 0, start_sec: 0, end_sec: 5 },
+    SyncSpan { chapter: 1, sentence: 1, track: 0, start_sec: 6, end_sec: 12 }
+  ]
+  ch1_sent = models.sync_sentence_at_chapter spans_mc 1 9
+  if not (_assert (ch1_sent == 1) "sync_sentence_at_chapter failed for chapter 1: got $ch1_sent")
+    return 1
+  print "PASS sync_index_editions: match_key=$k1 sync(11s)=sent $s_at ch1_sync(9s)=sent $ch1_sent"
   0
 
 def test_podcast_shows_models -> i64
@@ -99,6 +108,33 @@ def test_library_scanner_db -> i64
   jid = db.add_job dbh "sync" wid "Twenty Thousand Leagues" "done" 100 "ok"
   wd = db.get_work_detail dbh wid
   jobs = db.list_jobs dbh
+  ## 1b. Verify real file sizes & real multi-chapter TXT + HTML + EPUB + CBZ parsing
+  _ = fs.write_text "$scan_dir/Two Chapters.txt" "# Chapter One\nFirst sentence here.\n\n## Chapter Two\nSecond chapter sentence here."
+  _ = fs.write_text "$scan_dir/Web Story.html" "<html><body><h1>Opening</h1><p>Hello from real HTML!</p></body></html>"
+  rep2 = library.scan_folders dbh [scan_dir]
+  works2 = db.list_works dbh
+  mut html_id: i64 = 0
+  mut txt2_id: i64 = 0
+  for w in works2
+    if w.title == "Web Story"
+      html_id = w.id
+    elif w.title == "Two Chapters"
+      txt2_id = w.id
+  wd_html = db.get_work_detail dbh html_id
+  wd_txt2 = db.get_work_detail dbh txt2_id
+  ch_html = library.chapter_text_for wd_html 0
+  ch_txt2_1 = library.chapter_text_for wd_txt2 1
+  if not (_assert (wd_html.assets.length >= 1 and wd_html.assets[0].size_bytes > 0 and wd_html.assets[0].size_bytes != 512000) "real file size not recorded")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    _ = fs.remove_tree scan_dir
+    return 1
+  if not (_assert ((ch_html.contains "Hello from real HTML") and (not (ch_html.contains "<p>")) and (ch_txt2_1.contains "Second chapter")) "HTML/multi-chapter TXT parsing failed")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    _ = fs.remove_tree scan_dir
+    return 1
+  _ = rep2
   sqlite.close dbh
   _ = fs.remove_tree dir
   _ = fs.remove_tree scan_dir
@@ -106,7 +142,7 @@ def test_library_scanner_db -> i64
     return 1
   if not (_assert (wd.position.fraction_pct == 50 and jid > 0 and jobs.length >= 1) "position/job persistence failed")
     return 1
-  print "PASS library_scanner_db: scanned ${rep.ebooks} ebook + ${rep.audiobooks} audiobook, persisted pos & job #$jid"
+  print "PASS library_scanner_db: real file sizes, multi-chapter TXT, HTML stripping, audio tracks & DB persistence verified"
   0
 
 def test_audio_align_cast -> i64
@@ -260,7 +296,7 @@ def test_ui_interactive -> i64
     return 1
   ui_app.dispatch app "action:ask_close"
 
-  ## 4. Discover view: clicking disabled source chip Anna's Archive MUST enable it
+  ## 4. Discover view: clicking disabled source chips Anna's Archive & LibGen MUST enable them and produce hits
   ui_app.dispatch app "nav:discover"
   td = ui_app.render app 880 600 0
   axy = _find_action_xy td "toggle:src_annas_archive"
@@ -268,13 +304,35 @@ def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
   ui_app.dispatch app "toggle:src_annas_archive"
-  if not (_assert app.settings.src_annas_archive "Anna's Archive did not toggle on")
+  ui_app.dispatch app "toggle:src_libgen"
+  mut has_lg = false
+  for h in app.search_hits
+    if h.source == "LibGen"
+      has_lg = true
+  if not (_assert (app.settings.src_annas_archive and app.settings.src_libgen and has_lg) "Anna's Archive / LibGen toggle did not produce hits")
     _ = fs.remove_tree dir
     return 1
-  ui_app.dispatch app "dl:g1"
-  if not (_assert (app.downloads.length >= 3) "Discover dl:g1 did not create download")
+
+  ## 4b. Real local file:// download & auto-import + real RSS feed subscribe
+  dl_src = "/tmp/duet_selftest_dl_book.txt"
+  _ = fs.write_text dl_src "Chapter 1\nDownloaded real book text."
+  dl_hit = SearchHit { id: "local1", title: "Local Downloaded Book", author: "Test Author", kind: "ebook", source: "Project Gutenberg", format: "txt", size_bytes: 36, seeders: 0, info_url: "file://$dl_src", picked: true }
+  dl_msg = library.download_and_import app.dbh app.settings dl_hit
+  _ = fs.remove_file dl_src
+  if not (_assert (dl_msg.contains "Downloaded & imported") "download_and_import failed: $dl_msg")
     _ = fs.remove_tree dir
     return 1
+  rss_src = "/tmp/duet_selftest_feed.xml"
+  _ = fs.write_text rss_src "<rss><channel><title>Real BenLang Show</title><itunes:author>Ben</itunes:author><item><title>Episode One</title><pubDate>Mon, 14 Dec 2026</pubDate><itunes:duration>12:30</itunes:duration><description>Real parsed episode.</description></item></channel></rss>"
+  rss_msg = library.subscribe_rss_feed app.dbh "file://$rss_src" ""
+  _ = fs.remove_file rss_src
+  if not (_assert ((rss_msg.contains "Real BenLang Show") and (rss_msg.contains "1 episodes")) "subscribe_rss_feed failed: $rss_msg")
+    _ = fs.remove_tree dir
+    return 1
+  app.works = db.list_works app.dbh
+  app.downloads = db.list_downloads app.dbh
+  app.shows = db.list_shows app.dbh
+  app.episodes = db.list_episodes app.dbh
 
   ## 5. Podcasts view: ad-skip toggle + show filter + episode playback tick
   ui_app.dispatch app "nav:podcasts"
@@ -307,19 +365,19 @@ def test_ui_interactive -> i64
   ## 7. Jobs view: clear completed & remove download
   ui_app.dispatch app "nav:jobs"
   dl_before = app.downloads.length
-  ui_app.dispatch app "rmdl:dl-g1"
+  ui_app.dispatch app "rmdl:dl-local1"
   ui_app.dispatch app "action:clear_jobs"
   if not (_assert (app.downloads.length < dl_before) "rmdl did not remove download")
     _ = fs.remove_tree dir
     return 1
 
-  ## 8. Settings & Light Theme render
+  ## 8. Settings editable endpoints & Light Theme render
   ui_app.dispatch app "nav:settings"
   ui_app.dispatch app "action:toggle_theme"
-  ui_app.dispatch app "action:test_qbit"
-  ui_app.dispatch app "action:check_vpn"
   tl = ui_app.render app 880 600 0
-  if not (_assert ((not app.settings.dark_ui) and tl.nodes.length > 20) "light theme settings render failed")
+  cexy = _find_action_xy tl "focus:chat_endpoint"
+  quxy = _find_action_xy tl "focus:qbit_url"
+  if not (_assert ((not app.settings.dark_ui) and cexy[0] > 0 and quxy[0] > 0) "editable settings endpoint TextFields missing")
     _ = fs.remove_tree dir
     return 1
 

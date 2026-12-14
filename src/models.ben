@@ -349,6 +349,22 @@ def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
       best_sent = sp.sentence
   best_sent
 
+## Chapter-aware lookup in SyncSpans: finds sentence index for (chapter, sec).
+def sync_sentence_at_chapter spans:Array[SyncSpan] chapter:i64 sec:i64 -> i64
+  mut found_ch = false
+  for sp in spans
+    if sp.chapter == chapter
+      found_ch = true
+      if sec >= sp.start_sec and sec <= sp.end_sec
+        return sp.sentence
+  if found_ch
+    mut best_sent: i64 = 0
+    for sp in spans
+      if sp.chapter == chapter and sp.start_sec <= sec
+        best_sent = sp.sentence
+    return best_sent
+  sync_sentence_at spans 0 sec
+
 def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> SyncSpan
   for sp in spans
     if sp.chapter == chapter and sp.sentence == sentence

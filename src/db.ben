@@ -49,6 +49,7 @@ def open_db data_dir:String -> sqlite.Db
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS downloads (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, state TEXT NOT NULL, progress_pct INTEGER NOT NULL DEFAULT 0, size_bytes INTEGER NOT NULL DEFAULT 0, error_msg TEXT NOT NULL DEFAULT '');"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS shows (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', feed_url TEXT NOT NULL UNIQUE, auto_ad_skip INTEGER NOT NULL DEFAULT 1);"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS episodes (id INTEGER PRIMARY KEY, show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', duration_secs INTEGER NOT NULL DEFAULT 0, progress_secs INTEGER NOT NULL DEFAULT 0, has_ad_scan INTEGER NOT NULL DEFAULT 0, ad_segments INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '');"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS briefing_segments (idx INTEGER PRIMARY KEY, topic TEXT NOT NULL, headline TEXT NOT NULL, source TEXT NOT NULL, start_sec INTEGER NOT NULL, duration_secs INTEGER NOT NULL, speaker TEXT NOT NULL);"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);"
   db
 
@@ -271,7 +272,40 @@ def upsert_work_and_asset db:sqlite.Db title:String author:String year:i64 desc:
   a_ex = sqlite.query db "SELECT id FROM assets WHERE path = ${sqlite.sql_quote (_esc fpath)};"
   if a_ex.is_empty
     _ = sqlite.exec db "INSERT INTO assets (work_id, kind, format, path, size_bytes, duration_secs, origin) VALUES ($wid, ${sqlite.sql_quote kind}, ${sqlite.sql_quote fmt}, ${sqlite.sql_quote (_esc fpath)}, $size_bytes, $dur_secs, ${sqlite.sql_quote origin});"
+  else
+    _ = sqlite.exec db "UPDATE assets SET size_bytes = $size_bytes, duration_secs = $dur_secs WHERE path = ${sqlite.sql_quote (_esc fpath)};"
   wid
+
+def get_asset_by_path db:sqlite.Db fpath:String -> i64
+  if not (sqlite.is_open db)
+    return 0
+  r = sqlite.query db "SELECT id FROM assets WHERE path = ${sqlite.sql_quote (_esc fpath)} LIMIT 1;"
+  if r.is_empty
+    return 0
+  _to_i64 r[0][0]
+
+def get_asset_by_id db:sqlite.Db asset_id:i64 -> models.Asset
+  mut out = Asset { id: 0, work_id: 0, kind: "", format: "", path: "", size_bytes: 0, duration_secs: 0, origin: "", tracks: [] }
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT id, work_id, kind, format, path, size_bytes, duration_secs, origin FROM assets WHERE id = $asset_id LIMIT 1;"
+  if rows.is_empty or rows[0].length < 8
+    return out
+  r = rows[0]
+  mut trks: Array[models.Track] = []
+  tr = sqlite.query db "SELECT idx, title, duration_secs, url FROM tracks WHERE asset_id = $asset_id ORDER BY idx ASC;"
+  for trow in tr
+    if trow.length >= 4
+      trks.push (Track { index: _to_i64 trow[0], title: _unesc trow[1], duration_secs: _to_i64 trow[2], url: _unesc trow[3] })
+  Asset {
+    id: _to_i64 r[0], work_id: _to_i64 r[1], kind: r[2], format: r[3], path: _unesc r[4],
+    size_bytes: _to_i64 r[5], duration_secs: _to_i64 r[6], origin: r[7], tracks: trks
+  }
+
+def upsert_track db:sqlite.Db asset_id:i64 idx:i64 title:String dur_secs:i64 url:String -> ()
+  if not (sqlite.is_open db) or asset_id <= 0
+    return ()
+  _ = sqlite.exec db "INSERT OR REPLACE INTO tracks (asset_id, idx, title, duration_secs, url) VALUES ($asset_id, $idx, ${sqlite.sql_quote (_esc title)}, $dur_secs, ${sqlite.sql_quote (_esc url)});"
 
 def list_jobs db:sqlite.Db -> Array[models.JobItem]
   mut out: Array[models.JobItem] = []
@@ -363,6 +397,43 @@ def add_show db:sqlite.Db title:String author:String category:String feed_url:St
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
+
+def add_show_get_id db:sqlite.Db title:String author:String category:String feed_url:String -> i64
+  if not (sqlite.is_open db)
+    return 0
+  _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
+  r = sqlite.query db "SELECT id FROM shows WHERE feed_url = ${sqlite.sql_quote (_esc feed_url)} LIMIT 1;"
+  if r.is_empty
+    return 0
+  _to_i64 r[0][0]
+
+def add_episode db:sqlite.Db show_id:i64 title:String published:String dur_secs:i64 summary:String -> ()
+  if not (sqlite.is_open db) or show_id <= 0
+    return ()
+  ex = sqlite.query db "SELECT id FROM episodes WHERE show_id = $show_id AND title = ${sqlite.sql_quote (_esc title)} LIMIT 1;"
+  if ex.is_empty
+    _ = sqlite.exec db "INSERT INTO episodes (show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES ($show_id, ${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc published)}, $dur_secs, 0, 0, 0, ${sqlite.sql_quote (_esc summary)});"
+
+def save_briefing_segments db:sqlite.Db segs:Array[models.BriefingSegment] -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM briefing_segments;"
+  for seg in segs
+    _ = sqlite.exec db "INSERT INTO briefing_segments (idx, topic, headline, source, start_sec, duration_secs, speaker) VALUES (${seg.index}, ${sqlite.sql_quote (_esc seg.topic)}, ${sqlite.sql_quote (_esc seg.headline)}, ${sqlite.sql_quote (_esc seg.source)}, ${seg.start_sec}, ${seg.duration_secs}, ${sqlite.sql_quote (_esc seg.speaker)});"
+
+def list_briefing_segments db:sqlite.Db -> Array[models.BriefingSegment]
+  mut out: Array[models.BriefingSegment] = []
+  if not (sqlite.is_open db)
+    return out
+  rows = sqlite.query db "SELECT idx, topic, headline, source, start_sec, duration_secs, speaker FROM briefing_segments ORDER BY idx ASC;"
+  for r in rows
+    if r.length >= 7
+      out.push (BriefingSegment {
+        index: _to_i64 r[0], topic: _unesc r[1], headline: _unesc r[2],
+        source: _unesc r[3], start_sec: _to_i64 r[4], duration_secs: _to_i64 r[5],
+        speaker: _unesc r[6]
+      })
+  out
 
 def toggle_show_ad_skip db:sqlite.Db show_id:i64 -> ()
   if not (sqlite.is_open db)

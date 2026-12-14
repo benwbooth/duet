@@ -36,6 +36,8 @@ def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> 
         ui_app.dispatch app "action:add_feed"
       elif app.focus_field == "ask_text"
         ui_app.dispatch app "ask:send"
+      elif app.focus_field == "chat_endpoint" or app.focus_field == "chat_model" or app.focus_field == "tts_endpoint" or app.focus_field == "qbit_url" or app.focus_field == "proxy_url"
+        ui_app.dispatch app "action:save_endpoints"
       elif app.focus_field == "lib_search"
         app.focus_field = ""
       return ()
@@ -50,6 +52,16 @@ def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> 
       app.new_feed_text = ui.key_edit app.new_feed_text kc ch
     elif app.focus_field == "ask_text"
       app.ask_text = ui.key_edit app.ask_text kc ch
+    elif app.focus_field == "chat_endpoint"
+      app.settings.chat_endpoint = ui.key_edit app.settings.chat_endpoint kc ch
+    elif app.focus_field == "chat_model"
+      app.settings.chat_model = ui.key_edit app.settings.chat_model kc ch
+    elif app.focus_field == "tts_endpoint"
+      app.settings.tts_endpoint = ui.key_edit app.settings.tts_endpoint kc ch
+    elif app.focus_field == "qbit_url"
+      app.settings.qbit_url = ui.key_edit app.settings.qbit_url kc ch
+    elif app.focus_field == "proxy_url"
+      app.settings.proxy_url = ui.key_edit app.settings.proxy_url kc ch
     return ()
 
   ## Global & view keyboard shortcuts

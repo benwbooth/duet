@@ -1,0 +1,61 @@
+## Pure-BenLang audio playback engine for Duet (libmpv via media stdlib + pw-play/ffplay subprocess fallback).
+import fs
+import media
+import process
+import string
+
+struct AudioEngine
+  active: bool
+  backend: String      ## "mpv" | "pw-play" | "none"
+  current_path: String
+  pid_file: String
+
+def engine_new -> AudioEngine
+  AudioEngine {
+    active: false,
+    backend: "none",
+    current_path: "",
+    pid_file: "/tmp/duet_ben_audio.pid"
+  }
+
+def _sh_quote s:String -> String
+  rep = s.replace "'" "'\"'\"'"
+  "'$rep'"
+
+def stop inout eng:AudioEngine -> ()
+  if fs.path_exists eng.pid_file
+    pid_s = ((fs.read_text eng.pid_file) ?? "").trim
+    if not pid_s.is_empty
+      _ = process.run_sh "kill $pid_s 2>/dev/null || true"
+    _ = fs.remove_file eng.pid_file
+  eng.active = false
+  eng.current_path = ""
+
+def play_file inout eng:AudioEngine path:String start_sec:i64=0 rate_x100:i64=100 -> bool
+  stop eng
+  if path.is_empty or (path.starts_with "starter://") or (not (fs.path_exists path))
+    return false
+  qpath = _sh_quote path
+  qpid = _sh_quote eng.pid_file
+  ## Prefer mpv CLI if installed (supports --start and --speed), else ffplay, else pw-play
+  if not (process.which "mpv").is_empty
+    spd_i = rate_x100 / 100
+    spd_d = rate_x100 % 100
+    _ = process.run_sh "mpv --no-video --really-quiet --start=$start_sec --speed=${spd_i}.${spd_d} $qpath >/dev/null 2>&1 & echo \$! > $qpid"
+    eng.active = true
+    eng.backend = "mpv"
+    eng.current_path = path
+    return true
+  if not (process.which "ffplay").is_empty
+    _ = process.run_sh "ffplay -nodisp -autoexit -loglevel quiet -ss $start_sec $qpath >/dev/null 2>&1 & echo \$! > $qpid"
+    eng.active = true
+    eng.backend = "ffplay"
+    eng.current_path = path
+    return true
+  if not (process.which "pw-play").is_empty
+    _ = process.run_sh "pw-play $qpath >/dev/null 2>&1 & echo \$! > $qpid"
+    eng.active = true
+    eng.backend = "pw-play"
+    eng.current_path = path
+    return true
+  false
