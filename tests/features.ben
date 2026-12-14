@@ -54,8 +54,8 @@ struct SuiteCtx
   web_pass: i64
   web_fail: i64
 
-def PROJ_DIR -> String = "/home/ben/src/duet-ben"
-def BEN_BIN -> String = "/home/ben/.local/bin/ben"
+def PROJ_DIR -> String = "/home/ben/src/duet"
+def BEN_BIN -> String = "/home/ben/src/benos/out/ben"
 def PROGRESS_DB_BIN -> String = "/home/ben/src/benos/out/progress_db"
 def TMP_LOG -> String = "/tmp/duet_ben_feat_cmd.log"
 def PPM_OUT -> String = "/tmp/duet-ben_feat_benui.ppm"

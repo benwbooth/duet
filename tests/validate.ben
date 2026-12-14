@@ -35,8 +35,8 @@ struct SuiteState
   skipped: i64
   no_db: bool
 
-def PROJ_DIR -> String = "/home/ben/src/duet-ben"
-def BEN_BIN -> String = "/home/ben/.local/bin/ben"
+def PROJ_DIR -> String = "/home/ben/src/duet"
+def BEN_BIN -> String = "/home/ben/src/benos/out/ben"
 def PROGRESS_DB_BIN -> String = "/home/ben/src/benos/out/progress_db"
 def TMP_OUT -> String = "/tmp/duet_ben_val_cmd.log"
 def PPM_OUT -> String = "/tmp/duet-ben_benui.ppm"

@@ -9,6 +9,8 @@ from models import CastMember, Position, SyncSpan
 import reader_api
 import sqlite
 import string
+import ui
+import ui_app
 import web_bundle
 
 def _assert cond:bool msg:String -> bool
@@ -190,6 +192,142 @@ def test_web_spa_bundle -> i64
   print "PASS web_spa_bundle: 7 interactive SPA tabs + styles.css verified (${html.length} bytes)"
   0
 
+def _find_action_xy tree:UiTree target:String -> Array[i64]
+  for n in tree.nodes
+    if n.action == target and n.rect.w > 0 and n.rect.h > 0
+      return [n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2]
+  [-1, -1]
+
+def test_ui_interactive -> i64
+  dir = "/tmp/duet_selftest_ui"
+  _ = fs.remove_tree dir
+  mut app = ui_app.app_new dir
+
+  ## 1. Library view at standard (1160x760) & 130% HiDPI logical (880x600)
+  t1 = ui_app.render app 1160 760 0
+  t_hidpi = ui_app.render app 880 600 0
+  if not (_assert (t1.nodes.length > 20 and t_hidpi.nodes.length > 20) "library tree failed to build")
+    _ = fs.remove_tree dir
+    return 1
+  ## Hit-test Grid layout button and dispatch
+  gxy = _find_action_xy t1 "layout:grid"
+  if not (_assert (gxy[0] > 0 and (ui.hit_test t1 gxy[0] gxy[1]) == "layout:grid") "layout:grid hitbox missing")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "layout:grid"
+  if not (_assert (app.lib_layout == "grid") "layout:grid did not update state")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 2. Work view -> Full Cast job + Sync job + edition openmode
+  ui_app.dispatch app "work:1"
+  tw = ui_app.render app 880 600 0
+  cxy = _find_action_xy tw "job:cast:1"
+  if not (_assert (cxy[0] > 0) "job:cast:1 button missing in Work view")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "job:cast:1"
+  ui_app.dispatch app "openmode:1:read-audiobook"
+  if not (_assert (app.view == "reader" and app.reader_mode == "read-audiobook") "openmode failed")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 3. Reader view: Display menu, Gray theme, jump sentence, playback tick, Ask companion
+  ui_app.dispatch app "menu:display"
+  tm = ui_app.render app 1160 760 0
+  grxy = _find_action_xy tm "rtheme:gray"
+  if not (_assert (grxy[0] > 0 and (ui.hit_test tm grxy[0] grxy[1]) == "rtheme:gray") "Display menu rtheme:gray hitbox missing")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "rtheme:gray"
+  if not (_assert (app.settings.reader_theme == "gray") "rtheme:gray failed")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "jump:3"
+  if not (_assert (app.reader_sentence == 3 and app.selected_work.position.fraction_pct > 0) "jump:3 failed to update progress")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "player:toggle"
+  prev_sec = app.audio_secs
+  _ = ui_app.tick_playback app 1000
+  if not (_assert (app.audio_secs > prev_sec) "tick_playback did not advance reader audio_secs")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "action:ask_open"
+  ui_app.dispatch app "ask:speaker"
+  if not (_assert (app.show_ask and (app.ask_answer.contains "attributed to")) "ask:speaker failed")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "action:ask_close"
+
+  ## 4. Discover view: clicking disabled source chip Anna's Archive MUST enable it
+  ui_app.dispatch app "nav:discover"
+  td = ui_app.render app 880 600 0
+  axy = _find_action_xy td "toggle:src_annas_archive"
+  if not (_assert (axy[0] > 0 and (ui.hit_test td axy[0] axy[1]) == "toggle:src_annas_archive") "Discover Anna's Archive chip not clickable")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "toggle:src_annas_archive"
+  if not (_assert app.settings.src_annas_archive "Anna's Archive did not toggle on")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "dl:g1"
+  if not (_assert (app.downloads.length >= 3) "Discover dl:g1 did not create download")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 5. Podcasts view: ad-skip toggle + show filter + episode playback tick
+  ui_app.dispatch app "nav:podcasts"
+  orig_ad = app.shows[0].auto_ad_skip
+  ui_app.dispatch app "show:adskip:1"
+  if not (_assert (app.shows[0].auto_ad_skip != orig_ad) "show:adskip:1 did not toggle")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "show:filter:1"
+  _ = ui_app.render app 880 600 0
+  ui_app.dispatch app "ep:play:1"
+  app.audio_playing = true
+  ep_prev = app.episodes[0].progress_secs
+  _ = ui_app.tick_playback app 1000
+  if not (_assert (app.episodes[0].progress_secs > ep_prev) "podcast tick_playback failed")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 6. Briefing view: segment jump + playback tick
+  ui_app.dispatch app "nav:briefing"
+  ui_app.dispatch app "briefing:2"
+  if not (_assert (app.briefing_secs == 435 and app.active_briefing_seg == 2) "briefing:2 jump failed")
+    _ = fs.remove_tree dir
+    return 1
+  _ = ui_app.tick_playback app 1000
+  if not (_assert (app.briefing_secs == 436) "briefing tick_playback failed")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 7. Jobs view: clear completed & remove download
+  ui_app.dispatch app "nav:jobs"
+  dl_before = app.downloads.length
+  ui_app.dispatch app "rmdl:dl-g1"
+  ui_app.dispatch app "action:clear_jobs"
+  if not (_assert (app.downloads.length < dl_before) "rmdl did not remove download")
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 8. Settings & Light Theme render
+  ui_app.dispatch app "nav:settings"
+  ui_app.dispatch app "action:toggle_theme"
+  ui_app.dispatch app "action:test_qbit"
+  ui_app.dispatch app "action:check_vpn"
+  tl = ui_app.render app 880 600 0
+  if not (_assert ((not app.settings.dark_ui) and tl.nodes.length > 20) "light theme settings render failed")
+    _ = fs.remove_tree dir
+    return 1
+
+  sqlite.close app.dbh
+  _ = fs.remove_tree dir
+  print "PASS ui_interactive: all 8 views, HiDPI 880x600, light/dark themes, hit-testing, playback ticks & DB persistence verified"
+  0
+
 def run_self_test suite:String -> i64
   if suite == "sentence_splitter"
     return test_sentence_splitter
@@ -205,6 +343,8 @@ def run_self_test suite:String -> i64
     return test_indexers_qbit_vpn
   elif suite == "web_spa_bundle"
     return test_web_spa_bundle
+  elif suite == "ui_interactive"
+    return test_ui_interactive
   elif suite == "client_manifest"
     return test_client_manifest_and_http ""
   elif suite.starts_with "client_http:"

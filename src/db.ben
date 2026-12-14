@@ -295,6 +295,17 @@ def add_job db:sqlite.Db kind:String work_id:i64 work_title:String status:String
     return 0
   _to_i64 r[0][0]
 
+def clear_completed_jobs db:sqlite.Db -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM jobs WHERE status = 'done' OR status = 'failed';"
+
+def add_cast_member db:sqlite.Db work_id:i64 name:String desc:String voice:String is_narrator:bool -> ()
+  if not (sqlite.is_open db)
+    return ()
+  nr = _bool_i is_narrator
+  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($work_id, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote (_esc desc)}, ${sqlite.sql_quote (_esc voice)}, $nr);"
+
 def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
   mut out: Array[models.DownloadItem] = []
   if not (sqlite.is_open db)
@@ -352,6 +363,16 @@ def add_show db:sqlite.Db title:String author:String category:String feed_url:St
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
+
+def toggle_show_ad_skip db:sqlite.Db show_id:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "UPDATE shows SET auto_ad_skip = CASE WHEN auto_ad_skip = 1 THEN 0 ELSE 1 END WHERE id = $show_id;"
+
+def update_episode_progress db:sqlite.Db ep_id:i64 progress_secs:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "UPDATE episodes SET progress_secs = $progress_secs WHERE id = $ep_id;"
 
 def list_episodes db:sqlite.Db -> Array[models.PodcastEpisode]
   mut out: Array[models.PodcastEpisode] = []

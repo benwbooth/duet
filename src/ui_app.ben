@@ -1,5 +1,6 @@
 ## Duet BenUI application state, views (Library, Work, Reader, Discover, Podcasts, Briefing, Jobs, Settings), and action dispatch.
 import db
+import indexers
 import library
 import models
 from models import Asset, BriefingSegment, CastMember, DownloadItem, DuetSettings, JobItem, PodcastEpisode, PodcastShow, Position, SearchHit, SyncSpan, WorkDetail, WorkSummary
@@ -38,7 +39,10 @@ struct DuetApp
   audio_secs: i64
   audio_rate_x100: i64      ## 100 = 1.0x, 125 = 1.25x, 150 = 1.5x
   active_ep_id: i64
+  active_show_filter: i64
   active_briefing_seg: i64
+  briefing_secs: i64
+  audio_tick_accum: i64
   menu_mode: String         ## "" | "display" | "overflow"
   show_ask: bool
   toast_msg: String
@@ -87,7 +91,10 @@ def app_new data_dir:String -> DuetApp
     audio_secs: detail.position.seconds,
     audio_rate_x100: 100,
     active_ep_id: 1,
+    active_show_filter: 0,
     active_briefing_seg: 0,
+    briefing_secs: 0,
+    audio_tick_accum: 0,
     menu_mode: "",
     show_ask: false,
     toast_msg: "",
@@ -246,30 +253,44 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
   if app.works.length == 1
     count_txt = "1 book"
 
+  mut search_w: i64 = 240
+  if content_w < 740
+    search_w = 180
   items.push (ui.Row spacing=10 pad=0 height=44 children=[
     ui.Column spacing=2 flex=1 children=[
       ui.Label text="Library" size=22 bold=true fg=th.fg height=26,
       ui.Label text=count_txt size=12 fg=th.fg_muted height=16
     ],
-    ui.TextField text=app.lib_search placeholder="Filter title, author, series..." focused=(app.focus_field == "lib_search") width=240 action="focus:lib_search",
+    ui.TextField text=app.lib_search placeholder="Filter title, author, series..." focused=(app.focus_field == "lib_search") width=search_w action="focus:lib_search",
     _pri_btn "Scan folders" 32 14 16 12 "action:scan" th
   ])
 
-  ## Continue Reading shelf
+  ## Continue Reading shelf (responsive to content_w for 130% HiDPI scaling)
   mut reading: Array[models.WorkSummary] = []
   for w in app.works
     if w.progress_pct > 0 and w.progress_pct < 100
       reading.push w
   if (not reading.is_empty) and app.lib_search.is_empty and app.lib_filter == "all"
     items.push (ui.Label text="Continue" size=15 bold=true fg=th.fg height=22)
+    avail_w = content_w - 44
+    mut cont_max: i64 = 3
+    if avail_w < 780
+      cont_max = 2
+    if reading.length < cont_max
+      cont_max = reading.length
+    mut cont_w = (avail_w - (cont_max - 1) * 12) / cont_max
+    if cont_w > 300
+      cont_w = 300
+    if cont_w < 220
+      cont_w = 220
     mut cont_cards: Array[El] = []
     mut ci: i64 = 0
     for rw in reading
-      if ci >= 3
+      if ci >= cont_max
         break
-      cont_cards.push (ui.Card pad=12 spacing=10 width=285 radius=14 bg=th.card_bg border=th.border action="read:${rw.id}" children=[
+      cont_cards.push (ui.Card pad=12 spacing=10 width=cont_w radius=14 bg=th.card_bg border=th.border action="read:${rw.id}" children=[
         ui.Row spacing=12 pad=0 children=[
-          _cover_widget rw.title rw.author rw.cover_hue 72 98 "read:${rw.id}",
+          _cover_widget rw.title rw.author rw.cover_hue 68 94 "read:${rw.id}",
           ui.Column spacing=5 flex=1 children=[
             ui.Label text=rw.title size=14 bold=true fg=th.fg height=20 action="read:${rw.id}",
             ui.Label text=rw.author size=11 fg=th.fg_muted height=16,
@@ -284,18 +305,32 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
       ci += 1
     items.push (ui.Row spacing=12 pad=0 children=cont_cards)
 
-  ## Filter & Layout chips bar
-  items.push (ui.Row spacing=8 pad=0 height=34 children=[
-    ui.Label text="All books" size=15 bold=true fg=th.fg height=22 flex=1,
-    _chip_btn "Shelf" (app.lib_layout == "shelf") "layout:shelf" th th.surface_2,
-    _chip_btn "Grid" (app.lib_layout == "grid") "layout:grid" th th.surface_2,
-    _chip_btn "List" (app.lib_layout == "list") "layout:list" th th.surface_2,
-    ui.Spacer flex=0,
-    _chip_btn "All" (app.lib_filter == "all") "filter:all" th th.card_bg,
-    _chip_btn "Ebooks" (app.lib_filter == "ebooks") "filter:ebooks" th th.card_bg,
-    _chip_btn "Audiobooks" (app.lib_filter == "audiobooks") "filter:audiobooks" th th.card_bg,
-    _chip_btn "Synced" (app.lib_filter == "sync") "filter:sync" th th.card_bg
-  ])
+  ## Filter & Layout chips bar (wraps cleanly on narrow/130% HiDPI viewports)
+  if content_w < 760
+    items.push (ui.Row spacing=8 pad=0 height=32 children=[
+      ui.Label text="All books" size=15 bold=true fg=th.fg height=22 flex=1,
+      _chip_btn "Shelf" (app.lib_layout == "shelf") "layout:shelf" th th.surface_2,
+      _chip_btn "Grid" (app.lib_layout == "grid") "layout:grid" th th.surface_2,
+      _chip_btn "List" (app.lib_layout == "list") "layout:list" th th.surface_2
+    ])
+    items.push (ui.Flow spacing=6 pad=0 children=[
+      _chip_btn "All" (app.lib_filter == "all") "filter:all" th th.card_bg,
+      _chip_btn "Ebooks" (app.lib_filter == "ebooks") "filter:ebooks" th th.card_bg,
+      _chip_btn "Audiobooks" (app.lib_filter == "audiobooks") "filter:audiobooks" th th.card_bg,
+      _chip_btn "Synced" (app.lib_filter == "sync") "filter:sync" th th.card_bg
+    ])
+  else
+    items.push (ui.Row spacing=8 pad=0 height=34 children=[
+      ui.Label text="All books" size=15 bold=true fg=th.fg height=22 flex=1,
+      _chip_btn "Shelf" (app.lib_layout == "shelf") "layout:shelf" th th.surface_2,
+      _chip_btn "Grid" (app.lib_layout == "grid") "layout:grid" th th.surface_2,
+      _chip_btn "List" (app.lib_layout == "list") "layout:list" th th.surface_2,
+      ui.Spacer flex=0,
+      _chip_btn "All" (app.lib_filter == "all") "filter:all" th th.card_bg,
+      _chip_btn "Ebooks" (app.lib_filter == "ebooks") "filter:ebooks" th th.card_bg,
+      _chip_btn "Audiobooks" (app.lib_filter == "audiobooks") "filter:audiobooks" th th.card_bg,
+      _chip_btn "Synced" (app.lib_filter == "sync") "filter:sync" th th.card_bg
+    ])
 
   if filtered.is_empty
     items.push (ui.Card pad=24 spacing=10 radius=14 bg=th.card_bg border=th.border children=[
@@ -376,9 +411,10 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
         ui.Label text=meta size=13 fg=th.fg_muted height=18,
         _badge_row s th,
         ui.WrapLabel text=w.description size=13 fg=th.fg_muted,
-        ui.Row spacing=10 height=38 children=[
+        ui.Flow spacing=8 pad=0 children=[
           _pri_btn primary_lbl 36 18 18 13 "read:${s.id}" th,
           ui.Button text="Start Sync Job" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="job:sync:${s.id}",
+          ui.Button text="Full Cast (AI)" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.ai_bg has_fg=true fg=th.ai_fg action="job:cast:${s.id}",
           ui.Button text="Find Edition" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="discover:${s.title}"
         ]
       ]
@@ -388,10 +424,13 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
   items.push (ui.Label text="Editions" size=16 bold=true fg=th.fg height=24)
   for a in w.assets
     mut lbl = "Original ${models.to_upper a.format}"
+    mut open_act = "openmode:${s.id}:read"
     if a.kind == "audiobook" and a.origin == "generated"
       lbl = "Full cast (AI · ${models.to_upper a.format})"
+      open_act = "openmode:${s.id}:read-cast"
     elif a.kind == "audiobook"
       lbl = "Original narration (${models.to_upper a.format})"
+      open_act = "openmode:${s.id}:listen"
     mut detail = models.size_label a.size_bytes
     if a.duration_secs > 0
       detail = "${models.format_time a.duration_secs} · $detail"
@@ -399,7 +438,7 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
       ui.Row spacing=10 height=28 children=[
         ui.Label text=lbl size=13 bold=true fg=th.fg height=20 flex=1,
         ui.Label text=detail size=12 fg=th.fg_muted height=18,
-        _pri_btn "Open" 26 12 13 11 "read:${s.id}" th
+        _pri_btn "Open" 26 12 13 11 open_act th
       ],
       ui.Label text=a.path size=11 fg=th.fg_muted height=16
     ])
@@ -433,10 +472,10 @@ def _reader_view app:DuetApp th:DuetTheme -> Array[El]
   raw_text = library.chapter_text_for w ch_idx
   sents = models.split_sentences raw_text
 
-  ## Page color palette based on settings.reader_theme
+  ## Page color palette based on settings.reader_theme (always self-consistent contrast)
   mut page_bg = ui.rgb 24 22 20
   mut page_fg = ui.rgb 224 216 204
-  mut page_now = th.now_bg
+  mut page_now = ui.rgb 77 60 20
   if app.settings.reader_theme == "light"
     page_bg = ui.rgb 255 253 249
     page_fg = ui.rgb 34 32 29
@@ -455,13 +494,38 @@ def _reader_view app:DuetApp th:DuetTheme -> Array[El]
     ui.Button text="< Library" height=28 pad=10 radius=14 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="work:${s.id}",
     ui.Column spacing=1 flex=1 children=[
       ui.Label text=s.title size=14 bold=true fg=th.fg height=18,
-      ui.Label text=ch_title size=11 fg=th.fg_muted height=14
+      ui.Label text="$ch_title (${ch_idx + 1}/${chapters.length})" size=11 fg=th.fg_muted height=14
     ],
     ui.Button text="< Prev" height=28 pad=10 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:prev_ch",
     ui.Button text="Next >" height=28 pad=10 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:next_ch",
     ui.Button text="Display ▾" height=28 pad=12 radius=14 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:display",
     _pri_btn "Ask" 28 14 14 12 "action:ask_open" th
   ])
+
+  if app.reader_mode == "listen"
+    mut cur_sent = ""
+    if app.reader_sentence >= 0 and app.reader_sentence < sents.length
+      cur_sent = sents[app.reader_sentence]
+    elif not sents.is_empty
+      cur_sent = sents[0]
+    items.push (ui.Card pad=24 spacing=14 radius=16 bg=th.card_bg border=th.border children=[
+      ui.Row spacing=20 pad=0 children=[
+        _cover_widget s.title s.author s.cover_hue 140 205 "work:${s.id}",
+        ui.Column spacing=8 flex=1 children=[
+          ui.Label text=s.title size=20 bold=true fg=th.fg height=26,
+          ui.Label text="${s.author} · $ch_title" size=13 fg=th.fg_muted height=18,
+          ui.Label text="Now Speaking (Sentence ${app.reader_sentence + 1} of ${sents.length})" size=12 bold=true fg=th.accent height=18,
+          ui.Card pad=14 spacing=6 radius=12 bg=th.surface_2 border=th.border children=[
+            ui.WrapLabel text=cur_sent size=app.settings.reader_font_size bold=false fg=th.fg
+          ],
+          ui.Row spacing=8 height=30 children=[
+            ui.Button text="Switch to Read Along" height=28 pad=12 radius=14 size=11 has_bg=true bg=th.accent_soft has_fg=true fg=th.accent action="reader:cycle_mode",
+            ui.Button text="Who is speaking?" height=28 pad=12 radius=14 size=11 has_bg=true bg=th.ai_bg has_fg=true fg=th.ai_fg action="action:ask_open"
+          ]
+        ]
+      ]
+    ])
+    return items
 
   mut page_children: Array[El] = [
     ui.Label text=ch_title size=18 bold=true fg=page_fg height=26,
@@ -528,6 +592,11 @@ def _reader_player_dock app:DuetApp th:DuetTheme -> El
     ]
   ]
 
+def _src_chip label:String active:bool action:String th:DuetTheme -> El
+  if active
+    return ui.Button text="✓ $label" height=24 pad=10 radius=12 size=11 bold=true has_bg=true bg=th.good_soft has_fg=true fg=th.good action=action
+  ui.Button text=label height=24 pad=10 radius=12 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg_muted action=action
+
 def _discover_view app:DuetApp th:DuetTheme -> Array[El]
   mut items: Array[El] = []
   items.push (ui.Column spacing=2 children=[
@@ -535,19 +604,20 @@ def _discover_view app:DuetApp th:DuetTheme -> Array[El]
     ui.Label text="Search free public-domain libraries and your configured indexers" size=12 fg=th.fg_muted height=18
   ])
   items.push (ui.Row spacing=8 height=38 children=[
-    ui.TextField text=app.discover_query placeholder="Title, author, or ISBN..." focused=(app.focus_field == "discover_query") width=420 action="focus:discover_query",
+    ui.TextField text=app.discover_query placeholder="Title, author, or ISBN..." focused=(app.focus_field == "discover_query") flex=1 action="focus:discover_query",
     _pri_btn "Search" 34 16 17 13 "action:discover_search" th,
     ui.Button text="Clear" height=34 pad=12 radius=17 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg_muted action="action:discover_clear"
   ])
 
-  ## Source chips
+  ## Source chips (all clickable to toggle on/off)
   items.push (ui.Flow spacing=6 pad=0 children=[
-    ui.Button text="Project Gutenberg" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good enabled=app.settings.src_gutenberg action="toggle:src_gutenberg",
-    ui.Button text="Standard Ebooks" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good enabled=app.settings.src_standard_ebooks action="toggle:src_standard_ebooks",
-    ui.Button text="Internet Archive" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good enabled=app.settings.src_internet_archive action="toggle:src_internet_archive",
-    ui.Button text="LibriVox" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good enabled=app.settings.src_librivox action="toggle:src_librivox",
-    ui.Button text="Anna's Archive" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg_muted enabled=app.settings.src_annas_archive action="toggle:src_annas_archive",
-    ui.Button text="Audiobook Bay" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg_muted enabled=app.settings.src_audiobookbay action="toggle:src_audiobookbay"
+    _src_chip "Project Gutenberg" app.settings.src_gutenberg "toggle:src_gutenberg" th,
+    _src_chip "Standard Ebooks" app.settings.src_standard_ebooks "toggle:src_standard_ebooks" th,
+    _src_chip "Internet Archive" app.settings.src_internet_archive "toggle:src_internet_archive" th,
+    _src_chip "LibriVox" app.settings.src_librivox "toggle:src_librivox" th,
+    _src_chip "Anna's Archive" app.settings.src_annas_archive "toggle:src_annas_archive" th,
+    _src_chip "LibGen" app.settings.src_libgen "toggle:src_libgen" th,
+    _src_chip "Audiobook Bay" app.settings.src_audiobookbay "toggle:src_audiobookbay" th
   ])
 
   if app.search_hits.is_empty
@@ -578,35 +648,70 @@ def _discover_view app:DuetApp th:DuetTheme -> Array[El]
     ])
   items
 
-def _podcasts_view app:DuetApp th:DuetTheme -> Array[El]
+def _podcasts_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
   mut items: Array[El] = []
+  mut feed_w: i64 = 240
+  if content_w < 740
+    feed_w = 175
   items.push (ui.Row spacing=10 height=40 children=[
     ui.Column spacing=2 flex=1 children=[
       ui.Label text="Podcasts" size=22 bold=true fg=th.fg height=26,
       ui.Label text="Subscribed shows with automatic AI ad-skipping" size=12 fg=th.fg_muted height=16
     ],
-    ui.TextField text=app.new_feed_text placeholder="RSS feed URL..." focused=(app.focus_field == "new_feed") width=240 action="focus:new_feed",
+    ui.TextField text=app.new_feed_text placeholder="RSS feed URL..." focused=(app.focus_field == "new_feed") width=feed_w action="focus:new_feed",
     _pri_btn "Subscribe" 32 14 16 12 "action:add_feed" th
   ])
 
-  items.push (ui.Label text="Your shows (${app.shows.length})" size=15 bold=true fg=th.fg height=22)
-  mut show_cards: Array[El] = []
-  for sh in app.shows
-    mut ad_txt = "Ad-skip off"
-    if sh.auto_ad_skip
-      ad_txt = "Auto ad-skip"
-    show_cards.push (ui.Card pad=12 spacing=6 width=250 radius=14 bg=th.card_bg border=th.border children=[
-      ui.Label text=sh.title size=14 bold=true fg=th.fg height=20,
-      ui.Label text="${sh.author} · ${sh.category}" size=12 fg=th.fg_muted height=16,
-      ui.Row spacing=6 height=24 children=[
-        ui.Button text="${sh.episode_count} ep" height=22 pad=8 radius=11 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="nav:podcasts",
-        ui.Button text=ad_txt height=22 pad=8 radius=11 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good action="nav:podcasts"
-      ]
-    ])
-  items.push (ui.Row spacing=12 pad=0 children=show_cards)
+  mut show_hdr_kids: Array[El] = [
+    ui.Label text="Your shows (${app.shows.length})" size=15 bold=true fg=th.fg height=22 flex=1
+  ]
+  if app.active_show_filter > 0
+    show_hdr_kids.push (ui.Button text="Show all episodes" height=24 pad=10 radius=12 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="show:filter:0")
+  items.push (ui.Row spacing=8 height=26 children=show_hdr_kids)
+
+  ## Responsive show cards grid (prevents overflow at 130% HiDPI or with 4+ shows)
+  avail_w = content_w - 44
+  mut scols = avail_w / 245
+  if scols < 2
+    scols = 2
+  if scols > 3
+    scols = 3
+  scard_w = (avail_w - (scols - 1) * 12) / scols
+  mut sidx: i64 = 0
+  while sidx < app.shows.length
+    mut show_row: Array[El] = []
+    mut sc: i64 = 0
+    while sc < scols and sidx < app.shows.length
+      sh = app.shows[sidx]
+      mut ad_txt = "Ad-skip off"
+      mut ad_bg = th.surface_2
+      mut ad_fg = th.fg_muted
+      if sh.auto_ad_skip
+        ad_txt = "Auto ad-skip"
+        ad_bg = th.good_soft
+        ad_fg = th.good
+      is_sel = app.active_show_filter == sh.id
+      mut card_bdr = th.border
+      if is_sel
+        card_bdr = th.accent
+      show_row.push (ui.Card pad=12 spacing=6 width=scard_w radius=14 bg=th.card_bg border=card_bdr action="show:filter:${sh.id}" children=[
+        ui.Label text=sh.title size=14 bold=true fg=th.fg height=20 action="show:filter:${sh.id}",
+        ui.Label text="${sh.author} · ${sh.category}" size=12 fg=th.fg_muted height=16,
+        ui.Row spacing=6 height=24 children=[
+          ui.Button text="${sh.episode_count} ep" height=22 pad=8 radius=11 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="show:filter:${sh.id}",
+          ui.Button text=ad_txt height=22 pad=8 radius=11 size=11 has_bg=true bg=ad_bg has_fg=true fg=ad_fg action="show:adskip:${sh.id}"
+        ]
+      ])
+      sc += 1
+      sidx += 1
+    items.push (ui.Row spacing=12 pad=0 children=show_row)
 
   items.push (ui.Label text="Latest episodes" size=15 bold=true fg=th.fg height=22)
+  mut ep_shown: i64 = 0
   for ep in app.episodes
+    if app.active_show_filter > 0 and ep.show_id != app.active_show_filter
+      continue
+    ep_shown += 1
     is_cur = ep.id == app.active_ep_id
     mut play_lbl = "Play"
     if is_cur and app.audio_playing
@@ -614,6 +719,8 @@ def _podcasts_view app:DuetApp th:DuetTheme -> Array[El]
     mut pct: i64 = 0
     if ep.duration_secs > 0
       pct = (ep.progress_secs * 100) / ep.duration_secs
+    if pct > 100
+      pct = 100
     mut ad_badge = "Ad scan ready"
     if ep.ad_segments > 0
       ad_badge = "${ep.ad_segments} ads skipped"
@@ -621,13 +728,18 @@ def _podcasts_view app:DuetApp th:DuetTheme -> Array[El]
       ui.Row spacing=10 height=32 children=[
         ui.Column spacing=1 flex=1 children=[
           ui.Label text=ep.title size=14 bold=true fg=th.fg height=20,
-          ui.Label text="${ep.show_title} · ${ep.published} · ${models.format_time ep.duration_secs}" size=12 fg=th.fg_muted height=16
+          ui.Label text="${ep.show_title} · ${ep.published} · ${models.format_time ep.progress_secs} / ${models.format_time ep.duration_secs}" size=12 fg=th.fg_muted height=16
         ],
         ui.Button text=ad_badge height=22 pad=10 radius=11 size=11 has_bg=true bg=th.good_soft has_fg=true fg=th.good action="ep:play:${ep.id}",
         _pri_btn play_lbl 28 14 14 12 "ep:play:${ep.id}" th
       ],
       ui.WrapLabel text=ep.summary size=12 fg=th.fg_muted,
       ui.Progress value=pct height=4
+    ])
+  if ep_shown == 0
+    items.push (ui.Card pad=16 spacing=6 radius=14 bg=th.card_bg border=th.border children=[
+      ui.Label text="No episodes for this show yet" size=14 bold=true fg=th.fg height=20,
+      ui.Label text="Click 'Show all episodes' to return to all feeds." size=12 fg=th.fg_muted height=16
     ])
   items
 
@@ -641,18 +753,31 @@ def _briefing_view app:DuetApp th:DuetTheme -> Array[El]
     _pri_btn "Regenerate Today's Briefing" 32 14 16 12 "action:gen_briefing" th
   ])
 
+  mut total_bsec: i64 = 0
+  for seg in app.briefing
+    total_bsec += seg.duration_secs
+  if total_bsec <= 0
+    total_bsec = 930
+  mut bpct = (app.briefing_secs * 100) / total_bsec
+  if bpct > 100
+    bpct = 100
+  mut cur_speaker = "Host Clara"
+  for seg in app.briefing
+    if seg.index == app.active_briefing_seg
+      cur_speaker = seg.speaker
+
   mut play_lbl = "Play Briefing"
   if app.audio_playing
     play_lbl = "Pause Briefing"
   items.push (ui.Card pad=16 spacing=10 radius=14 bg=th.card_bg border=th.border children=[
     ui.Row spacing=12 height=36 children=[
       ui.Column spacing=2 flex=1 children=[
-        ui.Label text="Morning Edition · 15 min" size=16 bold=true fg=th.fg height=22,
-        ui.Label text="4 stories · Voice-cloned conversational summary" size=12 fg=th.fg_muted height=16
+        ui.Label text="Morning Edition · ${models.format_time app.briefing_secs} / ${models.format_time total_bsec}" size=16 bold=true fg=th.fg height=22,
+        ui.Label text="${app.briefing.length} stories · Now: $cur_speaker · Voice-cloned conversational summary" size=12 fg=th.fg_muted height=16
       ],
       _pri_btn play_lbl 32 16 16 12 "player:toggle" th
     ],
-    ui.Progress value=32 height=6
+    ui.Progress value=bpct height=6
   ])
 
   items.push (ui.Label text="Segments & Sources" size=15 bold=true fg=th.fg height=22)
@@ -673,9 +798,12 @@ def _briefing_view app:DuetApp th:DuetTheme -> Array[El]
 
 def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
   mut items: Array[El] = []
-  items.push (ui.Column spacing=2 children=[
-    ui.Label text="Jobs & Downloads" size=22 bold=true fg=th.fg height=26,
-    ui.Label text="Audio-text alignment, full-cast voice synthesis, EPUB conversion and downloads" size=12 fg=th.fg_muted height=16
+  items.push (ui.Row spacing=10 height=40 children=[
+    ui.Column spacing=2 flex=1 children=[
+      ui.Label text="Jobs & Downloads" size=22 bold=true fg=th.fg height=26,
+      ui.Label text="Audio-text alignment, full-cast voice synthesis, EPUB conversion and downloads" size=12 fg=th.fg_muted height=16
+    ],
+    ui.Button text="Clear Completed" height=30 pad=12 radius=15 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:clear_jobs"
   ])
 
   items.push (ui.Label text="Background Jobs (${app.jobs.length})" size=15 bold=true fg=th.fg height=22)
@@ -707,7 +835,8 @@ def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
     items.push (ui.Card pad=12 spacing=6 radius=14 bg=th.card_bg border=th.border children=[
       ui.Row spacing=10 height=26 children=[
         ui.Label text=d.name size=14 bold=true fg=th.fg height=20 flex=1,
-        ui.Button text=d.state height=22 pad=10 radius=11 size=11 has_bg=true bg=st_bg has_fg=true fg=st_fg action="nav:library"
+        ui.Button text=d.state height=22 pad=10 radius=11 size=11 has_bg=true bg=st_bg has_fg=true fg=st_fg action="nav:library",
+        ui.Button text="Remove" height=22 pad=10 radius=11 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg_muted action="rmdl:${d.id}"
       ],
       ui.Label text="${d.kind} · ${d.source} · ${models.size_label d.size_bytes} (${d.progress_pct}%)" size=12 fg=th.fg_muted height=16,
       ui.Progress value=d.progress_pct height=5
@@ -750,6 +879,7 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
     ui.Switch label="Internet Archive (public-domain texts)" checked=s.src_internet_archive width=420 action="toggle:src_internet_archive",
     ui.Switch label="LibriVox (public-domain audiobooks)" checked=s.src_librivox width=420 action="toggle:src_librivox",
     ui.Switch label="Anna's Archive" checked=s.src_annas_archive width=420 action="toggle:src_annas_archive",
+    ui.Switch label="LibGen (RandomBook mirrors)" checked=s.src_libgen width=420 action="toggle:src_libgen",
     ui.Switch label="Audiobook Bay" checked=s.src_audiobookbay width=420 action="toggle:src_audiobookbay"
   ])
 
@@ -757,9 +887,10 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   items.push (ui.Card pad=16 spacing=8 radius=14 bg=th.card_bg border=th.border children=[
     ui.Label text="Reading & Display" size=15 bold=true fg=th.fg height=22,
     ui.Row spacing=8 height=30 children=[
-      ui.Label text="Reader page theme:" size=13 fg=th.fg height=20 width=160,
+      ui.Label text="Reader page theme:" size=13 fg=th.fg height=20 width=150,
       _chip_btn "Dark" (s.reader_theme == "dark") "rtheme:dark" th th.surface_2,
       _chip_btn "Sepia" (s.reader_theme == "sepia") "rtheme:sepia" th th.surface_2,
+      _chip_btn "Gray" (s.reader_theme == "gray") "rtheme:gray" th th.surface_2,
       _chip_btn "Light" (s.reader_theme == "light") "rtheme:light" th th.surface_2
     ],
     ui.Switch label="Follow audio (highlight and advance chapters)" checked=s.reader_follow_audio width=420 action="toggle:follow_audio",
@@ -769,56 +900,62 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   ])
 
   ## AI & Downloads
-  items.push (ui.Card pad=16 spacing=6 radius=14 bg=th.card_bg border=th.border children=[
+  items.push (ui.Card pad=16 spacing=8 radius=14 bg=th.card_bg border=th.border children=[
     ui.Label text="AI Services & Downloads" size=15 bold=true fg=th.fg height=22,
     ui.Label text="Chat endpoint: ${s.chat_endpoint} (model: ${s.chat_model})" size=12 fg=th.fg_muted height=18,
     ui.Label text="TTS endpoint: ${s.tts_endpoint}" size=12 fg=th.fg_muted height=18,
     ui.Switch label="Use qBittorrent for torrent downloads (${s.qbit_url})" checked=s.qbit_enabled width=460 action="toggle:qbit_enabled",
-    ui.Switch label="Renew VPN exit IP on demand" checked=s.vpn_enabled width=460 action="toggle:vpn_enabled"
+    ui.Switch label="Renew VPN exit IP on demand" checked=s.vpn_enabled width=460 action="toggle:vpn_enabled",
+    ui.Row spacing=8 height=30 children=[
+      ui.Button text="Test qBittorrent" height=28 pad=12 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:test_qbit",
+      ui.Button text="Check VPN Status" height=28 pad=12 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:check_vpn"
+    ]
   ])
   items
 
-def _glass_item text:String action:String checked:bool=false -> El
+def _glass_item text:String action:String th:DuetTheme checked:bool=false -> El
   mut lbl = "  $text"
   if checked
     lbl = "✓ $text"
-  ui.Button text=lbl height=28 pad=10 radius=7 size=12 has_bg=true bg=(ui.rgba 0 0 0 0) has_fg=true fg=(ui.rgb 244 238 230) action=action
+  ui.Button text=lbl height=28 pad=10 radius=7 size=12 bold=checked has_bg=true bg=(ui.rgba 0 0 0 0) has_fg=true fg=(ui.rgb 244 238 230) action=action
 
 def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
   mut extra: Array[El] = []
   if app.menu_mode == "display"
-    extra.push (ui.Menu x=(win_w - 280) y=44 width=210 dismiss_action="menu:close" children=[
-      _glass_item "Page: Dark" "rtheme:dark" (app.settings.reader_theme == "dark"),
-      _glass_item "Page: Sepia" "rtheme:sepia" (app.settings.reader_theme == "sepia"),
-      _glass_item "Page: Light" "rtheme:light" (app.settings.reader_theme == "light"),
+    extra.push (ui.Menu x=(win_w - 280) y=44 width=220 dismiss_action="menu:close" children=[
+      _glass_item "Page: Dark" "rtheme:dark" th (app.settings.reader_theme == "dark"),
+      _glass_item "Page: Sepia" "rtheme:sepia" th (app.settings.reader_theme == "sepia"),
+      _glass_item "Page: Gray" "rtheme:gray" th (app.settings.reader_theme == "gray"),
+      _glass_item "Page: Light" "rtheme:light" th (app.settings.reader_theme == "light"),
       ui.MenuSeparator,
-      _glass_item "Text size +1" "reader:font_up" false,
-      _glass_item "Text size -1" "reader:font_down" false,
-      _glass_item "Follow audio" "toggle:follow_audio" app.settings.reader_follow_audio
+      _glass_item "Text size +1 (${app.settings.reader_font_size}px)" "reader:font_up" th false,
+      _glass_item "Text size -1 (${app.settings.reader_font_size}px)" "reader:font_down" th false,
+      _glass_item "Follow audio" "toggle:follow_audio" th app.settings.reader_follow_audio,
+      _glass_item "Page curl" "toggle:page_curl" th app.settings.reader_page_curl
     ])
   elif app.menu_mode == "overflow"
-    extra.push (ui.Menu x=(win_w - 240) y=44 width=210 dismiss_action="menu:close" children=[
-      _glass_item "Scan library folders" "action:scan" false,
-      _glass_item "Open Daily Briefing" "nav:briefing" false,
-      _glass_item "Toggle Dark / Cream UI" "action:toggle_theme" false,
+    extra.push (ui.Menu x=(win_w - 240) y=44 width=215 dismiss_action="menu:close" children=[
+      _glass_item "Scan library folders" "action:scan" th false,
+      _glass_item "Open Daily Briefing" "nav:briefing" th false,
+      _glass_item "Toggle Dark / Cream UI" "action:toggle_theme" th false,
       ui.MenuSeparator,
-      _glass_item "Settings" "nav:settings" false
+      _glass_item "Settings" "nav:settings" th false
     ])
   if app.show_ask
     extra.push (ui.Sheet children=[
-      ui.Card pad=20 spacing=10 width=480 radius=16 bg=(ui.rgb 36 31 26) border=(ui.rgb 82 70 58) children=[
+      ui.Card pad=20 spacing=10 width=480 radius=16 bg=th.card_bg border=th.border children=[
         ui.Row spacing=8 height=26 children=[
-          ui.Label text="Ask Reading Companion" size=16 bold=true fg=(ui.rgb 242 234 222) height=24 flex=1,
-          ui.Button text="Close" height=26 pad=12 radius=13 size=12 has_bg=true bg=(ui.rgb 54 46 38) has_fg=true fg=(ui.rgb 239 230 218) action="action:ask_close"
+          ui.Label text="Ask Reading Companion" size=16 bold=true fg=th.fg height=24 flex=1,
+          ui.Button text="Close" height=26 pad=12 radius=13 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:ask_close"
         ],
-        ui.WrapLabel text=app.ask_answer size=13 fg=(ui.rgb 210 198 184),
+        ui.WrapLabel text=app.ask_answer size=13 fg=th.fg_muted,
         ui.Row spacing=6 height=30 children=[
-          ui.Button text="Recap so far" height=26 pad=10 radius=13 size=11 has_bg=true bg=(ui.rgb 58 42 29) has_fg=true fg=(ui.rgb 227 162 106) action="ask:recap",
-          ui.Button text="Who is speaking?" height=26 pad=10 radius=13 size=11 has_bg=true bg=(ui.rgb 58 42 29) has_fg=true fg=(ui.rgb 227 162 106) action="ask:speaker",
-          ui.Button text="Define word" height=26 pad=10 radius=13 size=11 has_bg=true bg=(ui.rgb 58 42 29) has_fg=true fg=(ui.rgb 227 162 106) action="ask:define"
+          ui.Button text="Recap so far" height=26 pad=10 radius=13 size=11 has_bg=true bg=th.accent_soft has_fg=true fg=th.accent action="ask:recap",
+          ui.Button text="Who is speaking?" height=26 pad=10 radius=13 size=11 has_bg=true bg=th.accent_soft has_fg=true fg=th.accent action="ask:speaker",
+          ui.Button text="Define word" height=26 pad=10 radius=13 size=11 has_bg=true bg=th.accent_soft has_fg=true fg=th.accent action="ask:define"
         ],
         ui.Row spacing=8 height=36 children=[
-          ui.TextField text=app.ask_text placeholder="Ask a spoiler-free question..." focused=(app.focus_field == "ask_text") width=350 action="focus:ask_text",
+          ui.TextField text=app.ask_text placeholder="Ask a spoiler-free question..." focused=(app.focus_field == "ask_text") flex=1 action="focus:ask_text",
           _pri_btn "Send" 32 14 16 12 "ask:send" th
         ]
       ]
@@ -840,7 +977,7 @@ def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
   elif app.view == "discover"
     scroll_items = _discover_view app th
   elif app.view == "podcasts"
-    scroll_items = _podcasts_view app th
+    scroll_items = _podcasts_view app th content_w
   elif app.view == "briefing"
     scroll_items = _briefing_view app th
   elif app.view == "jobs"
@@ -905,6 +1042,108 @@ def _open_work inout app:DuetApp wid:i64 -> ()
   app.reader_sentence = app.selected_work.position.sentence
   app.audio_secs = app.selected_work.position.seconds
 
+def _compute_progress_pct app:DuetApp -> i64
+  chs = library.chapter_titles_for app.selected_work
+  mut ch_cnt = chs.length
+  if ch_cnt <= 0
+    ch_cnt = 1
+  raw_text = library.chapter_text_for app.selected_work app.reader_chapter
+  sents = models.split_sentences raw_text
+  mut s_cnt = sents.length
+  if s_cnt <= 0
+    s_cnt = 1
+  ch_base = (app.reader_chapter * 100) / ch_cnt
+  ch_span = 100 / ch_cnt
+  s_off = ((app.reader_sentence + 1) * ch_span) / s_cnt
+  mut pct = ch_base + s_off
+  if pct < 1
+    pct = 1
+  if pct > 100
+    pct = 100
+  pct
+
+def _save_reader_pos inout app:DuetApp -> ()
+  wid = app.selected_work.summary.id
+  if wid <= 0
+    return ()
+  pct = _compute_progress_pct app
+  pos = Position {
+    chapter: app.reader_chapter,
+    sentence: app.reader_sentence,
+    track: 0,
+    seconds: app.audio_secs,
+    fraction_pct: pct
+  }
+  db.save_position app.dbh wid pos
+  app.selected_work.position = pos
+  app.selected_work.summary.progress_pct = pct
+  app.works = db.list_works app.dbh
+
+def _reader_total_secs app:DuetApp -> i64
+  mut total_sec: i64 = 90
+  if not app.selected_work.sync_spans.is_empty
+    last_sp = app.selected_work.sync_spans[app.selected_work.sync_spans.length - 1]
+    if last_sp.end_sec > 0
+      total_sec = last_sp.end_sec
+  total_sec
+
+def tick_playback inout app:DuetApp dt_ms:i64 -> bool
+  if not app.audio_playing
+    return false
+  step_ms = (dt_ms * app.audio_rate_x100) / 100
+  app.audio_tick_accum += step_ms
+  if app.audio_tick_accum < 1000
+    return false
+  delta_s = app.audio_tick_accum / 1000
+  app.audio_tick_accum = app.audio_tick_accum % 1000
+  if app.view == "reader"
+    total_sec = _reader_total_secs app
+    app.audio_secs += delta_s
+    if app.audio_secs >= total_sec
+      chs = library.chapter_titles_for app.selected_work
+      if app.settings.reader_follow_audio and (app.reader_chapter + 1 < chs.length)
+        app.reader_chapter += 1
+        app.reader_sentence = 0
+        app.audio_secs = 0
+      else
+        app.audio_secs = total_sec
+        app.audio_playing = false
+    if app.settings.reader_follow_audio
+      app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+    _save_reader_pos app
+    return true
+  elif app.view == "briefing"
+    mut total_b: i64 = 0
+    for seg in app.briefing
+      total_b += seg.duration_secs
+    if total_b <= 0
+      total_b = 930
+    app.briefing_secs += delta_s
+    if app.briefing_secs >= total_b
+      app.briefing_secs = total_b
+      app.audio_playing = false
+    for seg in app.briefing
+      if app.briefing_secs >= seg.start_sec and app.briefing_secs < (seg.start_sec + seg.duration_secs)
+        app.active_briefing_seg = seg.index
+    return true
+  elif app.view == "podcasts"
+    mut changed = false
+    mut i: i64 = 0
+    while i < app.episodes.length
+      if app.episodes[i].id == app.active_ep_id
+        mut ep = app.episodes[i]
+        ep.progress_secs += delta_s
+        if ep.duration_secs > 0 and ep.progress_secs >= ep.duration_secs
+          ep.progress_secs = ep.duration_secs
+          app.audio_playing = false
+        app.episodes.set i ep
+        db.update_episode_progress app.dbh ep.id ep.progress_secs
+        changed = true
+        break
+      i += 1
+    return changed
+  false
+
 def dispatch inout app:DuetApp act:String -> ()
   if act == "window:close"
     app.should_quit = true
@@ -951,6 +1190,16 @@ def dispatch inout app:DuetApp act:String -> ()
     if wid > 0
       _open_work app wid
       app.view = "reader"
+  elif act.starts_with "openmode:"
+    rest = act[9:]
+    parts = rest.split ":"
+    if parts.length >= 2
+      wid = parts[0].to_i64 ?? 0
+      mode = parts[1]
+      if wid > 0
+        _open_work app wid
+        app.reader_mode = mode
+        app.view = "reader"
   elif act.starts_with "filter:"
     app.lib_filter = act[7:]
   elif act.starts_with "layout:"
@@ -972,11 +1221,31 @@ def dispatch inout app:DuetApp act:String -> ()
     if app.reader_chapter > 0
       app.reader_chapter -= 1
       app.reader_sentence = 0
+      sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter 0
+      app.audio_secs = sp.start_sec
+      _save_reader_pos app
   elif act == "reader:next_ch"
     chs = library.chapter_titles_for app.selected_work
     if app.reader_chapter + 1 < chs.length
       app.reader_chapter += 1
       app.reader_sentence = 0
+      sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter 0
+      app.audio_secs = sp.start_sec
+      _save_reader_pos app
+  elif act == "reader:prev_sent"
+    if app.reader_sentence > 0
+      app.reader_sentence -= 1
+      sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter app.reader_sentence
+      app.audio_secs = sp.start_sec
+      _save_reader_pos app
+  elif act == "reader:next_sent"
+    raw_t = library.chapter_text_for app.selected_work app.reader_chapter
+    sents = models.split_sentences raw_t
+    if app.reader_sentence + 1 < sents.length
+      app.reader_sentence += 1
+      sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter app.reader_sentence
+      app.audio_secs = sp.start_sec
+      _save_reader_pos app
   elif act == "reader:cycle_mode"
     if app.reader_mode == "read"
       app.reader_mode = "read-audiobook"
@@ -991,9 +1260,7 @@ def dispatch inout app:DuetApp act:String -> ()
     app.reader_sentence = si
     sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter si
     app.audio_secs = sp.start_sec
-    db.save_position app.dbh app.selected_work.summary.id (Position {
-      chapter: app.reader_chapter, sentence: si, track: sp.track, seconds: sp.start_sec, fraction_pct: app.selected_work.position.fraction_pct
-    })
+    _save_reader_pos app
   elif act == "player:toggle"
     app.audio_playing = not app.audio_playing
   elif act == "player:back15"
@@ -1001,9 +1268,14 @@ def dispatch inout app:DuetApp act:String -> ()
     if app.audio_secs < 0
       app.audio_secs = 0
     app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+    _save_reader_pos app
   elif act == "player:fwd30"
+    total_sec = _reader_total_secs app
     app.audio_secs = app.audio_secs + 30
+    if app.audio_secs > total_sec
+      app.audio_secs = total_sec
     app.reader_sentence = models.sync_sentence_at app.selected_work.sync_spans 0 app.audio_secs
+    _save_reader_pos app
   elif act == "player:rate"
     if app.audio_rate_x100 == 100
       app.audio_rate_x100 = 125
@@ -1048,6 +1320,37 @@ def dispatch inout app:DuetApp act:String -> ()
       _open_work app wid
       _refresh_works app
       app.toast_msg = "Synced ${spans.length} sentences for ${app.selected_work.summary.title}"
+  elif act.starts_with "job:cast:"
+    wid = act[9:].to_i64 ?? 0
+    if wid > 0
+      if app.selected_work.cast.is_empty
+        db.add_cast_member app.dbh wid "Narrator" "Warm, steady literary narrator" "qwen3-narrator" true
+        db.add_cast_member app.dbh wid "Protagonist" "Expressive lead character voice" "qwen3-lead" false
+      _ = db.add_job app.dbh "full_cast" wid app.selected_work.summary.title "queued" 0 "Casting character voices with Qwen3-TTS VoiceDesign"
+      _open_work app wid
+      _refresh_works app
+      app.toast_msg = "Queued Full Cast synthesis for ${app.selected_work.summary.title}"
+  elif act.starts_with "show:adskip:"
+    sid = act[12:].to_i64 ?? 0
+    if sid > 0
+      db.toggle_show_ad_skip app.dbh sid
+      _refresh_works app
+      app.toast_msg = "Updated auto ad-skip setting"
+  elif act.starts_with "show:filter:"
+    app.active_show_filter = act[12:].to_i64 ?? 0
+  elif act.starts_with "rmdl:"
+    did = act[5:]
+    db.delete_download app.dbh did
+    _refresh_works app
+    app.toast_msg = "Removed download"
+  elif act == "action:clear_jobs"
+    db.clear_completed_jobs app.dbh
+    _refresh_works app
+    app.toast_msg = "Cleared completed jobs"
+  elif act == "action:test_qbit"
+    app.toast_msg = "qBittorrent: ${indexers.qbit_status_json app.settings.qbit_enabled app.settings.qbit_url}"
+  elif act == "action:check_vpn"
+    app.toast_msg = "VPN: ${indexers.vpn_status_json app.settings.vpn_enabled app.settings.proxy_url}"
   elif act.starts_with "ep:play:"
     eid = act[8:].to_i64 ?? 0
     if app.active_ep_id == eid
@@ -1056,7 +1359,11 @@ def dispatch inout app:DuetApp act:String -> ()
       app.active_ep_id = eid
       app.audio_playing = true
   elif act.starts_with "briefing:"
-    app.active_briefing_seg = act[9:].to_i64 ?? 0
+    seg_idx = act[9:].to_i64 ?? 0
+    app.active_briefing_seg = seg_idx
+    for seg in app.briefing
+      if seg.index == seg_idx
+        app.briefing_secs = seg.start_sec
     app.audio_playing = true
   elif act == "action:gen_briefing"
     _ = db.add_job app.dbh "podcast" 0 "Daily Briefing" "running" 45 "Synthesizing host dialogue with Qwen3-TTS"
@@ -1089,14 +1396,23 @@ def dispatch inout app:DuetApp act:String -> ()
       app.toast_msg = "Subscribed to feed: $nf"
   elif act == "action:ask_open"
     app.show_ask = true
+    app.focus_field = "ask_text"
   elif act == "action:ask_close"
     app.show_ask = false
+    if app.focus_field == "ask_text"
+      app.focus_field = ""
   elif act.starts_with "ask:"
     q = act[4:]
     if q == "recap"
-      app.ask_answer = "So far in ${app.selected_work.summary.title}, the opening introduces the narrator's motivation and sets the journey in motion (up to sentence ${app.reader_sentence + 1})."
+      app.ask_answer = "So far in ${app.selected_work.summary.title}, the opening introduces the narrator's motivation and sets the journey in motion (chapter ${app.reader_chapter + 1}, sentence ${app.reader_sentence + 1})."
     elif q == "speaker"
-      app.ask_answer = "Sentence ${app.reader_sentence + 1} is spoken by the Narrator in a measured, calm cadence."
+      raw_t = library.chapter_text_for app.selected_work app.reader_chapter
+      sents = models.split_sentences raw_t
+      speakers = reader_api.assign_cast_speakers sents app.selected_work.cast
+      mut spk = "Narrator"
+      if app.reader_sentence >= 0 and app.reader_sentence < speakers.length
+        spk = speakers[app.reader_sentence]
+      app.ask_answer = "Sentence ${app.reader_sentence + 1} is attributed to $spk."
     elif q == "define"
       raw_t = library.chapter_text_for app.selected_work app.reader_chapter
       sents = models.split_sentences raw_t
@@ -1126,6 +1442,8 @@ def dispatch inout app:DuetApp act:String -> ()
       app.settings.src_librivox = not app.settings.src_librivox
     elif key == "src_annas_archive"
       app.settings.src_annas_archive = not app.settings.src_annas_archive
+    elif key == "src_libgen"
+      app.settings.src_libgen = not app.settings.src_libgen
     elif key == "src_audiobookbay"
       app.settings.src_audiobookbay = not app.settings.src_audiobookbay
     elif key == "follow_audio"

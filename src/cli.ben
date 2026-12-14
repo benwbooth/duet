@@ -42,7 +42,7 @@ def _default_data_dir -> String
 def parse_cli args:Array[String] -> CliOpts
   mut listen = env.get_env_or "DUET_LISTEN" ""
   mut data_dir = _default_data_dir
-  mut web_dir = env.get_env_or "DUET_WEB_DIR" "/home/ben/src/duet-ben/out/web"
+  mut web_dir = env.get_env_or "DUET_WEB_DIR" "out/web"
   mut screenshot_path = ""
   mut self_test_name = ""
   mut force_ui = false

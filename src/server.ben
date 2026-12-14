@@ -163,6 +163,13 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
   elif sub == "comic"
     return http.http_json 200 (reader_api.comic_info_json wd)
   elif sub == "cast"
+    if req.method == "POST"
+      cname = (json.get req.body "name") ?? "Character"
+      cdesc = (json.get req.body "description") ?? "Voice cast member"
+      cvoice = (json.get req.body "voice") ?? "qwen3-default"
+      cnar = ((json.get req.body "is_narrator") ?? "false") == "true"
+      db.add_cast_member dbh wid cname cdesc cvoice cnar
+      return http.http_json 201 (json.obj [json.kv "ok" "true", json.kv "name" cname])
     mut citems: Array[String] = []
     for c in wd.cast
       citems.push (json.obj [
@@ -220,15 +227,95 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
       rt = (json.get req.body "reader_theme") ?? ""
       if not rt.is_empty
         s.reader_theme = rt
+      rl = (json.get req.body "reader_layout") ?? ""
+      if not rl.is_empty
+        s.reader_layout = rl
+      rfs = (json.get req.body "reader_font_size") ?? ""
+      if not rfs.is_empty
+        fs_v = rfs.to_i64 ?? s.reader_font_size
+        if fs_v >= 12 and fs_v <= 28
+          s.reader_font_size = fs_v
       du = (json.get req.body "dark_ui") ?? ""
       if du == "true"
         s.dark_ui = true
       elif du == "false"
         s.dark_ui = false
+      fa = (json.get req.body "reader_follow_audio") ?? ""
+      if fa == "true"
+        s.reader_follow_audio = true
+      elif fa == "false"
+        s.reader_follow_audio = false
+      pc = (json.get req.body "reader_page_curl") ?? ""
+      if pc == "true"
+        s.reader_page_curl = true
+      elif pc == "false"
+        s.reader_page_curl = false
+      ek = (json.get req.body "eink_mode") ?? ""
+      if ek == "true"
+        s.eink_mode = true
+      elif ek == "false"
+        s.eink_mode = false
+      sg = (json.get req.body "src_gutenberg") ?? ""
+      if sg == "true"
+        s.src_gutenberg = true
+      elif sg == "false"
+        s.src_gutenberg = false
+      ss = (json.get req.body "src_standard_ebooks") ?? ""
+      if ss == "true"
+        s.src_standard_ebooks = true
+      elif ss == "false"
+        s.src_standard_ebooks = false
+      si = (json.get req.body "src_internet_archive") ?? ""
+      if si == "true"
+        s.src_internet_archive = true
+      elif si == "false"
+        s.src_internet_archive = false
+      sl = (json.get req.body "src_librivox") ?? ""
+      if sl == "true"
+        s.src_librivox = true
+      elif sl == "false"
+        s.src_librivox = false
+      sa = (json.get req.body "src_annas_archive") ?? ""
+      if sa == "true"
+        s.src_annas_archive = true
+      elif sa == "false"
+        s.src_annas_archive = false
+      slg = (json.get req.body "src_libgen") ?? ""
+      if slg == "true"
+        s.src_libgen = true
+      elif slg == "false"
+        s.src_libgen = false
+      sab = (json.get req.body "src_audiobookbay") ?? ""
+      if sab == "true"
+        s.src_audiobookbay = true
+      elif sab == "false"
+        s.src_audiobookbay = false
+      qb = (json.get req.body "qbit_enabled") ?? ""
+      if qb == "true"
+        s.qbit_enabled = true
+      elif qb == "false"
+        s.qbit_enabled = false
+      vp = (json.get req.body "vpn_enabled") ?? ""
+      if vp == "true"
+        s.vpn_enabled = true
+      elif vp == "false"
+        s.vpn_enabled = false
+      ce = (json.get req.body "chat_endpoint") ?? ""
+      if not ce.is_empty
+        s.chat_endpoint = ce
+      cm = (json.get req.body "chat_model") ?? ""
+      if not cm.is_empty
+        s.chat_model = cm
+      te = (json.get req.body "tts_endpoint") ?? ""
+      if not te.is_empty
+        s.tts_endpoint = te
       db.save_settings dbh s
       return http.http_json 200 (db.settings_to_json s)
     s = db.load_settings dbh
     return http.http_json 200 (db.settings_to_json s)
+  elif path == "/api/jobs/completed" and req.method == "DELETE"
+    db.clear_completed_jobs dbh
+    return http.http_json 200 (json.obj [json.kv_bool "cleared" true])
   elif path == "/api/jobs"
     if req.method == "POST"
       kind = (json.get req.body "kind") ?? "sync"
@@ -311,6 +398,12 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
   elif path == "/api/vpn/status"
     s = db.load_settings dbh
     return http.http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
+  elif path.starts_with "/api/shows/" and req.method == "POST"
+    sid = _parse_id_from_path path "/api/shows/"
+    if sid > 0 and (path.ends_with "/adskip")
+      db.toggle_show_ad_skip dbh sid
+      return http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "show_id" sid])
+    return http.http_json 404 (json.obj [json.kv "error" "unknown show route"])
   elif path == "/api/shows"
     if req.method == "POST"
       st = (json.get req.body "title") ?? "Subscribed Show"

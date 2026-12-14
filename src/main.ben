@@ -10,23 +10,109 @@ import ui
 import ui_app
 import web_bundle
 
-def _handle_key inout app:ui_app.DuetApp kc:i64 ch:String -> ()
+def _find_scroll_node tree:UiTree -> i64
+  mut i: i64 = 0
+  while i < tree.nodes.length
+    if tree.nodes[i].kind == "scroll"
+      return i
+    i += 1
+  -1
+
+def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
   if kc == 1
     app.menu_mode = ""
     app.show_ask = false
     app.focus_field = ""
     return ()
-  if app.focus_field == "lib_search"
-    app.lib_search = ui.key_edit app.lib_search kc ch
-  elif app.focus_field == "discover_query"
-    app.discover_query = ui.key_edit app.discover_query kc ch
-    app.search_hits = library.discover_catalog app.discover_query app.settings
-  elif app.focus_field == "new_folder"
-    app.new_folder_text = ui.key_edit app.new_folder_text kc ch
-  elif app.focus_field == "new_feed"
-    app.new_feed_text = ui.key_edit app.new_feed_text kc ch
-  elif app.focus_field == "ask_text"
-    app.ask_text = ui.key_edit app.ask_text kc ch
+
+  ## Focused text field input & Enter submission
+  if not app.focus_field.is_empty
+    if kc == 28
+      if app.focus_field == "discover_query"
+        ui_app.dispatch app "action:discover_search"
+      elif app.focus_field == "new_folder"
+        ui_app.dispatch app "action:add_folder"
+      elif app.focus_field == "new_feed"
+        ui_app.dispatch app "action:add_feed"
+      elif app.focus_field == "ask_text"
+        ui_app.dispatch app "ask:send"
+      elif app.focus_field == "lib_search"
+        app.focus_field = ""
+      return ()
+    if app.focus_field == "lib_search"
+      app.lib_search = ui.key_edit app.lib_search kc ch
+    elif app.focus_field == "discover_query"
+      app.discover_query = ui.key_edit app.discover_query kc ch
+      app.search_hits = library.discover_catalog app.discover_query app.settings
+    elif app.focus_field == "new_folder"
+      app.new_folder_text = ui.key_edit app.new_folder_text kc ch
+    elif app.focus_field == "new_feed"
+      app.new_feed_text = ui.key_edit app.new_feed_text kc ch
+    elif app.focus_field == "ask_text"
+      app.ask_text = ui.key_edit app.ask_text kc ch
+    return ()
+
+  ## Global & view keyboard shortcuts
+  if kc == 103
+    scroll_y -= 64
+    if scroll_y < 0
+      scroll_y = 0
+  elif kc == 108
+    scroll_y += 64
+  elif kc == 104
+    scroll_y -= 320
+    if scroll_y < 0
+      scroll_y = 0
+  elif kc == 109
+    scroll_y += 320
+  elif kc == 57 or ch == " "
+    if app.view == "reader" or app.view == "podcasts" or app.view == "briefing"
+      ui_app.dispatch app "player:toggle"
+  elif kc == 105
+    if app.view == "reader"
+      ui_app.dispatch app "reader:prev_sent"
+    elif app.view == "briefing" and app.active_briefing_seg > 0
+      ui_app.dispatch app "briefing:${app.active_briefing_seg - 1}"
+  elif kc == 106
+    if app.view == "reader"
+      ui_app.dispatch app "reader:next_sent"
+    elif app.view == "briefing" and (app.active_briefing_seg + 1 < app.briefing.length)
+      ui_app.dispatch app "briefing:${app.active_briefing_seg + 1}"
+  elif ch == "[" and app.view == "reader"
+    ui_app.dispatch app "reader:prev_ch"
+  elif ch == "]" and app.view == "reader"
+    ui_app.dispatch app "reader:next_ch"
+  elif (ch == "+" or ch == "=") and app.view == "reader"
+    ui_app.dispatch app "reader:font_up"
+  elif ch == "-" and app.view == "reader"
+    ui_app.dispatch app "reader:font_down"
+  elif ch == "d" and app.view == "reader"
+    ui_app.dispatch app "menu:display"
+  elif ch == "a" and app.view == "reader"
+    if app.show_ask
+      ui_app.dispatch app "action:ask_close"
+    else
+      ui_app.dispatch app "action:ask_open"
+  elif ch == "/"
+    if app.view == "discover"
+      app.focus_field = "discover_query"
+    else
+      app.view = "library"
+      app.focus_field = "lib_search"
+  elif ch == "1"
+    ui_app.dispatch app "nav:library"
+  elif ch == "2"
+    ui_app.dispatch app "nav:reader"
+  elif ch == "3"
+    ui_app.dispatch app "nav:discover"
+  elif ch == "4"
+    ui_app.dispatch app "nav:podcasts"
+  elif ch == "5"
+    ui_app.dispatch app "nav:briefing"
+  elif ch == "6"
+    ui_app.dispatch app "nav:jobs"
+  elif ch == "7"
+    ui_app.dispatch app "nav:settings"
 
 def _run_gui opts:cli.CliOpts -> i64
   web_bundle.ensure_bundle opts.web_dir
@@ -37,9 +123,18 @@ def _run_gui opts:cli.CliOpts -> i64
   init_menu = env.get_env_or "DUET_MENU" ""
   if not init_menu.is_empty
     app.menu_mode = init_menu
+  init_theme = env.get_env_or "DUET_THEME" ""
+  if init_theme == "light"
+    app.settings.dark_ui = false
+  elif init_theme == "dark"
+    app.settings.dark_ui = true
 
-  mut win_w: i64 = 1160
-  mut win_h: i64 = 760
+  mut win_w: i64 = (env.get_env_or "DUET_WIN_W" "1160").to_i64 ?? 1160
+  mut win_h: i64 = (env.get_env_or "DUET_WIN_H" "760").to_i64 ?? 760
+  if win_w < 640
+    win_w = 640
+  if win_h < 420
+    win_h = 420
   mut scroll_y: i64 = (env.get_env_or "BENUI_SCROLL_Y" "0").to_i64 ?? 0
   is_shot = not (env.get_env_or "BENUI_SCREENSHOT" "").is_empty
 
@@ -57,14 +152,24 @@ def _run_gui opts:cli.CliOpts -> i64
       win_w = init_w
       win_h = init_h
     canvas = ui.canvas_new win_w win_h
+    ui.canvas_resize canvas win_w win_h
     mut dirty = true
     mut hovered = ""
+    mut prev_view = app.view
+    mut sb_dragging = false
+    mut sb_grab_off: i64 = 0
+    mut sb_node_id: i64 = -1
     mut tree = ui_app.render app win_w win_h scroll_y
 
     while not app.should_quit
+      if app.view != prev_view
+        scroll_y = 0
+        prev_view = app.view
+        dirty = true
       if dirty
         tree = ui_app.render app win_w win_h scroll_y
         scroll_y = ui.ui_scroll_value tree
+        sb_node_id = _find_scroll_node tree
         ui.render_tree_hovered canvas tree hovered
         _ = ui.window_present canvas
         dirty = false
@@ -77,11 +182,26 @@ def _run_gui opts:cli.CliOpts -> i64
 
       if ev < 0
         app.should_quit = true
-      elif ev == 1
-        act = ui.hit_test tree ui.mouse_x ui.mouse_y
-        if not act.is_empty
-          ui_app.dispatch app act
+      elif ev == 0
+        if ui_app.tick_playback app 250
           dirty = true
+      elif ev == 1
+        mx = ui.mouse_x
+        my = ui.mouse_y
+        if sb_node_id >= 0 and (ui.ui_scrollbar_hit tree sb_node_id mx my)
+          sb_dragging = true
+          ui.ui_set_scrollbar_dragging true
+          sb_grab_off = ui.ui_scrollbar_thumb_offset tree sb_node_id my
+          scroll_y = ui.ui_scrollbar_y_for_mouse tree sb_node_id my sb_grab_off
+          dirty = true
+        else
+          act = ui.hit_test tree mx my
+          if not act.is_empty
+            ui_app.dispatch app act
+            dirty = true
+          elif not app.focus_field.is_empty
+            app.focus_field = ""
+            dirty = true
       elif ev == 2
         nw = ui.window_width
         nh = ui.window_height
@@ -96,12 +216,21 @@ def _run_gui opts:cli.CliOpts -> i64
           scroll_y = 0
         dirty = true
       elif ev == 4
-        _handle_key app ui.key_code ui.key_char
+        _handle_key app scroll_y ui.key_code ui.key_char
         dirty = true
       elif ev == 5
-        nhov = ui.hit_test tree ui.mouse_x ui.mouse_y
-        if nhov != hovered
-          hovered = nhov
+        if sb_dragging and sb_node_id >= 0
+          scroll_y = ui.ui_scrollbar_y_for_mouse tree sb_node_id ui.mouse_y sb_grab_off
+          dirty = true
+        else
+          nhov = ui.hit_test tree ui.mouse_x ui.mouse_y
+          if nhov != hovered
+            hovered = nhov
+            dirty = true
+      elif ev == 6
+        if sb_dragging
+          sb_dragging = false
+          ui.ui_set_scrollbar_dragging false
           dirty = true
   else
     print "duet-ben: headless mode (${app.works.length} books in library)"
