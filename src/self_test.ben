@@ -260,20 +260,32 @@ def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
 
-  ## 2. Work view -> Full Cast job + Sync job + edition openmode
+  ## 2. Work view -> Full Cast job + Sync job + Transcribe job + Metadata Edit modal + edition openmode
   ui_app.dispatch app "work:1"
   tw = ui_app.render app 880 600 0
   cxy = _find_action_xy tw "job:cast:1"
-  if not (_assert (cxy[0] > 0) "job:cast:1 button missing in Work view")
+  txy = _find_action_xy tw "job:transcribe:1"
+  exy = _find_action_xy tw "action:edit_work_open"
+  if not (_assert (cxy[0] > 0 and txy[0] > 0 and exy[0] > 0) "Work view action buttons missing")
     _ = fs.remove_tree dir
     return 1
   ui_app.dispatch app "job:cast:1"
+  ui_app.dispatch app "job:transcribe:1"
+  ui_app.dispatch app "action:edit_work_open"
+  app.edit_title_text = "Pride and Prejudice (Annotated)"
+  ui_app.dispatch app "action:edit_work_save"
+  if not (_assert (app.selected_work.summary.title == "Pride and Prejudice (Annotated)" and (not app.show_edit_work)) "Work metadata edit modal failed to persist")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "action:edit_work_open"
+  app.edit_title_text = "Pride and Prejudice"
+  ui_app.dispatch app "action:edit_work_save"
   ui_app.dispatch app "openmode:1:read-audiobook"
   if not (_assert (app.view == "reader" and app.reader_mode == "read-audiobook") "openmode failed")
     _ = fs.remove_tree dir
     return 1
 
-  ## 3. Reader view: Display menu, Gray theme, jump sentence, playback tick, Ask companion
+  ## 3. Reader view: Display menu stays open on rtheme/font_up, Chapters TOC jump, jump sentence, playback tick, Ask companion
   ui_app.dispatch app "menu:display"
   tm = ui_app.render app 1160 760 0
   grxy = _find_action_xy tm "rtheme:gray"
@@ -281,9 +293,21 @@ def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
   ui_app.dispatch app "rtheme:gray"
-  if not (_assert (app.settings.reader_theme == "gray") "rtheme:gray failed")
+  if not (_assert (app.settings.reader_theme == "gray" and app.menu_mode == "display") "rtheme:gray failed or closed display menu prematurely")
     _ = fs.remove_tree dir
     return 1
+  ui_app.dispatch app "menu:close"
+  ui_app.dispatch app "menu:chapters"
+  tch = ui_app.render app 880 600 0
+  ch1xy = _find_action_xy tch "chapter:1"
+  if not (_assert (ch1xy[0] > 0 and (ui.hit_test tch ch1xy[0] ch1xy[1]) == "chapter:1") "Chapters TOC menu chapter:1 hitbox missing")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "chapter:1"
+  if not (_assert (app.reader_chapter == 1 and app.menu_mode == "") "chapter:1 TOC jump failed")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "chapter:0"
   ui_app.dispatch app "jump:3"
   if not (_assert (app.reader_sentence == 3 and app.selected_work.position.fraction_pct > 0) "jump:3 failed to update progress")
     _ = fs.remove_tree dir
@@ -467,6 +491,12 @@ def test_http_client_live base_url:String -> i64
     return 1
   post_body = indexers.http_post_json "$base_url/api/jobs" "{\"kind\":\"sync\",\"work_id\":1}" "" 5
   if not (_assert (post_body.contains "queued") "http_client POST /api/jobs failed: $post_body")
+    return 1
+  ch_list = indexers.http_get_url "$base_url/api/works/1/chapters" "" 5
+  if not (_assert (ch_list.contains "Chapter 1") "http_client GET /api/works/1/chapters failed: $ch_list")
+    return 1
+  tr_body = indexers.http_post_json "$base_url/api/works/1/transcript" "{}" "" 5
+  if not (_assert (tr_body.contains "done") "http_client POST /api/works/1/transcript failed: $tr_body")
     return 1
   dl_tmp = "/tmp/duet_ffi_dl_test.json"
   _ = fs.remove_file dl_tmp

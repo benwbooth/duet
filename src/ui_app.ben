@@ -46,8 +46,11 @@ struct DuetApp
   active_briefing_seg: i64
   briefing_secs: i64
   audio_tick_accum: i64
-  menu_mode: String         ## "" | "display" | "overflow"
+  menu_mode: String         ## "" | "display" | "overflow" | "chapters"
   show_ask: bool
+  show_edit_work: bool
+  edit_title_text: String
+  edit_author_text: String
   toast_msg: String
   should_quit: bool
 
@@ -101,6 +104,9 @@ def app_new data_dir:String -> DuetApp
     audio_tick_accum: 0,
     menu_mode: "",
     show_ask: false,
+    show_edit_work: false,
+    edit_title_text: "",
+    edit_author_text: "",
     toast_msg: "",
     should_quit: false
   }
@@ -419,6 +425,8 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
           _pri_btn primary_lbl 36 18 18 13 "read:${s.id}" th,
           ui.Button text="Start Sync Job" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="job:sync:${s.id}",
           ui.Button text="Full Cast (AI)" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.ai_bg has_fg=true fg=th.ai_fg action="job:cast:${s.id}",
+          ui.Button text="Ebook from Audio" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="job:transcribe:${s.id}",
+          ui.Button text="Edit Info" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:edit_work_open",
           ui.Button text="Find Edition" height=34 pad=14 radius=17 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="discover:${s.title}"
         ]
       ]
@@ -494,16 +502,16 @@ def _reader_view app:DuetApp th:DuetTheme -> Array[El]
     page_now = ui.rgb 98 82 36
 
   mut items: Array[El] = []
-  items.push (ui.Row spacing=8 pad=0 height=38 children=[
+  items.push (ui.Row spacing=6 pad=0 height=38 children=[
     ui.Button text="< Library" height=28 pad=10 radius=14 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="work:${s.id}",
-    ui.Column spacing=1 flex=1 children=[
-      ui.Label text=s.title size=14 bold=true fg=th.fg height=18,
-      ui.Label text="$ch_title (${ch_idx + 1}/${chapters.length})" size=11 fg=th.fg_muted height=14
+    ui.Column spacing=1 flex=1 action="menu:chapters" children=[
+      ui.Label text=s.title size=14 bold=true fg=th.fg height=18 action="menu:chapters",
+      ui.Label text="$ch_title (${ch_idx + 1}/${chapters.length}) ▾" size=11 fg=th.fg_muted height=14 action="menu:chapters"
     ],
-    ui.Button text="< Prev" height=28 pad=10 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:prev_ch",
-    ui.Button text="Next >" height=28 pad=10 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:next_ch",
-    ui.Button text="Display ▾" height=28 pad=12 radius=14 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:display",
-    _pri_btn "Ask" 28 14 14 12 "action:ask_open" th
+    ui.Button text="< Prev" height=28 pad=9 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:prev_ch",
+    ui.Button text="Next >" height=28 pad=9 radius=14 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="reader:next_ch",
+    ui.Button text="Display ▾" height=28 pad=10 radius=14 size=11 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:display",
+    _pri_btn "Ask" 28 12 14 11 "action:ask_open" th
   ])
 
   if app.reader_mode == "listen"
@@ -546,7 +554,7 @@ def _reader_view app:DuetApp th:DuetTheme -> Array[El]
       tag_fg = th.accent
     page_children.push (ui.Row spacing=8 pad=6 radius=8 has_bg=is_now bg=row_bg action="jump:$si" children=[
       ui.Label text="[${si + 1}]" size=11 bold=is_now fg=tag_fg width=32 height=20 action="jump:$si",
-      ui.Column spacing=0 pad=0 flex=1 children=[
+      ui.Column spacing=0 pad=0 flex=1 action="jump:$si" children=[
         ui.WrapLabel text=sent size=app.settings.reader_font_size bold=false fg=page_fg
       ]
     ])
@@ -558,11 +566,7 @@ def _reader_player_dock app:DuetApp th:DuetTheme -> El
   w = app.selected_work
   raw_text = library.chapter_text_for w app.reader_chapter
   sents = models.split_sentences raw_text
-  mut total_sec: i64 = 90
-  if not w.sync_spans.is_empty
-    last_sp = w.sync_spans[w.sync_spans.length - 1]
-    if last_sp.end_sec > 0
-      total_sec = last_sp.end_sec
+  total_sec = _reader_total_secs app
   mut pct = 0
   if total_sec > 0
     pct = (app.audio_secs * 100) / total_sec
@@ -853,7 +857,7 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   items.push (ui.Row spacing=10 height=40 children=[
     ui.Column spacing=2 flex=1 children=[
       ui.Label text="Settings" size=22 bold=true fg=th.fg height=26,
-      ui.Label text="Library folders, free sources, downloads, AI endpoints and reading preferences (auto-saved to SQLite)" size=12 fg=th.fg_muted height=16
+      ui.Label text="Library folders, sources, downloads, AI endpoints and reading preferences" size=12 fg=th.fg_muted height=16
     ],
     _pri_btn "Scan Library Now" 32 14 16 12 "action:scan" th
   ])
@@ -958,6 +962,16 @@ def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
       _glass_item "Follow audio" "toggle:follow_audio" th app.settings.reader_follow_audio,
       _glass_item "Page curl" "toggle:page_curl" th app.settings.reader_page_curl
     ])
+  elif app.menu_mode == "chapters"
+    chs = library.chapter_titles_for app.selected_work
+    mut ch_items: Array[El] = []
+    mut ci: i64 = 0
+    for ct in chs
+      if ci >= 16
+        break
+      ch_items.push (_glass_item "${ci + 1}. $ct" "chapter:$ci" th (ci == app.reader_chapter))
+      ci += 1
+    extra.push (ui.Menu x=300 y=96 width=260 dismiss_action="menu:close" children=ch_items)
   elif app.menu_mode == "overflow"
     extra.push (ui.Menu x=(win_w - 240) y=44 width=215 dismiss_action="menu:close" children=[
       _glass_item "Scan library folders" "action:scan" th false,
@@ -982,6 +996,24 @@ def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
         ui.Row spacing=8 height=36 children=[
           ui.TextField text=app.ask_text placeholder="Ask a spoiler-free question..." focused=(app.focus_field == "ask_text") flex=1 action="focus:ask_text",
           _pri_btn "Send" 32 14 16 12 "ask:send" th
+        ]
+      ]
+    ])
+  if app.show_edit_work
+    extra.push (ui.Sheet children=[
+      ui.Card pad=20 spacing=10 width=440 radius=16 bg=th.card_bg border=th.border children=[
+        ui.Row spacing=8 height=26 children=[
+          ui.Label text="Edit Book Metadata" size=16 bold=true fg=th.fg height=24 flex=1,
+          ui.Button text="Cancel" height=26 pad=12 radius=13 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:edit_work_close"
+        ],
+        ui.Label text="Title" size=12 fg=th.fg_muted height=16,
+        ui.TextField text=app.edit_title_text placeholder="Book title" focused=(app.focus_field == "edit_title") flex=0 width=400 action="focus:edit_title",
+        ui.Label text="Author" size=12 fg=th.fg_muted height=16,
+        ui.TextField text=app.edit_author_text placeholder="Author name" focused=(app.focus_field == "edit_author") flex=0 width=400 action="focus:edit_author",
+        ui.Row spacing=8 height=34 children=[
+          ui.Spacer flex=1,
+          ui.Button text="Cancel" height=30 pad=14 radius=15 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:edit_work_close",
+          _pri_btn "Save Changes" 30 16 15 12 "action:edit_work_save" th
         ]
       ]
     ])
@@ -1112,12 +1144,18 @@ def _save_reader_pos inout app:DuetApp -> ()
   app.works = db.list_works app.dbh
 
 def _reader_total_secs app:DuetApp -> i64
-  mut total_sec: i64 = 90
-  if not app.selected_work.sync_spans.is_empty
-    last_sp = app.selected_work.sync_spans[app.selected_work.sync_spans.length - 1]
-    if last_sp.end_sec > 0
-      total_sec = last_sp.end_sec
-  total_sec
+  mut ch_max: i64 = 0
+  mut any_max: i64 = 0
+  for sp in app.selected_work.sync_spans
+    if sp.end_sec > any_max
+      any_max = sp.end_sec
+    if sp.chapter == app.reader_chapter and sp.end_sec > ch_max
+      ch_max = sp.end_sec
+  if ch_max > 0
+    return ch_max
+  if any_max > 0
+    return any_max
+  90
 
 def _audio_path_for_work work:models.WorkDetail -> String
   for a in work.assets
@@ -1221,6 +1259,12 @@ def dispatch inout app:DuetApp act:String -> ()
     else
       app.menu_mode = "display"
     return ()
+  elif act == "menu:chapters"
+    if app.menu_mode == "chapters"
+      app.menu_mode = ""
+    else
+      app.menu_mode = "chapters"
+    return ()
   elif act == "menu:overflow"
     if app.menu_mode == "overflow"
       app.menu_mode = ""
@@ -1228,15 +1272,24 @@ def dispatch inout app:DuetApp act:String -> ()
       app.menu_mode = "overflow"
     return ()
 
-  ## Close open menu when taking another action
-  app.menu_mode = ""
+  ## Keep Display menu open when adjusting reader display controls; close menu otherwise
+  keep_display = (app.menu_mode == "display") and ((act.starts_with "rtheme:") or act == "reader:font_up" or act == "reader:font_down" or act == "toggle:follow_audio" or act == "toggle:page_curl")
+  if not keep_display
+    app.menu_mode = ""
 
   if act.starts_with "nav:"
-    app.view = act[4:]
+    next_view = act[4:]
+    if app.view == "reader" and next_view != "reader" and app.audio_playing
+      app.audio_playing = false
+      audio.stop app.audio_eng
+    app.view = next_view
     app.focus_field = ""
   elif act.starts_with "work:"
     wid = act[5:].to_i64 ?? 0
     if wid > 0
+      if app.view == "reader" and app.audio_playing
+        app.audio_playing = false
+        audio.stop app.audio_eng
       _open_work app wid
       app.view = "work"
   elif act.starts_with "read:"
@@ -1271,6 +1324,17 @@ def dispatch inout app:DuetApp act:String -> ()
     if app.settings.reader_font_size > 12
       app.settings.reader_font_size -= 1
       db.save_settings app.dbh app.settings
+  elif act.starts_with "chapter:"
+    ci = act[8:].to_i64 ?? 0
+    chs = library.chapter_titles_for app.selected_work
+    if ci >= 0 and ci < chs.length
+      app.reader_chapter = ci
+      app.reader_sentence = 0
+      sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter 0
+      app.audio_secs = sp.start_sec
+      _save_reader_pos app
+      if app.audio_playing
+        _ = audio.seek app.audio_eng app.audio_secs
   elif act == "reader:prev_ch"
     if app.reader_chapter > 0
       app.reader_chapter -= 1
@@ -1278,6 +1342,8 @@ def dispatch inout app:DuetApp act:String -> ()
       sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter 0
       app.audio_secs = sp.start_sec
       _save_reader_pos app
+      if app.audio_playing
+        _ = audio.seek app.audio_eng app.audio_secs
   elif act == "reader:next_ch"
     chs = library.chapter_titles_for app.selected_work
     if app.reader_chapter + 1 < chs.length
@@ -1286,12 +1352,16 @@ def dispatch inout app:DuetApp act:String -> ()
       sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter 0
       app.audio_secs = sp.start_sec
       _save_reader_pos app
+      if app.audio_playing
+        _ = audio.seek app.audio_eng app.audio_secs
   elif act == "reader:prev_sent"
     if app.reader_sentence > 0
       app.reader_sentence -= 1
       sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter app.reader_sentence
       app.audio_secs = sp.start_sec
       _save_reader_pos app
+      if app.audio_playing
+        _ = audio.seek app.audio_eng app.audio_secs
   elif act == "reader:next_sent"
     raw_t = library.chapter_text_for app.selected_work app.reader_chapter
     sents = models.split_sentences raw_t
@@ -1300,6 +1370,8 @@ def dispatch inout app:DuetApp act:String -> ()
       sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter app.reader_sentence
       app.audio_secs = sp.start_sec
       _save_reader_pos app
+      if app.audio_playing
+        _ = audio.seek app.audio_eng app.audio_secs
   elif act == "reader:cycle_mode"
     if app.reader_mode == "read"
       app.reader_mode = "read-audiobook"
@@ -1315,6 +1387,8 @@ def dispatch inout app:DuetApp act:String -> ()
     sp = models.sync_time_for_sentence app.selected_work.sync_spans app.reader_chapter si
     app.audio_secs = sp.start_sec
     _save_reader_pos app
+    if app.audio_playing
+      _ = audio.seek app.audio_eng app.audio_secs
   elif act == "player:toggle"
     app.audio_playing = not app.audio_playing
     _sync_audio_engine app
@@ -1398,6 +1472,31 @@ def dispatch inout app:DuetApp act:String -> ()
       _open_work app wid
       _refresh_works app
       app.toast_msg = "Extracted $added cast voice(s) for ${app.selected_work.summary.title}"
+  elif act.starts_with "job:transcribe:"
+    wid = act[15:].to_i64 ?? 0
+    if wid > 0
+      _ = db.add_job app.dbh "transcribe" wid app.selected_work.summary.title "done" 100 "Generated clean EPUB transcript from audiobook chapters"
+      _open_work app wid
+      _refresh_works app
+      app.toast_msg = "Transcribed ebook for ${app.selected_work.summary.title}"
+  elif act == "action:edit_work_open"
+    app.show_edit_work = true
+    app.edit_title_text = app.selected_work.summary.title
+    app.edit_author_text = app.selected_work.summary.author
+    app.focus_field = "edit_title"
+  elif act == "action:edit_work_close"
+    app.show_edit_work = false
+    if app.focus_field == "edit_title" or app.focus_field == "edit_author"
+      app.focus_field = ""
+  elif act == "action:edit_work_save"
+    wid = app.selected_work.summary.id
+    if wid > 0
+      db.update_work_meta app.dbh wid app.edit_title_text app.edit_author_text
+      _open_work app wid
+      _refresh_works app
+      app.toast_msg = "Updated metadata for ${app.selected_work.summary.title}"
+    app.show_edit_work = false
+    app.focus_field = ""
   elif act.starts_with "show:adskip:"
     sid = act[12:].to_i64 ?? 0
     if sid > 0

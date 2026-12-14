@@ -183,15 +183,15 @@ def default_settings -> DuetSettings
   }
 
 def hue_of s:String -> i64
-  mut h: i64 = 7
+  mut h: i64 = 23
   mut i: i64 = 0
   n = s.length
   while i < n
     b = str_byte_at s i
     if b < 0
-      h = (h * 31 + (b + 256)) % 360
+      h = (h * 131 + (b + 256) + 17) % 360
     else
-      h = (h * 31 + b) % 360
+      h = (h * 131 + b + 17) % 360
     i += 1
   if h < 0
     return 0 - h

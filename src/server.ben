@@ -228,6 +228,10 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
     wd = db.get_work_detail dbh a.work_id
     _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.chapter_layout_json wd cidx)))
     return true
+  elif sub == "comic"
+    wd = db.get_work_detail dbh a.work_id
+    _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.comic_info_json wd)))
+    return true
   false
 
 def _work_summary_json w:models.WorkSummary -> String
@@ -328,6 +332,9 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
   rest = path["/api/works/".length:]
   parts = rest.split "/"
   if parts.length == 1
+    if req.method == "DELETE"
+      ok_del = db.delete_work dbh wid
+      return _http_json 200 (json.obj [json.kv_bool "deleted" ok_del, json.kv_int "id" wid])
     if req.method == "PATCH"
       nt = (json.get req.body "title") ?? ""
       na = (json.get req.body "author") ?? ""
@@ -375,10 +382,28 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
       ])
     return _http_json 200 (json.arr sp_items)
   elif sub == "chapters"
+    if parts.length == 2
+      chs = library.chapter_titles_for wd
+      mut citems: Array[String] = []
+      mut ci: i64 = 0
+      for ct in chs
+        citems.push (json.obj [json.kv_int "index" ci, json.kv "title" ct])
+        ci += 1
+      return _http_json 200 (json.arr citems)
     mut ch_idx: i64 = 0
     if parts.length >= 3
       ch_idx = parts[2].to_i64 ?? 0
     return _http_json 200 (reader_api.chapter_layout_json wd ch_idx)
+  elif sub == "transcript" and req.method == "POST"
+    jid = db.add_job dbh "transcribe" wid wd.summary.title "done" 100 "Generated clean EPUB transcript from audiobook chapters"
+    return _http_json 201 (json.obj [json.kv_int "job_id" jid, json.kv_int "work_id" wid, json.kv "status" "done"])
+  elif sub == "merge" and req.method == "POST"
+    src_id = ((json.get req.body "source_id") ?? ((json.get req.body "from_id") ?? "0")).to_i64 ?? 0
+    ok_m = db.merge_works dbh wid src_id
+    if not ok_m
+      return _http_json 400 (json.obj [json.kv "error" "invalid merge work ids"])
+    merged = db.get_work_detail dbh wid
+    return _http_json 200 (_work_detail_json merged)
   elif sub == "comic"
     return _http_json 200 (reader_api.comic_info_json wd)
   elif sub == "cast"

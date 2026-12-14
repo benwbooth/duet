@@ -377,6 +377,29 @@ def update_work_meta db:sqlite.Db work_id:i64 title:String author:String -> ()
     _ = sqlite.exec db "UPDATE works SET title = ${sqlite.sql_quote (_esc title.trim)} WHERE id = $work_id;"
   if not author.trim.is_empty
     _ = sqlite.exec db "UPDATE works SET author = ${sqlite.sql_quote (_esc author.trim)} WHERE id = $work_id;"
+  rows = sqlite.query db "SELECT title, author FROM works WHERE id = $work_id LIMIT 1;"
+  if not rows.is_empty and rows[0].length >= 2
+    mk = models.match_key (_unesc rows[0][0]) (_unesc rows[0][1])
+    _ = sqlite.exec db "UPDATE works SET match_key = ${sqlite.sql_quote mk} WHERE id = $work_id;"
+
+def merge_works db:sqlite.Db target_id:i64 source_id:i64 -> bool
+  if not (sqlite.is_open db) or target_id <= 0 or source_id <= 0 or target_id == source_id
+    return false
+  t_chk = sqlite.query db "SELECT id FROM works WHERE id = $target_id;"
+  s_chk = sqlite.query db "SELECT id FROM works WHERE id = $source_id;"
+  if t_chk.is_empty or s_chk.is_empty
+    return false
+  _ = sqlite.exec db "UPDATE assets SET work_id = $target_id WHERE work_id = $source_id;"
+  _ = sqlite.exec db "UPDATE cast_members SET work_id = $target_id WHERE work_id = $source_id;"
+  _ = sqlite.exec db "UPDATE jobs SET work_id = $target_id WHERE work_id = $source_id;"
+  _ = sqlite.exec db "DELETE FROM works WHERE id = $source_id;"
+  true
+
+def delete_work db:sqlite.Db work_id:i64 -> bool
+  if not (sqlite.is_open db) or work_id <= 0
+    return false
+  _ = sqlite.exec db "DELETE FROM works WHERE id = $work_id;"
+  true
 
 def list_shows db:sqlite.Db -> Array[models.PodcastShow]
   mut out: Array[models.PodcastShow] = []
