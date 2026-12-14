@@ -1,10 +1,10 @@
 ## Duet library scanner, real EPUB/HTML/TXT/MD/PDF/CBZ reader, live HTTP Discover, real downloads, cast extraction, and Daily Briefing.
 import db
+import ffi
 import fs
 import indexers
 import models
 from models import Asset, BriefingSegment, CastMember, DuetSettings, SearchHit, WorkDetail
-import process
 import sqlite
 import string
 
@@ -14,9 +14,44 @@ struct ScanReport
   audiobooks: i64
   scanned_files: i64
 
-def _sh_q s:String -> String
-  rep = s.replace "'" "'\"'\"'"
-  "'$rep'"
+def _sext32 v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def _open_libarchive -> i64
+  unsafe
+    mut h = ffi.dlopen "libarchive.so.13"
+    if h == 0
+      h = ffi.dlopen "libarchive.so"
+    h
+
+def _open_libpoppler -> i64
+  unsafe
+    mut h = ffi.dlopen "libpoppler-glib.so.8"
+    if h == 0
+      h = ffi.dlopen "libpoppler-glib.so"
+    h
+
+def _file_uri path:String -> String
+  mut abs = path
+  if not (abs.starts_with "/")
+    unsafe
+      libc = ffi.dlopen ""
+      fn_rp = ffi.dlsym libc "realpath"
+      fn_cfree = ffi.dlsym libc "free"
+      if fn_rp != 0
+        rp = ffi.call2 fn_rp (ffi.cstr path) 0
+        if rp != 0
+          abs = ffi.read_cstr rp
+          if fn_cfree != 0
+            _ = ffi.call1 fn_cfree rp
+  mut enc = abs.replace "%" "%25"
+  enc = enc.replace " " "%20"
+  enc = enc.replace "#" "%23"
+  enc = enc.replace "?" "%3F"
+  "file://$enc"
 
 def _ext path:String -> String
   parts = path.split "."
@@ -49,20 +84,48 @@ def _infer_title_author stem:String -> Array[String]
       return [parts[1].trim, parts[0].trim]
   [stem.replace "_" " ", ""]
 
+## Reads exact duration for WAV/FLAC headers in pure BenLang, falling back to 128kbps byte-size estimate.
 def audio_duration_secs path:String size_bytes:i64 -> i64
-  if (not (process.which "ffprobe").is_empty) and (fs.path_exists path)
-    tmp = "/tmp/duet_ffprobe.tmp"
-    _ = fs.remove_file tmp
-    _ = process.run_sh "ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 ${_sh_q path} > ${_sh_q tmp} 2>/dev/null"
-    raw = ((fs.read_text tmp) ?? "").trim
-    _ = fs.remove_file tmp
-    dot = raw.index_of "."
-    mut sec_s = raw
-    if dot > 0
-      sec_s = raw[0:dot]
-    d = sec_s.to_i64 ?? 0
-    if d > 0
-      return d
+  if (not path.is_empty) and (fs.path_exists path)
+    ext = _ext path
+    if ext == "wav" or ext == "flac"
+      mut hdr_dur: i64 = 0
+      unsafe
+        libc = ffi.dlopen ""
+        fn_fopen = ffi.dlsym libc "fopen"
+        fn_fread = ffi.dlsym libc "fread"
+        fn_fclose = ffi.dlsym libc "fclose"
+        if fn_fopen != 0 and fn_fread != 0 and fn_fclose != 0
+          fp = ffi.call2 fn_fopen (ffi.cstr path) (ffi.cstr "rb")
+          if fp != 0
+            buf = ffi.alloc 64
+            if buf != 0
+              n = ffi.call4 fn_fread buf 1 44 fp
+              if ext == "wav" and n >= 44
+                b0 = ffi.read_u8 buf 0
+                b1 = ffi.read_u8 buf 1
+                b2 = ffi.read_u8 buf 2
+                b3 = ffi.read_u8 buf 3
+                if b0 == 82 and b1 == 73 and b2 == 70 and b3 == 70
+                  byte_rate = (ffi.read_u8 buf 28) + ((ffi.read_u8 buf 29) * 256) + ((ffi.read_u8 buf 30) * 65536) + ((ffi.read_u8 buf 31) * 16777216)
+                  data_sz = size_bytes - 44
+                  if byte_rate > 0 and data_sz > 0
+                    hdr_dur = data_sz / byte_rate
+              elif ext == "flac" and n >= 26
+                b0 = ffi.read_u8 buf 0
+                b1 = ffi.read_u8 buf 1
+                b2 = ffi.read_u8 buf 2
+                b3 = ffi.read_u8 buf 3
+                if b0 == 102 and b1 == 76 and b2 == 97 and b3 == 67
+                  sr = ((ffi.read_u8 buf 18) * 4096) + ((ffi.read_u8 buf 19) * 16) + ((ffi.read_u8 buf 20) / 16)
+                  ts_hi = (ffi.read_u8 buf 21) & 15
+                  ts = (ts_hi * 4294967296) + ((ffi.read_u8 buf 22) * 16777216) + ((ffi.read_u8 buf 23) * 65536) + ((ffi.read_u8 buf 24) * 256) + (ffi.read_u8 buf 25)
+                  if sr > 0 and ts > 0
+                    hdr_dur = ts / sr
+              ffi.free buf
+            _ = ffi.call1 fn_fclose fp
+      if hdr_dur > 0
+        return hdr_dur
   ## Derive duration from real byte size (~16 KB/s for 128kbps audio)
   if size_bytes <= 0
     return 0
@@ -181,30 +244,201 @@ def strip_html_tags raw:String -> String
   out = out.replace "&#8212;" " — "
   out.trim
 
+## Native libarchive.so.13 FFI ZIP/EPUB/CBZ entry listing (zero external `unzip` binary).
 def _zip_list_entries zip_path:String -> Array[String]
   mut out: Array[String] = []
   if not (fs.path_exists zip_path)
     return out
-  tmp = "/tmp/duet_ziplist.tmp"
-  _ = fs.remove_file tmp
-  _ = process.run_sh "unzip -Z1 ${_sh_q zip_path} > ${_sh_q tmp} 2>/dev/null"
-  raw = (fs.read_text tmp) ?? ""
-  _ = fs.remove_file tmp
-  for ln in (raw.split "\n")
-    t = ln.trim
-    if not t.is_empty
-      out.push t
+  unsafe
+    la = _open_libarchive
+    if la == 0
+      return out
+    fn_new = ffi.dlsym la "archive_read_new"
+    fn_filt = ffi.dlsym la "archive_read_support_filter_all"
+    fn_fmt = ffi.dlsym la "archive_read_support_format_all"
+    fn_open = ffi.dlsym la "archive_read_open_filename"
+    fn_next = ffi.dlsym la "archive_read_next_header"
+    fn_path = ffi.dlsym la "archive_entry_pathname"
+    fn_skip = ffi.dlsym la "archive_read_data_skip"
+    fn_free = ffi.dlsym la "archive_read_free"
+    if fn_new == 0 or fn_open == 0 or fn_next == 0 or fn_path == 0 or fn_free == 0
+      return out
+    a = ffi.call0 fn_new
+    if a == 0
+      return out
+    if fn_filt != 0
+      _ = ffi.call1 fn_filt a
+    if fn_fmt != 0
+      _ = ffi.call1 fn_fmt a
+    rc = _sext32 (ffi.call3 fn_open a (ffi.cstr zip_path) 16384)
+    if rc == 0
+      ent_slot = ffi.alloc 8
+      if ent_slot != 0
+        while true
+          ffi.write_i64 ent_slot 0 0
+          hr = _sext32 (ffi.call2 fn_next a ent_slot)
+          if hr != 0
+            break
+          ent = ffi.read_i64 ent_slot 0
+          if ent != 0
+            p = ffi.call1 fn_path ent
+            if p != 0
+              t = (ffi.read_cstr p).trim
+              if not t.is_empty
+                out.push t
+          if fn_skip != 0
+            _ = ffi.call1 fn_skip a
+        ffi.free ent_slot
+    _ = ffi.call1 fn_free a
   out
 
+## Native libarchive.so.13 FFI entry extraction to a binary file on disk (zero external `unzip` binary).
+def zip_extract_entry_to_file zip_path:String entry:String dst_path:String -> bool
+  if (not (fs.path_exists zip_path)) or entry.is_empty or dst_path.is_empty
+    return false
+  mut found = false
+  unsafe
+    la = _open_libarchive
+    if la == 0
+      return false
+    libc = ffi.dlopen ""
+    fn_new = ffi.dlsym la "archive_read_new"
+    fn_filt = ffi.dlsym la "archive_read_support_filter_all"
+    fn_fmt = ffi.dlsym la "archive_read_support_format_all"
+    fn_open = ffi.dlsym la "archive_read_open_filename"
+    fn_next = ffi.dlsym la "archive_read_next_header"
+    fn_path = ffi.dlsym la "archive_entry_pathname"
+    fn_read = ffi.dlsym la "archive_read_data"
+    fn_skip = ffi.dlsym la "archive_read_data_skip"
+    fn_free = ffi.dlsym la "archive_read_free"
+    fn_fopen = ffi.dlsym libc "fopen"
+    fn_fwrite = ffi.dlsym libc "fwrite"
+    fn_fclose = ffi.dlsym libc "fclose"
+    if fn_new == 0 or fn_open == 0 or fn_next == 0 or fn_path == 0 or fn_read == 0 or fn_free == 0 or fn_fopen == 0 or fn_fwrite == 0 or fn_fclose == 0
+      return false
+    a = ffi.call0 fn_new
+    if a == 0
+      return false
+    if fn_filt != 0
+      _ = ffi.call1 fn_filt a
+    if fn_fmt != 0
+      _ = ffi.call1 fn_fmt a
+    rc = _sext32 (ffi.call3 fn_open a (ffi.cstr zip_path) 16384)
+    if rc == 0
+      ent_slot = ffi.alloc 8
+      buf = ffi.alloc 16384
+      if ent_slot != 0 and buf != 0
+        while true
+          ffi.write_i64 ent_slot 0 0
+          hr = _sext32 (ffi.call2 fn_next a ent_slot)
+          if hr != 0
+            break
+          ent = ffi.read_i64 ent_slot 0
+          mut nm = ""
+          if ent != 0
+            p = ffi.call1 fn_path ent
+            if p != 0
+              nm = ffi.read_cstr p
+          if nm == entry
+            fp = ffi.call2 fn_fopen (ffi.cstr dst_path) (ffi.cstr "wb")
+            if fp != 0
+              while true
+                nr = ffi.call3 fn_read a buf 16384
+                if nr <= 0
+                  break
+                _ = ffi.call4 fn_fwrite buf 1 nr fp
+              _ = ffi.call1 fn_fclose fp
+              found = true
+            break
+          if fn_skip != 0
+            _ = ffi.call1 fn_skip a
+      if ent_slot != 0
+        ffi.free ent_slot
+      if buf != 0
+        ffi.free buf
+    _ = ffi.call1 fn_free a
+  found
+
+## Native libarchive.so.13 FFI text entry reader (zero external `unzip` binary).
 def _zip_read_entry zip_path:String entry:String -> String
   if (not (fs.path_exists zip_path)) or entry.is_empty
     return ""
-  tmp = "/tmp/duet_zipentry.tmp"
-  _ = fs.remove_file tmp
-  _ = process.run_sh "unzip -p ${_sh_q zip_path} ${_sh_q entry} > ${_sh_q tmp} 2>/dev/null"
-  raw = (fs.read_text tmp) ?? ""
-  _ = fs.remove_file tmp
-  raw
+  mut out = ""
+  unsafe
+    la = _open_libarchive
+    if la == 0
+      return ""
+    libc = ffi.dlopen ""
+    fn_new = ffi.dlsym la "archive_read_new"
+    fn_filt = ffi.dlsym la "archive_read_support_filter_all"
+    fn_fmt = ffi.dlsym la "archive_read_support_format_all"
+    fn_open = ffi.dlsym la "archive_read_open_filename"
+    fn_next = ffi.dlsym la "archive_read_next_header"
+    fn_path = ffi.dlsym la "archive_entry_pathname"
+    fn_read = ffi.dlsym la "archive_read_data"
+    fn_skip = ffi.dlsym la "archive_read_data_skip"
+    fn_free = ffi.dlsym la "archive_read_free"
+    fn_open_memstream = ffi.dlsym libc "open_memstream"
+    fn_fwrite = ffi.dlsym libc "fwrite"
+    fn_fclose = ffi.dlsym libc "fclose"
+    fn_cfree = ffi.dlsym libc "free"
+    if fn_new == 0 or fn_open == 0 or fn_next == 0 or fn_path == 0 or fn_read == 0 or fn_free == 0 or fn_open_memstream == 0 or fn_fwrite == 0 or fn_fclose == 0
+      return ""
+    a = ffi.call0 fn_new
+    if a == 0
+      return ""
+    if fn_filt != 0
+      _ = ffi.call1 fn_filt a
+    if fn_fmt != 0
+      _ = ffi.call1 fn_fmt a
+    rc = _sext32 (ffi.call3 fn_open a (ffi.cstr zip_path) 16384)
+    if rc == 0
+      ent_slot = ffi.alloc 8
+      buf = ffi.alloc 16384
+      if ent_slot != 0 and buf != 0
+        while true
+          ffi.write_i64 ent_slot 0 0
+          hr = _sext32 (ffi.call2 fn_next a ent_slot)
+          if hr != 0
+            break
+          ent = ffi.read_i64 ent_slot 0
+          mut nm = ""
+          if ent != 0
+            p = ffi.call1 fn_path ent
+            if p != 0
+              nm = ffi.read_cstr p
+          if nm == entry
+            ptr_slot = ffi.alloc 8
+            len_slot = ffi.alloc 8
+            ffi.write_i64 ptr_slot 0 0
+            ffi.write_i64 len_slot 0 0
+            fp = ffi.call2 fn_open_memstream ptr_slot len_slot
+            if fp != 0
+              mut total: i64 = 0
+              while total < 4194304
+                nr = ffi.call3 fn_read a buf 16384
+                if nr <= 0
+                  break
+                _ = ffi.call4 fn_fwrite buf 1 nr fp
+                total += nr
+              _ = ffi.call1 fn_fclose fp
+              bptr = ffi.read_i64 ptr_slot 0
+              blen = ffi.read_i64 len_slot 0
+              if bptr != 0 and blen > 0
+                out = ffi.read_cstr bptr
+              if bptr != 0 and fn_cfree != 0
+                _ = ffi.call1 fn_cfree bptr
+            ffi.free ptr_slot
+            ffi.free len_slot
+            break
+          if fn_skip != 0
+            _ = ffi.call1 fn_skip a
+      if ent_slot != 0
+        ffi.free ent_slot
+      if buf != 0
+        ffi.free buf
+    _ = ffi.call1 fn_free a
+  out
 
 def epub_chapter_entries epub_path:String -> Array[String]
   all = _zip_list_entries epub_path
@@ -252,16 +486,48 @@ def _split_text_chapters raw:String -> Array[String]
     chapters.push raw.trim
   chapters
 
-## Extracts readable text from a PDF (via pdftotext if installed, else pure-BenLang PDF string literal parser).
+## Extracts readable text from a PDF via native libpoppler-glib.so.8 FFI (with pure-BenLang PDF string literal fallback).
 def _extract_pdf_text pdf_path:String -> String
-  if not (process.which "pdftotext").is_empty
-    tmp = "/tmp/duet_pdf.tmp"
-    _ = fs.remove_file tmp
-    _ = process.run_sh "pdftotext ${_sh_q pdf_path} ${_sh_q tmp} 2>/dev/null"
-    txt = ((fs.read_text tmp) ?? "").trim
-    _ = fs.remove_file tmp
-    if not txt.is_empty
-      return txt
+  if not (fs.path_exists pdf_path)
+    return ""
+  mut poppler_out = ""
+  uri = _file_uri pdf_path
+  unsafe
+    lp = _open_libpoppler
+    if lp != 0
+      fn_from_file = ffi.dlsym lp "poppler_document_new_from_file"
+      fn_npages = ffi.dlsym lp "poppler_document_get_n_pages"
+      fn_get_page = ffi.dlsym lp "poppler_document_get_page"
+      fn_get_text = ffi.dlsym lp "poppler_page_get_text"
+      fn_unref = ffi.dlsym lp "g_object_unref"
+      fn_gfree = ffi.dlsym lp "g_free"
+      if fn_from_file != 0 and fn_npages != 0 and fn_get_page != 0 and fn_get_text != 0
+        doc = ffi.call3 fn_from_file (ffi.cstr uri) 0 0
+        if doc != 0
+          np = _sext32 (ffi.call1 fn_npages doc)
+          mut pi: i64 = 0
+          mut max_p = np
+          if max_p > 120
+            max_p = 120
+          while pi < max_p and poppler_out.length < 65536
+            page = ffi.call2 fn_get_page doc pi
+            if page != 0
+              tp = ffi.call1 fn_get_text page
+              if tp != 0
+                ptxt = (ffi.read_cstr tp).trim
+                if not ptxt.is_empty
+                  if not poppler_out.is_empty
+                    poppler_out += "\n\n"
+                  poppler_out += ptxt
+                if fn_gfree != 0
+                  _ = ffi.call1 fn_gfree tp
+              if fn_unref != 0
+                _ = ffi.call1 fn_unref page
+            pi += 1
+          if fn_unref != 0
+            _ = ffi.call1 fn_unref doc
+  if not poppler_out.trim.is_empty
+    return poppler_out.trim
   raw = (fs.read_text pdf_path) ?? ""
   mut out = ""
   mut i: i64 = 0

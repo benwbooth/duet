@@ -2,19 +2,71 @@
 import db
 import ffi
 import fs
-import http
-from http import HttpRequest, HttpResponse
 import indexers
 import json
 import library
 import models
 from models import Position, SearchHit
 import net
-import process
 import reader_api
 import sqlite
 import string
 import web_bundle
+
+struct SrvHttpReq
+  method: String
+  path: String
+  body: String
+
+struct SrvHttpResp
+  status: i64
+  content_type: String
+  body: String
+
+def _http_reason status:i64 -> String
+  if status == 200
+    return "OK"
+  if status == 201
+    return "Created"
+  if status == 204
+    return "No Content"
+  if status == 400
+    return "Bad Request"
+  if status == 401
+    return "Unauthorized"
+  if status == 404
+    return "Not Found"
+  if status == 500
+    return "Internal Server Error"
+  "OK"
+
+def _http_json status:i64 body:String -> SrvHttpResp
+  SrvHttpResp { status: status, content_type: "application/json; charset=utf-8", body: body }
+
+def _http_html status:i64 body:String -> SrvHttpResp
+  SrvHttpResp { status: status, content_type: "text/html; charset=utf-8", body: body }
+
+def _http_format_response resp:SrvHttpResp -> String
+  reason = _http_reason resp.status
+  blen = resp.body.length
+  "HTTP/1.1 ${resp.status} $reason\r\nContent-Type: ${resp.content_type}\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n${resp.body}"
+
+def _http_parse_request raw:String -> SrvHttpReq
+  parts = raw.split "\r\n\r\n"
+  head = parts[0]
+  mut body = ""
+  if parts.length > 1
+    body = parts[1]
+  lines = head.split "\r\n"
+  first = lines[0]
+  words = first.split " "
+  mut method = "GET"
+  mut path = "/"
+  if words.length >= 1
+    method = words[0]
+  if words.length >= 2
+    path = words[1]
+  SrvHttpReq { method: method, path: path, body: body }
 
 def _mime_for_ext ext:String -> String
   e = models.to_lower ext
@@ -56,10 +108,6 @@ def _ext_of path:String -> String
     return ""
   models.to_lower parts[parts.length - 1]
 
-def _sh_q s:String -> String
-  rep = s.replace "'" "'\"'\"'"
-  "'$rep'"
-
 ## Streams a real file on disk directly to the client socket `cfd` (supports arbitrary binary files).
 def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
   if fpath.is_empty or (not (fs.path_exists fpath))
@@ -97,7 +145,7 @@ def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
   true
 
 ## Handles binary/file-streaming /api/assets/{id}/... routes directly to socket. Returns true if handled.
-def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:String -> bool
+def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String -> bool
   if not (path.starts_with "/api/assets/")
     return false
   aid = _parse_id_from_path path "/api/assets/"
@@ -105,7 +153,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
     return false
   a = db.get_asset_by_id dbh aid
   if a.id <= 0
-    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "asset not found"])))
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "asset not found"])))
     return true
   rest = path["/api/assets/".length:]
   parts = rest.split "/"
@@ -114,7 +162,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
   sub = parts[1]
   if sub == "file"
     if (a.path.starts_with "starter://") or (not (fs.path_exists a.path)) or (fs_is_dir a.path)
-      _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "asset file not on disk"])))
+      _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "asset file not on disk"])))
       return true
     _ = _stream_disk_file cfd a.path (_mime_for_ext a.format)
     return true
@@ -126,7 +174,7 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
     elif tidx == 0 and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
       tpath = a.path
     if tpath.is_empty or (not (fs.path_exists tpath))
-      _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "track not found"])))
+      _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "track not found"])))
       return true
     _ = _stream_disk_file cfd tpath (_mime_for_ext (_ext_of tpath))
     return true
@@ -138,12 +186,12 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
         entry = pages[pidx]
         tmp = "/tmp/duet_srv_page.bin"
         _ = fs.remove_file tmp
-        _ = process.run_sh "unzip -p ${_sh_q a.path} ${_sh_q entry} > ${_sh_q tmp} 2>/dev/null"
-        if fs.path_exists tmp
+        if (library.zip_extract_entry_to_file a.path entry tmp) and (fs.path_exists tmp)
           _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of entry))
           _ = fs.remove_file tmp
           return true
-    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "page not found"])))
+        _ = fs.remove_file tmp
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "page not found"])))
     return true
   elif sub == "res" and parts.length >= 3
     ## Extract internal EPUB/CBZ resource path
@@ -157,13 +205,12 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
     if (not rpath.is_empty) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
       tmp = "/tmp/duet_srv_res.bin"
       _ = fs.remove_file tmp
-      _ = process.run_sh "unzip -p ${_sh_q a.path} ${_sh_q rpath} > ${_sh_q tmp} 2>/dev/null"
-      if (indexers.file_size_bytes tmp) > 0
+      if (library.zip_extract_entry_to_file a.path rpath tmp) and ((indexers.file_size_bytes tmp) > 0)
         _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of rpath))
         _ = fs.remove_file tmp
         return true
       _ = fs.remove_file tmp
-    _ = net.net_write cfd (http.http_format_response (http.http_json 404 (json.obj [json.kv "error" "resource not found"])))
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "resource not found"])))
     return true
   elif sub == "layout"
     wd = db.get_work_detail dbh a.work_id
@@ -174,12 +221,12 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:http.HttpRequest path:Str
       citems.push (json.obj [json.kv_int "index" ci, json.kv "title" ct])
       ci += 1
     body = json.obj [json.kv_int "asset_id" a.id, json.kv_int "work_id" a.work_id, json.kv "format" a.format, "\"chapters\":${json.arr citems}"]
-    _ = net.net_write cfd (http.http_format_response (http.http_json 200 body))
+    _ = net.net_write cfd (_http_format_response (_http_json 200 body))
     return true
   elif sub == "chapters" and parts.length >= 3
     cidx = parts[2].to_i64 ?? 0
     wd = db.get_work_detail dbh a.work_id
-    _ = net.net_write cfd (http.http_format_response (http.http_json 200 (reader_api.chapter_layout_json wd cidx)))
+    _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.chapter_layout_json wd cidx)))
     return true
   false
 
@@ -271,10 +318,13 @@ def _query_param query:String key:String -> String
         return string.replace v "+" " "
   ""
 
-def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.HttpResponse
+def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
   wid = _parse_id_from_path path "/api/works/"
   if wid <= 0
-    return http.http_json 404 (json.obj [json.kv "error" "work not found"])
+    return _http_json 404 (json.obj [json.kv "error" "work not found"])
+  chk = sqlite.query dbh "SELECT id FROM works WHERE id = $wid;"
+  if chk.is_empty
+    return _http_json 404 (json.obj [json.kv "error" "work not found"])
   rest = path["/api/works/".length:]
   parts = rest.split "/"
   if parts.length == 1
@@ -283,12 +333,12 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
       na = (json.get req.body "author") ?? ""
       db.update_work_meta dbh wid nt na
     wd = db.get_work_detail dbh wid
-    return http.http_json 200 (_work_detail_json wd)
+    return _http_json 200 (_work_detail_json wd)
 
   sub = parts[1]
   wd = db.get_work_detail dbh wid
   if sub == "cover"
-    return HttpResponse { status: 200, content_type: "image/svg+xml; charset=utf-8", body: (_cover_svg wd) }
+    return SrvHttpResp { status: 200, content_type: "image/svg+xml; charset=utf-8", body: (_cover_svg wd) }
   elif sub == "position"
     if req.method == "PUT"
       ch = ((json.get req.body "chapter") ?? "0").to_i64 ?? wd.position.chapter
@@ -298,8 +348,8 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
       fp = ((json.get req.body "fraction_pct") ?? "0").to_i64 ?? wd.position.fraction_pct
       np = Position { chapter: ch, sentence: se, track: tr, seconds: sc, fraction_pct: fp }
       db.save_position dbh wid np
-      return http.http_json 200 (json.obj [json.kv "ok" "true", json.kv_int "chapter" ch, json.kv_int "sentence" se, json.kv_int "seconds" sc, json.kv_int "fraction_pct" fp])
-    return http.http_json 200 (json.obj [
+      return _http_json 200 (json.obj [json.kv "ok" "true", json.kv_int "chapter" ch, json.kv_int "sentence" se, json.kv_int "seconds" sc, json.kv_int "fraction_pct" fp])
+    return _http_json 200 (json.obj [
       json.kv_int "chapter" wd.position.chapter,
       json.kv_int "sentence" wd.position.sentence,
       json.kv_int "track" wd.position.track,
@@ -313,7 +363,7 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
       spans = reader_api.align_sentences_to_duration sents 0 0 90
       db.save_sync_spans dbh wid spans
       _ = db.add_job dbh "sync" wid wd.summary.title "done" 100 "Aligned ${spans.length} sentences"
-      return http.http_json 200 (json.obj [json.kv_int "work_id" wid, json.kv_int "spans" spans.length])
+      return _http_json 200 (json.obj [json.kv_int "work_id" wid, json.kv_int "spans" spans.length])
     mut sp_items: Array[String] = []
     for sp in wd.sync_spans
       sp_items.push (json.obj [
@@ -323,14 +373,14 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
         json.kv_int "start_sec" sp.start_sec,
         json.kv_int "end_sec" sp.end_sec
       ])
-    return http.http_json 200 (json.arr sp_items)
+    return _http_json 200 (json.arr sp_items)
   elif sub == "chapters"
     mut ch_idx: i64 = 0
     if parts.length >= 3
       ch_idx = parts[2].to_i64 ?? 0
-    return http.http_json 200 (reader_api.chapter_layout_json wd ch_idx)
+    return _http_json 200 (reader_api.chapter_layout_json wd ch_idx)
   elif sub == "comic"
-    return http.http_json 200 (reader_api.comic_info_json wd)
+    return _http_json 200 (reader_api.comic_info_json wd)
   elif sub == "cast"
     if req.method == "POST"
       cname = (json.get req.body "name") ?? "Character"
@@ -338,7 +388,7 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
       cvoice = (json.get req.body "voice") ?? "qwen3-default"
       cnar = ((json.get req.body "is_narrator") ?? "false") == "true"
       db.add_cast_member dbh wid cname cdesc cvoice cnar
-      return http.http_json 201 (json.obj [json.kv "ok" "true", json.kv "name" cname])
+      return _http_json 201 (json.obj [json.kv "ok" "true", json.kv "name" cname])
     mut citems: Array[String] = []
     for c in wd.cast
       citems.push (json.obj [
@@ -348,10 +398,10 @@ def _handle_works_route dbh:sqlite.Db req:http.HttpRequest path:String -> http.H
         json.kv "voice" c.voice,
         json.kv_bool "is_narrator" c.is_narrator
       ])
-    return http.http_json 200 (json.arr citems)
-  http.http_json 404 (json.obj [json.kv "error" "unknown work subroute"])
+    return _http_json 200 (json.arr citems)
+  _http_json 404 (json.obj [json.kv "error" "unknown work subroute"])
 
-def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.HttpResponse
+def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   mut path = req.path
   qidx = path.index_of "?"
   mut query = ""
@@ -360,17 +410,17 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     path = path[0:qidx]
 
   if path == "/api/version"
-    return http.http_json 200 (json.obj [json.kv "ui" "duet-ben-0.1.0", json.kv "server" "duet-ben"])
+    return _http_json 200 (json.obj [json.kv "ui" "duet-ben-0.1.0", json.kv "server" "duet-ben"])
   elif path == "/api/library"
     works = db.list_works dbh
     mut items: Array[String] = []
     for w in works
       items.push (_work_summary_json w)
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/library/scan" and req.method == "POST"
     s = db.load_settings dbh
     rep = library.scan_folders dbh s.library_dirs
-    return http.http_json 200 (json.obj [
+    return _http_json 200 (json.obj [
       json.kv_int "works" rep.works,
       json.kv_int "ebooks" rep.ebooks,
       json.kv_int "audiobooks" rep.audiobooks
@@ -380,16 +430,16 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     mut fitems: Array[String] = []
     for d in s.library_dirs
       fitems.push (json.quote d)
-    return http.http_json 200 (json.arr fitems)
+    return _http_json 200 (json.arr fitems)
   elif path.starts_with "/api/works/"
     return _handle_works_route dbh req path
   elif path == "/api/define"
     word = _query_param query "word"
     entry = reader_api.define_word word
-    return http.http_json 200 (reader_api.dict_entry_json entry)
+    return _http_json 200 (reader_api.dict_entry_json entry)
   elif path == "/api/settings/test-qbittorrent"
     s = db.load_settings dbh
-    return http.http_json 200 (indexers.qbit_status_json s.qbit_enabled s.qbit_url)
+    return _http_json 200 (indexers.qbit_status_json s.qbit_enabled s.qbit_url)
   elif path == "/api/settings"
     if req.method == "PUT"
       mut s = db.load_settings dbh
@@ -485,19 +535,19 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
       if req.body.contains "\"proxy_url\""
         s.proxy_url = pu
       db.save_settings dbh s
-      return http.http_json 200 (db.settings_to_json s)
+      return _http_json 200 (db.settings_to_json s)
     s = db.load_settings dbh
-    return http.http_json 200 (db.settings_to_json s)
+    return _http_json 200 (db.settings_to_json s)
   elif path == "/api/jobs/completed" and req.method == "DELETE"
     db.clear_completed_jobs dbh
-    return http.http_json 200 (json.obj [json.kv_bool "cleared" true])
+    return _http_json 200 (json.obj [json.kv_bool "cleared" true])
   elif path == "/api/jobs"
     if req.method == "POST"
       kind = (json.get req.body "kind") ?? "sync"
       wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
       wd = db.get_work_detail dbh wid
       jid = db.add_job dbh kind wid wd.summary.title "queued" 0 "Queued $kind job"
-      return http.http_json 201 (json.obj [json.kv_int "id" jid, json.kv "status" "queued"])
+      return _http_json 201 (json.obj [json.kv_int "id" jid, json.kv "status" "queued"])
     jobs = db.list_jobs dbh
     mut items: Array[String] = []
     for j in jobs
@@ -510,7 +560,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "progress_pct" j.progress_pct,
         json.kv "message" j.message
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/activity"
     jobs = db.list_jobs dbh
     mut items: Array[String] = []
@@ -521,7 +571,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv "title" j.work_title,
         json.kv "status" j.status
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/downloads"
     if req.method == "POST"
       did = (json.get req.body "id") ?? "custom"
@@ -535,9 +585,9 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         s = db.load_settings dbh
         hit = SearchHit { id: did, title: dname, author: dauthor, kind: dkind, source: dsrc, format: dfmt, size_bytes: 0, seeders: 0, info_url: durl, picked: true }
         msg = library.download_and_import dbh s hit
-        return http.http_json 201 (json.obj [json.kv "id" "dl-$did", json.kv "message" msg])
+        return _http_json 201 (json.obj [json.kv "id" "dl-$did", json.kv "message" msg])
       db.add_download dbh did dname dkind dsrc "queued" 0 0
-      return http.http_json 201 (json.obj [json.kv "id" did, json.kv "state" "queued"])
+      return _http_json 201 (json.obj [json.kv "id" did, json.kv "state" "queued"])
     dls = db.list_downloads dbh
     mut items: Array[String] = []
     for d in dls
@@ -550,14 +600,14 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "progress_pct" d.progress_pct,
         json.kv_int "size" d.size_bytes
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path.starts_with "/api/downloads/" and req.method == "DELETE"
     did = path["/api/downloads/".length:]
     db.delete_download dbh did
-    return http.http_json 200 (json.obj [json.kv_bool "deleted" true, json.kv "id" did])
+    return _http_json 200 (json.obj [json.kv_bool "deleted" true, json.kv "id" did])
   elif path == "/api/inbox"
     s = db.load_settings dbh
-    return http.http_json 200 (json.obj [json.kv "import_dir" s.import_dir, json.kv "inbox_dir" s.inbox_dir, json.kv_int "pending" 0])
+    return _http_json 200 (json.obj [json.kv "import_dir" s.import_dir, json.kv "inbox_dir" s.inbox_dir, json.kv_int "pending" 0])
   elif path == "/api/discover" or path == "/api/search"
     sq = _query_param query "q"
     s = db.load_settings dbh
@@ -574,19 +624,19 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "size" h.size_bytes,
         json.kv_int "seeders" h.seeders
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/mirrors"
     s = db.load_settings dbh
-    return http.http_json 200 (indexers.mirrors_status_json s)
+    return _http_json 200 (indexers.mirrors_status_json s)
   elif path == "/api/vpn/status"
     s = db.load_settings dbh
-    return http.http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
+    return _http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
   elif path.starts_with "/api/shows/" and req.method == "POST"
     sid = _parse_id_from_path path "/api/shows/"
     if sid > 0 and (path.ends_with "/adskip")
       db.toggle_show_ad_skip dbh sid
-      return http.http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "show_id" sid])
-    return http.http_json 404 (json.obj [json.kv "error" "unknown show route"])
+      return _http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "show_id" sid])
+    return _http_json 404 (json.obj [json.kv "error" "unknown show route"])
   elif path == "/api/shows"
     if req.method == "POST"
       fu = (json.get req.body "feed_url") ?? ""
@@ -594,7 +644,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         s = db.load_settings dbh
         msg = library.subscribe_rss_feed dbh fu s.proxy_url
         if not (msg.starts_with "RSS fetch failed")
-          return http.http_json 201 (json.obj [json.kv "feed_url" fu, json.kv "message" msg])
+          return _http_json 201 (json.obj [json.kv "feed_url" fu, json.kv "message" msg])
       st = (json.get req.body "title") ?? "Subscribed Show"
       au = (json.get req.body "author") ?? "RSS"
       cat = (json.get req.body "category") ?? "Podcast"
@@ -602,7 +652,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
       if final_fu.is_empty
         final_fu = "https://example.com/feed.xml"
       db.add_show dbh st au cat final_fu
-      return http.http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" final_fu])
+      return _http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" final_fu])
     shows = db.list_shows dbh
     mut items: Array[String] = []
     for sh in shows
@@ -614,7 +664,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "episodes" sh.episode_count,
         json.kv_bool "auto_ad_skip" sh.auto_ad_skip
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/episodes"
     eps = db.list_episodes dbh
     mut items: Array[String] = []
@@ -630,11 +680,11 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "ad_segments" ep.ad_segments,
         json.kv "summary" ep.summary
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/briefing/generate" and req.method == "POST"
     s = db.load_settings dbh
     segs = library.generate_daily_briefing dbh s
-    return http.http_json 200 (json.obj [json.kv_int "segments" segs.length, json.kv "status" "done"])
+    return _http_json 200 (json.obj [json.kv_int "segments" segs.length, json.kv "status" "done"])
   elif path == "/api/briefing"
     segs = library.load_briefing_segments dbh
     mut items: Array[String] = []
@@ -648,7 +698,7 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
         json.kv_int "duration_secs" seg.duration_secs,
         json.kv "speaker" seg.speaker
       ])
-    return http.http_json 200 (json.arr items)
+    return _http_json 200 (json.arr items)
   elif path == "/api/assistant/ask" and req.method == "POST"
     q = (json.get req.body "question") ?? ""
     wid = ((json.get req.body "work_id") ?? "1").to_i64 ?? 1
@@ -664,20 +714,20 @@ def handle_request dbh:sqlite.Db web_dir:String req:http.HttpRequest -> http.Htt
     mut ans = rep.text
     if not rep.ok
       ans = "LLM offline (${rep.err}): context is ${wd.summary.title}, chapter ${wd.position.chapter + 1}, sentence ${wd.position.sentence + 1}."
-    return http.http_json 200 (json.obj [json.kv "answer" ans, json.kv_bool "llm_ok" rep.ok, json.kv_int "work_id" wid])
+    return _http_json 200 (json.obj [json.kv "answer" ans, json.kv_bool "llm_ok" rep.ok, json.kv_int "work_id" wid])
   elif path == "/styles.css"
     css_p = "${web_dir}/styles.css"
     if fs.path_exists css_p
       css = (fs.read_text css_p) ?? ""
-      return HttpResponse { status: 200, content_type: "text/css; charset=utf-8", body: css }
-    return HttpResponse { status: 200, content_type: "text/css; charset=utf-8", body: (web_bundle.generate_css) }
+      return SrvHttpResp { status: 200, content_type: "text/css; charset=utf-8", body: css }
+    return SrvHttpResp { status: 200, content_type: "text/css; charset=utf-8", body: (web_bundle.generate_css) }
   elif not (path.starts_with "/api/")
     idx_p = "${web_dir}/index.html"
     if fs.path_exists idx_p
       html = (fs.read_text idx_p) ?? ""
-      return http.http_html 200 html
-    return http.http_html 200 (web_bundle.generate_index_html)
-  http.http_json 404 (json.obj [json.kv "error" "not found"])
+      return _http_html 200 html
+    return _http_html 200 (web_bundle.generate_index_html)
+  _http_json 404 (json.obj [json.kv "error" "not found"])
 
 def parse_listen_addr addr:String -> Array[String]
   parts = addr.split ":"
@@ -708,14 +758,14 @@ def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
     cfd = ares.unwrap
     raw = net.net_read cfd 16384
     if not raw.is_empty
-      req = http.http_parse_request raw
+      req = _http_parse_request raw
       mut clean_path = req.path
       qidx = clean_path.index_of "?"
       if qidx >= 0
         clean_path = clean_path[0:qidx]
       if not (_try_handle_asset_stream dbh cfd req clean_path)
         resp = handle_request dbh web_dir req
-        _ = net.net_write cfd (http.http_format_response resp)
+        _ = net.net_write cfd (_http_format_response resp)
     net.net_close cfd
   net.net_close lfd
   0

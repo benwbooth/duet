@@ -1,4 +1,6 @@
-## Pure-BenLang audio playback engine for Duet (libmpv via media stdlib + pw-play/ffplay subprocess fallback).
+## Pure-BenLang audio playback engine for Duet (native libmpv.so.2 FFI via mpv_create/mpv_command_async).
+import env
+import ffi
 import fs
 import media
 import process
@@ -6,56 +8,175 @@ import string
 
 struct AudioEngine
   active: bool
-  backend: String      ## "mpv" | "pw-play" | "none"
+  backend: String      ## "libmpv" | "none"
   current_path: String
   pid_file: String
+  mpv_lib: i64
+  mpv_ctx: i64
 
 def engine_new -> AudioEngine
   AudioEngine {
     active: false,
     backend: "none",
     current_path: "",
-    pid_file: "/tmp/duet_ben_audio.pid"
+    pid_file: "/tmp/duet_ben_audio.pid",
+    mpv_lib: 0,
+    mpv_ctx: 0
   }
 
-def _sh_quote s:String -> String
-  rep = s.replace "'" "'\"'\"'"
-  "'$rep'"
+def _sext32 v:i64 -> i64
+  u = v & 4294967295
+  if u >= 2147483648
+    return u - 4294967296
+  u
+
+def _alloc_cstr s:String -> i64
+  mut ptr: i64 = 0
+  unsafe
+    ptr = ffi.alloc (s.length + 1)
+    if ptr != 0
+      mut i: i64 = 0
+      while i < s.length
+        ffi.write_u8 ptr i (str_byte_at s i)
+        i += 1
+      ffi.write_u8 ptr s.length 0
+  ptr
+
+def _open_libmpv -> i64
+  info = media.mpv_probe
+  if info.available and info.handle != 0
+    return info.handle
+  unsafe
+    mut h = ffi.dlopen "libmpv.so.2"
+    if h == 0
+      h = ffi.dlopen "libmpv.so.1"
+    if h == 0
+      h = ffi.dlopen "libmpv.so"
+    h
+
+def _mpv_cmd_async lib:i64 ctx:i64 args:Array[String] -> i64
+  if lib == 0 or ctx == 0 or args.is_empty
+    return -1
+  mut rc: i64 = -1
+  unsafe
+    fn_cmd = ffi.dlsym lib "mpv_command_async"
+    if fn_cmd == 0
+      return -1
+    argv = ffi.alloc ((args.length + 1) * 8)
+    if argv == 0
+      return -1
+    ffi.memset argv 0 ((args.length + 1) * 8)
+    mut i: i64 = 0
+    while i < args.length
+      ffi.write_i64 argv (i * 8) (_alloc_cstr args[i])
+      i += 1
+    ffi.write_i64 argv (args.length * 8) 0
+    rc = _sext32 (ffi.call3 fn_cmd ctx 0 argv)
+    mut j: i64 = 0
+    while j < args.length
+      sp = ffi.read_i64 argv (j * 8)
+      if sp != 0
+        ffi.free sp
+      j += 1
+    ffi.free argv
+  rc
+
+def _format_speed rate_x100:i64 -> String
+  mut r = rate_x100
+  if r < 25
+    r = 25
+  if r > 400
+    r = 400
+  spd_i = r / 100
+  spd_d = r % 100
+  if spd_d < 10
+    return "${spd_i}.0${spd_d}"
+  "${spd_i}.${spd_d}"
 
 def stop inout eng:AudioEngine -> ()
+  if eng.mpv_ctx != 0 and eng.mpv_lib != 0
+    _ = _mpv_cmd_async eng.mpv_lib eng.mpv_ctx ["stop"]
+    unsafe
+      fn_destroy = ffi.dlsym eng.mpv_lib "mpv_terminate_destroy"
+      if fn_destroy != 0
+        _ = ffi.call1 fn_destroy eng.mpv_ctx
+    eng.mpv_ctx = 0
   if fs.path_exists eng.pid_file
     pid_s = ((fs.read_text eng.pid_file) ?? "").trim
-    if not pid_s.is_empty
-      _ = process.run_sh "kill $pid_s 2>/dev/null || true"
+    pid = pid_s.to_i64 ?? 0
+    if pid > 0
+      _ = process.kill_pid pid 15
     _ = fs.remove_file eng.pid_file
   eng.active = false
   eng.current_path = ""
+
+def set_speed inout eng:AudioEngine rate_x100:i64 -> bool
+  if eng.mpv_ctx == 0 or eng.mpv_lib == 0
+    return false
+  spd = _format_speed rate_x100
+  mut ok = false
+  unsafe
+    fn_set = ffi.dlsym eng.mpv_lib "mpv_set_property_string"
+    if fn_set != 0
+      rc = _sext32 (ffi.call3 fn_set eng.mpv_ctx (ffi.cstr "speed") (ffi.cstr spd))
+      ok = (rc >= 0)
+  ok
+
+def seek inout eng:AudioEngine secs:i64 -> bool
+  if eng.mpv_ctx == 0 or eng.mpv_lib == 0
+    return false
+  mut s = secs
+  if s < 0
+    s = 0
+  (_mpv_cmd_async eng.mpv_lib eng.mpv_ctx ["seek", "$s", "absolute"]) >= 0
 
 def play_file inout eng:AudioEngine path:String start_sec:i64=0 rate_x100:i64=100 -> bool
   stop eng
   if path.is_empty or (path.starts_with "starter://") or (not (fs.path_exists path))
     return false
-  qpath = _sh_quote path
-  qpid = _sh_quote eng.pid_file
-  ## Prefer mpv CLI if installed (supports --start and --speed), else ffplay, else pw-play
-  if not (process.which "mpv").is_empty
-    spd_i = rate_x100 / 100
-    spd_d = rate_x100 % 100
-    _ = process.run_sh "mpv --no-video --really-quiet --start=$start_sec --speed=${spd_i}.${spd_d} $qpath >/dev/null 2>&1 & echo \$! > $qpid"
-    eng.active = true
-    eng.backend = "mpv"
-    eng.current_path = path
-    return true
-  if not (process.which "ffplay").is_empty
-    _ = process.run_sh "ffplay -nodisp -autoexit -loglevel quiet -ss $start_sec $qpath >/dev/null 2>&1 & echo \$! > $qpid"
-    eng.active = true
-    eng.backend = "ffplay"
-    eng.current_path = path
-    return true
-  if not (process.which "pw-play").is_empty
-    _ = process.run_sh "pw-play $qpath >/dev/null 2>&1 & echo \$! > $qpid"
-    eng.active = true
-    eng.backend = "pw-play"
-    eng.current_path = path
-    return true
-  false
+  if eng.mpv_lib == 0
+    eng.mpv_lib = _open_libmpv
+  if eng.mpv_lib == 0
+    eng.backend = "none"
+    return false
+  mut ctx: i64 = 0
+  mut init_rc: i64 = -1
+  spd = _format_speed rate_x100
+  null_ao = (env.get_env_or "DUET_AUDIO_NULL" "") == "1"
+  unsafe
+    fn_create = ffi.dlsym eng.mpv_lib "mpv_create"
+    fn_set_opt = ffi.dlsym eng.mpv_lib "mpv_set_option_string"
+    fn_init = ffi.dlsym eng.mpv_lib "mpv_initialize"
+    if fn_create == 0 or fn_init == 0
+      return false
+    ctx = ffi.call0 fn_create
+    if ctx == 0
+      return false
+    if fn_set_opt != 0
+      _ = ffi.call3 fn_set_opt ctx (ffi.cstr "vid") (ffi.cstr "no")
+      _ = ffi.call3 fn_set_opt ctx (ffi.cstr "video") (ffi.cstr "no")
+      _ = ffi.call3 fn_set_opt ctx (ffi.cstr "terminal") (ffi.cstr "no")
+      _ = ffi.call3 fn_set_opt ctx (ffi.cstr "audio-display") (ffi.cstr "no")
+      _ = ffi.call3 fn_set_opt ctx (ffi.cstr "speed") (ffi.cstr spd)
+      if start_sec > 0
+        _ = ffi.call3 fn_set_opt ctx (ffi.cstr "start") (ffi.cstr "$start_sec")
+      if null_ao
+        _ = ffi.call3 fn_set_opt ctx (ffi.cstr "ao") (ffi.cstr "null")
+    init_rc = _sext32 (ffi.call1 fn_init ctx)
+    if init_rc < 0
+      fn_destroy = ffi.dlsym eng.mpv_lib "mpv_terminate_destroy"
+      if fn_destroy != 0
+        _ = ffi.call1 fn_destroy ctx
+      return false
+  rc = _mpv_cmd_async eng.mpv_lib ctx ["loadfile", path, "replace"]
+  if rc < 0
+    unsafe
+      fn_destroy = ffi.dlsym eng.mpv_lib "mpv_terminate_destroy"
+      if fn_destroy != 0
+        _ = ffi.call1 fn_destroy ctx
+    return false
+  eng.mpv_ctx = ctx
+  eng.active = true
+  eng.backend = "libmpv"
+  eng.current_path = path
+  true

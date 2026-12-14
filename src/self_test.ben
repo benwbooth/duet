@@ -1,4 +1,5 @@
 ## Pure-BenLang real functional test runner for Duet core modules (invoked via `--self-test <name>`).
+import audio
 import client
 import db
 import fs
@@ -390,6 +391,93 @@ def test_ui_interactive -> i64
   print "PASS ui_interactive: all 8 views, HiDPI 880x600, light/dark themes, hit-testing, playback ticks & DB persistence verified"
   0
 
+def test_native_ffi fixtures_dir:String -> i64
+  ## 1. Native libmpv.so.2 playback + WAV header duration
+  wav_path = "$fixtures_dir/sample.wav"
+  if not (_assert (fs.path_exists wav_path) "missing wav fixture: $wav_path")
+    return 1
+  wsz = indexers.file_size_bytes wav_path
+  wdur = library.audio_duration_secs wav_path wsz
+  if not (_assert (wdur == 2) "expected 2s WAV duration from header, got $wdur")
+    return 1
+  mut eng = audio.engine_new
+  ok_play = audio.play_file eng wav_path 0 125
+  if not (_assert (ok_play and eng.active and eng.backend == "libmpv" and eng.mpv_ctx != 0) "libmpv.so.2 play_file failed: backend=${eng.backend}")
+    audio.stop eng
+    return 1
+  ok_spd = audio.set_speed eng 150
+  ok_seek = audio.seek eng 1
+  audio.stop eng
+  if not (_assert (ok_spd and ok_seek and (not eng.active) and eng.mpv_ctx == 0) "libmpv set_speed/seek/stop failed")
+    return 1
+
+  ## 2. Native libarchive.so.13 EPUB & CBZ listing/reading/extraction
+  epub_path = "$fixtures_dir/book.epub"
+  cbz_path = "$fixtures_dir/comic.cbz"
+  pdf_path = "$fixtures_dir/doc.pdf"
+  if not (_assert ((fs.path_exists epub_path) and (fs.path_exists cbz_path) and (fs.path_exists pdf_path)) "missing epub/cbz/pdf fixtures")
+    return 1
+  ep_chs = library.epub_chapter_entries epub_path
+  if not (_assert (ep_chs.length >= 1) "libarchive epub_chapter_entries returned 0")
+    return 1
+  cbz_pgs = library.cbz_page_entries cbz_path
+  if not (_assert (cbz_pgs.length >= 1) "libarchive cbz_page_entries returned 0")
+    return 1
+  ext_out = "$fixtures_dir/extracted_page.png"
+  _ = fs.remove_file ext_out
+  ok_ext = library.zip_extract_entry_to_file cbz_path cbz_pgs[0] ext_out
+  ext_sz = indexers.file_size_bytes ext_out
+  _ = fs.remove_file ext_out
+  if not (_assert (ok_ext and ext_sz > 0) "libarchive zip_extract_entry_to_file failed (sz=$ext_sz)")
+    return 1
+
+  ## 3. Scan EPUB + PDF into SQLite and read real chapters via libarchive & libpoppler-glib
+  db_dir = "$fixtures_dir/db"
+  _ = fs.remove_tree db_dir
+  mut dbh = db.open_db db_dir
+  _ = library.scan_folders dbh [fixtures_dir]
+  works = db.list_works dbh
+  mut ep_id: i64 = 0
+  mut pdf_id: i64 = 0
+  for w in works
+    if w.title == "book"
+      ep_id = w.id
+    elif w.title == "doc"
+      pdf_id = w.id
+  wd_ep = db.get_work_detail dbh ep_id
+  wd_pdf = db.get_work_detail dbh pdf_id
+  ep_txt = library.chapter_text_for wd_ep 0
+  pdf_txt = library.chapter_text_for wd_pdf 0
+  sqlite.close dbh
+  _ = fs.remove_tree db_dir
+  if not (_assert (ep_txt.contains "Native Libarchive EPUB") "EPUB chapter text mismatch: $ep_txt")
+    return 1
+  if not (_assert (pdf_txt.contains "Native Poppler PDF") "PDF chapter text mismatch: $pdf_txt")
+    return 1
+
+  print "PASS native_ffi: libmpv.so.2 playback, WAV header duration, libarchive.so.13 EPUB/CBZ, and libpoppler-glib.so.8 PDF verified"
+  0
+
+def test_http_client_live base_url:String -> i64
+  ok_body = indexers.http_get_url "$base_url/api/version" "" 5
+  if not (_assert (ok_body.contains "duet-ben") "http_client GET /api/version failed: $ok_body")
+    return 1
+  bad_body = indexers.http_get_url "$base_url/api/works/999999" "" 5
+  if not (_assert bad_body.is_empty "http_client GET 404 should return empty string, got: $bad_body")
+    return 1
+  post_body = indexers.http_post_json "$base_url/api/jobs" "{\"kind\":\"sync\",\"work_id\":1}" "" 5
+  if not (_assert (post_body.contains "queued") "http_client POST /api/jobs failed: $post_body")
+    return 1
+  dl_tmp = "/tmp/duet_ffi_dl_test.json"
+  _ = fs.remove_file dl_tmp
+  dl_sz = indexers.http_download_file "$base_url/api/version" dl_tmp "" 5
+  dl_txt = (fs.read_text dl_tmp) ?? ""
+  _ = fs.remove_file dl_tmp
+  if not (_assert (dl_sz > 0 and (dl_txt.contains "duet-ben")) "http_client download failed: sz=$dl_sz txt=$dl_txt")
+    return 1
+  print "PASS http_client_live: libcurl.so.4 GET (200 & 404 fail), POST JSON, and file download verified"
+  0
+
 def run_self_test suite:String -> i64
   if suite == "sentence_splitter"
     return test_sentence_splitter
@@ -411,5 +499,9 @@ def run_self_test suite:String -> i64
     return test_client_manifest_and_http ""
   elif suite.starts_with "client_http:"
     return test_client_manifest_and_http suite[12:]
+  elif suite.starts_with "native_ffi:"
+    return test_native_ffi suite[11:]
+  elif suite.starts_with "http_client_live:"
+    return test_http_client_live suite[17:]
   print "unknown self-test: $suite"
   1
