@@ -178,10 +178,13 @@ def test_indexers_qbit_vpn -> i64
     return 1
   if not (_assert (hits[1].kind == "audiobook" and hits[1].format == "m4b") "hit 1 parse failed")
     return 1
-  qb = indexers.qbit_status_json true "http://127.0.0.1:8080"
+  qb_unreach = indexers.qbit_status_json true "http://127.0.0.1:59999"
+  qb_local = indexers.qbit_status_json true "http://127.0.0.1:8080"
   vp = indexers.vpn_status_json true "socks5://127.0.0.1:1080"
   au = indexers.annas_search_url "https://annas-archive.org/" "monte cristo"
-  if not (_assert ((qb.contains "configured") and (vp.contains "vpn_enabled") and (au == "https://annas-archive.org/search?q=monte+cristo")) "qbit/vpn/annas helpers failed")
+  if not (_assert ((indexers.is_valid_qbit_version "v4.6.3") and (indexers.is_valid_qbit_version "5.0.1") and (not (indexers.is_valid_qbit_version "404 page not found")) and (not (indexers.is_valid_qbit_version "404"))) "qbit version validator failed")
+    return 1
+  if not (_assert ((qb_unreach.contains "configured_unreachable") and ((qb_local.contains "configured") or (qb_local.contains "connected")) and (not (qb_local.contains "404")) and (vp.contains "vpn_enabled") and (au == "https://annas-archive.org/search?q=monte+cristo")) "qbit/vpn/annas helpers failed")
     return 1
   print "PASS indexers_qbit_vpn: parsed ${hits.length} Torznab items, qBit/VPN/Anna's Archive verified"
   0

@@ -90,7 +90,7 @@ def http_get_url url:String proxy_url:String="" timeout_s:i64=5 -> String
   mut pflag = ""
   if not proxy_url.trim.is_empty
     pflag = " --proxy ${_sh_q proxy_url.trim}"
-  cmd = "curl -sSL --max-time $timeout_s$pflag -A 'duet-ben/0.1' -o ${_sh_q tmp} ${_sh_q url} 2>/dev/null"
+  cmd = "curl -sSL --fail --max-time $timeout_s$pflag -A 'duet-ben/0.1' -o ${_sh_q tmp} ${_sh_q url} 2>/dev/null"
   r = process.run_sh cmd
   if r.is_err
     _ = fs.remove_file tmp
@@ -110,7 +110,7 @@ def http_post_json url:String body:String proxy_url:String="" timeout_s:i64=8 ->
   mut pflag = ""
   if not proxy_url.trim.is_empty
     pflag = " --proxy ${_sh_q proxy_url.trim}"
-  cmd = "curl -sS --max-time $timeout_s$pflag -X POST -H 'Content-Type: application/json' --data-binary @${_sh_q in_tmp} -o ${_sh_q out_tmp} ${_sh_q url} 2>/dev/null"
+  cmd = "curl -sS --fail --max-time $timeout_s$pflag -X POST -H 'Content-Type: application/json' --data-binary @${_sh_q in_tmp} -o ${_sh_q out_tmp} ${_sh_q url} 2>/dev/null"
   r = process.run_sh cmd
   _ = fs.remove_file in_tmp
   if r.is_err
@@ -489,6 +489,32 @@ def vpn_status_json vpn_enabled:bool proxy_url:String -> String
 def qbit_add_payload torrent_url:String save_path:String category:String="duet" -> String
   "urls=${torrent_url}&savepath=${save_path}&category=${category}"
 
+def is_valid_qbit_version ver:String -> bool
+  v = ver.trim
+  if v.is_empty or v.length >= 32
+    return false
+  mut start: i64 = 0
+  b0 = str_byte_at v 0
+  if b0 == 118 or b0 == 86
+    start = 1
+  if start >= v.length
+    return false
+  b_first = str_byte_at v start
+  if b_first < 48 or b_first > 57
+    return false
+  mut has_dot = false
+  mut i = start
+  while i < v.length
+    b = str_byte_at v i
+    if b == 46
+      has_dot = true
+    elif (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 45 or b == 95 or b == 43
+      _ = 0
+    else
+      return false
+    i += 1
+  has_dot
+
 def qbit_status_json enabled:bool qbit_url:String -> String
   mut ok_url = false
   u = models.to_lower qbit_url.trim
@@ -501,7 +527,7 @@ def qbit_status_json enabled:bool qbit_url:String -> String
   mut version = ""
   if enabled and ok_url and (not _network_disabled)
     ver = (http_get_url "${base}/api/v2/app/version" "" 2).trim
-    if (not ver.is_empty) and ver.length < 32
+    if is_valid_qbit_version ver
       reachable = true
       version = ver
   mut st = "disabled"
