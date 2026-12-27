@@ -2,6 +2,7 @@
 import cli
 import db
 import env
+import json
 import library
 import models
 import self_test
@@ -136,9 +137,116 @@ def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> 
   elif ch == "7"
     ui_app.dispatch app "nav:settings"
 
+def _session_key app:ui_app.DuetApp -> String
+  "${app.view}|${app.selected_work.summary.id}|${app.lib_filter}|${app.lib_layout}|${app.lib_search}|${app.discover_query}|${app.reader_chapter}|${app.reader_sentence}|${app.reader_mode}|${app.audio_rate_x100}|${app.active_ep_id}|${app.active_show_filter}|${app.active_briefing_seg}"
+
+def _save_session app:ui_app.DuetApp scroll_y:i64 -> ()
+  mut o = json.empty_obj
+  o.set "view" (json.from_str app.view)
+  o.set "selected_work_id" (json.from_i64 app.selected_work.summary.id)
+  o.set "lib_filter" (json.from_str app.lib_filter)
+  o.set "lib_layout" (json.from_str app.lib_layout)
+  o.set "lib_search" (json.from_str app.lib_search)
+  o.set "discover_query" (json.from_str app.discover_query)
+  o.set "reader_chapter" (json.from_i64 app.reader_chapter)
+  o.set "reader_sentence" (json.from_i64 app.reader_sentence)
+  o.set "reader_mode" (json.from_str app.reader_mode)
+  o.set "audio_secs" (json.from_i64 app.audio_secs)
+  o.set "audio_rate_x100" (json.from_i64 app.audio_rate_x100)
+  o.set "audio_playing" (json.from_bool app.audio_playing)
+  o.set "active_ep_id" (json.from_i64 app.active_ep_id)
+  o.set "active_show_filter" (json.from_i64 app.active_show_filter)
+  o.set "active_briefing_seg" (json.from_i64 app.active_briefing_seg)
+  o.set "briefing_secs" (json.from_i64 app.briefing_secs)
+  o.set "scroll_y" (json.from_i64 scroll_y)
+  _ = ui.session_save "duet" (json.stringify o)
+
+def _restore_session inout app:ui_app.DuetApp inout scroll_y:i64 -> ()
+  raw = ui.session_load "duet"
+  if raw.is_empty
+    return ()
+  j = (json.try_parse raw) ?? json.null_val
+  if not j.is_object
+    return ()
+  if j.has "selected_work_id" and (j.get "selected_work_id").is_number
+    wid = (j.get "selected_work_id").to_i64
+    if wid > 0
+      mut found = false
+      for w in app.works
+        if w.id == wid
+          found = true
+          break
+      if found
+        app.selected_work = db.get_work_detail app.dbh wid
+        app.reader_chapter = app.selected_work.position.chapter
+        app.reader_sentence = app.selected_work.position.sentence
+        app.audio_secs = app.selected_work.position.seconds
+  if j.has "view" and (j.get "view").is_string
+    v = (j.get "view").to_str
+    if v == "library" or v == "work" or v == "reader" or v == "discover" or v == "podcasts" or v == "briefing" or v == "jobs" or v == "settings"
+      app.view = v
+  if j.has "lib_filter" and (j.get "lib_filter").is_string
+    lf = (j.get "lib_filter").to_str
+    if lf == "all" or lf == "ebooks" or lf == "audiobooks" or lf == "sync"
+      app.lib_filter = lf
+  if j.has "lib_layout" and (j.get "lib_layout").is_string
+    ll = (j.get "lib_layout").to_str
+    if ll == "shelf" or ll == "grid" or ll == "list"
+      app.lib_layout = ll
+  if j.has "lib_search" and (j.get "lib_search").is_string
+    app.lib_search = (j.get "lib_search").to_str
+  if j.has "discover_query" and (j.get "discover_query").is_string
+    dq = (j.get "discover_query").to_str
+    app.discover_query = dq
+    if not dq.is_empty
+      app.search_hits = library.discover_catalog dq app.settings
+  if j.has "reader_chapter" and (j.get "reader_chapter").is_number
+    rc = (j.get "reader_chapter").to_i64
+    if rc >= 0
+      app.reader_chapter = rc
+  if j.has "reader_sentence" and (j.get "reader_sentence").is_number
+    rs = (j.get "reader_sentence").to_i64
+    if rs >= 0
+      app.reader_sentence = rs
+  if j.has "reader_mode" and (j.get "reader_mode").is_string
+    rm = (j.get "reader_mode").to_str
+    if rm == "read" or rm == "read-audiobook" or rm == "read-cast" or rm == "listen"
+      app.reader_mode = rm
+  if j.has "audio_secs" and (j.get "audio_secs").is_number
+    asec = (j.get "audio_secs").to_i64
+    if asec >= 0
+      app.audio_secs = asec
+  if j.has "audio_rate_x100" and (j.get "audio_rate_x100").is_number
+    ar = (j.get "audio_rate_x100").to_i64
+    if ar >= 50 and ar <= 300
+      app.audio_rate_x100 = ar
+  if j.has "active_ep_id" and (j.get "active_ep_id").is_number
+    eid = (j.get "active_ep_id").to_i64
+    if eid >= 0
+      app.active_ep_id = eid
+  if j.has "active_show_filter" and (j.get "active_show_filter").is_number
+    sf = (j.get "active_show_filter").to_i64
+    if sf >= 0
+      app.active_show_filter = sf
+  if j.has "active_briefing_seg" and (j.get "active_briefing_seg").is_number
+    bs = (j.get "active_briefing_seg").to_i64
+    if bs >= 0 and bs < app.briefing.length
+      app.active_briefing_seg = bs
+  if j.has "briefing_secs" and (j.get "briefing_secs").is_number
+    bsec = (j.get "briefing_secs").to_i64
+    if bsec >= 0
+      app.briefing_secs = bsec
+  if j.has "scroll_y" and (j.get "scroll_y").is_number
+    sy = (j.get "scroll_y").to_i64
+    if sy >= 0
+      scroll_y = sy
+
 def _run_gui opts:cli.CliOpts -> i64
   web_bundle.ensure_bundle opts.web_dir
   mut app = ui_app.app_new opts.data_dir
+  mut scroll_y: i64 = 0
+  if opts.mode != "screenshot"
+    _restore_session app scroll_y
   init_view = env.get_env_or "DUET_VIEW" ""
   if not init_view.is_empty
     app.view = init_view
@@ -157,7 +265,9 @@ def _run_gui opts:cli.CliOpts -> i64
     win_w = 640
   if win_h < 420
     win_h = 420
-  mut scroll_y: i64 = string.parse_i64 (env.get_env_or "BENUI_SCROLL_Y" "0") 0
+  env_scroll = env.get_env_or "BENUI_SCROLL_Y" ""
+  if not env_scroll.is_empty
+    scroll_y = string.parse_i64 env_scroll 0
   is_shot = not (env.get_env_or "BENUI_SCREENSHOT" "").is_empty
 
   if opts.mode == "screenshot"
@@ -181,7 +291,9 @@ def _run_gui opts:cli.CliOpts -> i64
     mut sb_dragging = false
     mut sb_grab_off: i64 = 0
     mut sb_node_id: i64 = -1
-    mut tree = ui_app.render app win_w win_h scroll_y
+    mut tree = ui.ui_tree_new_pooled ui.hearth_dark
+    mut last_saved_key = _session_key app
+    mut media_save_ms: i64 = 0
 
     while not app.should_quit
       if app.view != prev_view
@@ -189,7 +301,7 @@ def _run_gui opts:cli.CliOpts -> i64
         prev_view = app.view
         dirty = true
       if dirty
-        tree = ui_app.render app win_w win_h scroll_y
+        ui_app.render_into tree app win_w win_h scroll_y
         scroll_y = ui.ui_scroll_value tree
         sb_node_id = _find_scroll_node tree
         ui.render_tree_hovered canvas tree hovered
@@ -207,6 +319,11 @@ def _run_gui opts:cli.CliOpts -> i64
       elif ev == 0
         if ui_app.tick_playback app 250
           dirty = true
+        if app.audio_playing
+          media_save_ms += 250
+          if media_save_ms >= 5000
+            media_save_ms = 0
+            _save_session app scroll_y
       elif ev == 1
         mx = ui.mouse_x
         my = ui.mouse_y
@@ -221,6 +338,10 @@ def _run_gui opts:cli.CliOpts -> i64
           if not act.is_empty
             ui_app.dispatch app act
             dirty = true
+            cur_key = _session_key app
+            if cur_key != last_saved_key
+              last_saved_key = cur_key
+              _save_session app scroll_y
           elif not app.focus_field.is_empty
             app.focus_field = ""
             dirty = true
@@ -240,6 +361,10 @@ def _run_gui opts:cli.CliOpts -> i64
       elif ev == 4
         _handle_key app scroll_y ui.key_code ui.key_char
         dirty = true
+        cur_key = _session_key app
+        if cur_key != last_saved_key
+          last_saved_key = cur_key
+          _save_session app scroll_y
       elif ev == 5
         if sb_dragging and sb_node_id >= 0
           scroll_y = ui.ui_scrollbar_y_for_mouse tree sb_node_id ui.mouse_y sb_grab_off
@@ -254,6 +379,7 @@ def _run_gui opts:cli.CliOpts -> i64
           sb_dragging = false
           ui.ui_set_scrollbar_dragging false
           dirty = true
+    _save_session app scroll_y
   else
     print "duet-ben: headless mode (${app.works.length} books in library)"
   0
