@@ -1,0 +1,147 @@
+## Ported 1:1 from crates/server/src/setup.rs and crates/server/src/ai_setup.rs.
+## Hardware GPU detection via /sys/class/drm, NixOS check, local AI server discovery, and 5-step Setup wizard model.
+import fs
+import indexers
+import json
+import string
+
+struct GpuInfo
+  found: bool
+  label: String
+  vram_gb: i64
+
+struct DetectedAiServer
+  name: String
+  url: String
+  kind: String
+  running: bool
+  models: Array[String]
+
+struct SetupStepInfo
+  index: i64
+  title: String
+  subtitle: String
+
+## Steps of the 5-step Setup wizard (ported 1:1 from crates/web/src/setup.rs).
+def setup_steps -> Array[SetupStepInfo]
+  [
+    SetupStepInfo { index: 0, title: "Welcome", subtitle: "What duet does" },
+    SetupStepInfo { index: 1, title: "Your books", subtitle: "Where your ebooks and audiobooks are" },
+    SetupStepInfo { index: 2, title: "Chat model", subtitle: "Answers questions and directs recordings" },
+    SetupStepInfo { index: 3, title: "Voices", subtitle: "Character voices and speech recognition" },
+    SetupStepInfo { index: 4, title: "Downloads", subtitle: "Optional: qBittorrent" }
+  ]
+
+## Reads the biggest GPU from Linux sysfs `/sys/class/drm` (ported from setup.rs:gpu).
+def detect_gpu -> GpuInfo
+  drm = "/sys/class/drm"
+  if not (fs_is_dir drm)
+    return GpuInfo { found: false, label: "", vram_gb: 0 }
+  entries = (fs.list_dir drm) ?? []
+  mut best_label = ""
+  mut best_vram: i64 = -1
+  for ent in entries
+    dev = "${drm}/${ent}/device"
+    v_path = "${dev}/vendor"
+    if not (fs.path_exists v_path)
+      continue
+    vendor = ((fs.read_text v_path) ?? "").trim
+    mut gpu_name = ""
+    if vendor == "0x1002"
+      gpu_name = "AMD GPU"
+    elif vendor == "0x10de"
+      gpu_name = "NVIDIA GPU"
+    elif vendor == "0x8086"
+      gpu_name = "Intel GPU"
+    else
+      continue
+    mut vram_gb: i64 = 0
+    mem_p = "${dev}/mem_info_vram_total"
+    if fs.path_exists mem_p
+      raw_m = ((fs.read_text mem_p) ?? "").trim
+      bytes = string.parse_i64 raw_m 0
+      if bytes > 0
+        vram_gb = (bytes + 536870912) / 1073741824
+    if vram_gb > best_vram
+      best_vram = vram_gb
+      best_label = "${gpu_name}, ${vram_gb} GB"
+  if best_vram < 0
+    return GpuInfo { found: false, label: "", vram_gb: 0 }
+  GpuInfo { found: true, label: best_label, vram_gb: best_vram }
+
+def is_nixos -> bool
+  fs.path_exists "/etc/NIXOS"
+
+def _trim_suffix s:String suf:String -> String
+  if s.ends_with suf and s.length >= suf.length
+    return s[0:(s.length - suf.length)]
+  s
+
+## Probes known local LLM servers (Ollama, LM Studio, llama.cpp, vLLM) when `probe_net` is true.
+def detect_ai_servers configured_url:String probe_net:bool -> Array[DetectedAiServer]
+  mut defs = [
+    ["Ollama", "http://127.0.0.1:11434/v1", "ollama"],
+    ["LM Studio", "http://127.0.0.1:1234/v1", "openai"],
+    ["llama.cpp server", "http://127.0.0.1:8081/v1", "openai"],
+    ["vLLM", "http://127.0.0.1:8000/v1", "openai"]
+  ]
+  mut out: Array[DetectedAiServer] = []
+  for d in defs
+    nm = d[0]
+    u = d[1]
+    k = d[2]
+    mut running = false
+    mut models_found: Array[String] = []
+    if probe_net
+      if k == "ollama"
+        base = _trim_suffix (_trim_suffix u "/") "/v1"
+        body = indexers.http_get_url "${base}/api/tags" "" 1
+        if (not body.is_empty) and (body.contains "\"models\"")
+          running = true
+      else
+        body = indexers.http_get_url "${u}/models" "" 1
+        if (not body.is_empty) and (body.contains "\"data\"")
+          running = true
+    out.push (DetectedAiServer { name: nm, url: u, kind: k, running: running, models: models_found })
+  out
+
+def ai_setup_json configured_url:String probe_net:bool -> String
+  gpu = detect_gpu
+  srvs = detect_ai_servers configured_url probe_net
+  mut s_json: Array[String] = []
+  for sv in srvs
+    s_json.push (json.obj [
+      json.kv "name" sv.name,
+      json.kv "url" sv.url,
+      json.kv "kind" sv.kind,
+      json.kv_bool "running" sv.running
+    ])
+  json.obj [
+    json.kv_bool "nixos" is_nixos,
+    json.kv_bool "gpu_found" gpu.found,
+    json.kv "gpu" gpu.label,
+    json.kv_int "gpu_vram_gb" gpu.vram_gb,
+    "${json.quote "servers"}:${json.arr s_json}"
+  ]
+
+def voices_status_json data_dir:String -> String
+  gpu = detect_gpu
+  fish_dir = "${data_dir}/fish-speech"
+  venv_dir = "${data_dir}/venv"
+  installed = (fs_is_dir fish_dir) or (fs_is_dir venv_dir)
+  json.obj [
+    json.kv_bool "installed" installed,
+    json.kv_bool "running" false,
+    json.kv_bool "gpu_found" gpu.found,
+    json.kv "gpu" gpu.label,
+    json.kv_int "port" 8880
+  ]
+
+test "setup steps and gpu probe"
+  steps = setup_steps
+  assert (steps.length == 5)
+  assert (steps[0].title == "Welcome")
+  assert (steps[4].title == "Downloads")
+  js = ai_setup_json "http://127.0.0.1:11434/v1" false
+  assert (js.contains "\"servers\"")
+  assert (js.contains "Ollama")

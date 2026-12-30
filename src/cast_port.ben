@@ -1,0 +1,136 @@
+## Ported 1:1 from crates/server/src/cast.rs and crates/server/src/illustrate.rs.
+## Full-cast direction chunking, voice/character style specs, illustration scene angles, and slugging.
+import json
+import models
+import string
+
+## Sentences per direction request (ported from cast.rs:CHUNK).
+def CAST_CHUNK -> i64
+  30
+
+struct IllusScene
+  sentence: i64
+  caption: String
+  scene: String
+  characters: Array[String]
+  places: Array[String]
+  seed: i64
+  take: i64
+
+struct IllusStyle
+  style: String
+  characters: Array[String]
+  places: Array[String]
+
+## Alternate camera angles when redrawing an illustration (ported from illustrate.rs:ANGLES).
+def redraw_angles -> Array[String]
+  [
+    "Seen from a different angle, a wider view.",
+    "A closer view, from low down.",
+    "Seen from above and to one side.",
+    "A close-up on the faces and hands.",
+    "A wide view with more of the surroundings.",
+    "Seen from behind and to one side."
+  ]
+
+def angle_for_take take:i64 -> String
+  angs = redraw_angles
+  if take <= 0
+    return angs[0]
+  angs[take % angs.length]
+
+def slug name:String -> String
+  low = models.to_lower name
+  mut out = ""
+  mut prev_dash = true
+  mut i: i64 = 0
+  n = low.length
+  while i < n
+    b = str_byte_at low i
+    if models.is_ascii_alnum b
+      out += str_from_byte b
+      prev_dash = false
+    else
+      if not prev_dash
+        out += "-"
+        prev_dash = true
+    i += 1
+  if out.ends_with "-" and out.length > 0
+    out = out[0:(out.length - 1)]
+  out
+
+struct CastSessionState
+  asset_id: i64
+  what: String
+  done: i64
+  total: i64
+  started_ms: i64
+
+static mut G_CAST_SESSIONS: Array[CastSessionState] = []
+
+def set_cast_status asset_id:i64 what:String done:i64 total:i64 -> ()
+  now_ms = os_monotonic_ms ()
+  mut i: i64 = 0
+  while i < G_CAST_SESSIONS.length
+    if G_CAST_SESSIONS[i].asset_id == asset_id
+      G_CAST_SESSIONS[i] = CastSessionState {
+        asset_id: asset_id,
+        what: what,
+        done: done,
+        total: total,
+        started_ms: G_CAST_SESSIONS[i].started_ms
+      }
+      return ()
+    i += 1
+  G_CAST_SESSIONS.push (CastSessionState {
+    asset_id: asset_id,
+    what: what,
+    done: done,
+    total: total,
+    started_ms: now_ms
+  })
+
+def clear_cast_status asset_id:i64 -> ()
+  mut kept: Array[CastSessionState] = []
+  for st in G_CAST_SESSIONS
+    if st.asset_id != asset_id
+      kept.push st
+  G_CAST_SESSIONS = kept
+
+def get_cast_status asset_id:i64 -> (bool, String, i64, i64, i64)
+  for st in G_CAST_SESSIONS
+    if st.asset_id == asset_id
+      elapsed_ms = (os_monotonic_ms ()) - st.started_ms
+      secs = if elapsed_ms > 0 then elapsed_ms / 1000 else 0
+      return (true, st.what, st.done, st.total, secs)
+  (false, "", 0, 0, 0)
+
+def cast_status_json asset_id:i64 active:bool what:String done:i64 total:i64 secs:i64=0 -> String
+  if not active
+    return "null"
+  json.obj [
+    json.kv_int "asset_id" asset_id,
+    json.kv "what" what,
+    json.kv_int "done" done,
+    json.kv_int "total" total,
+    json.kv_int "secs" secs
+  ]
+
+def illus_style_json style:String characters_json:String="{}" places_json:String="{}" -> String
+  ch = if characters_json.trim.is_empty then "{}" else characters_json.trim
+  pl = if places_json.trim.is_empty then "{}" else places_json.trim
+  json.obj [
+    json.kv "style" style,
+    "${json.quote "characters"}:$ch",
+    "${json.quote "places"}:$pl"
+  ]
+
+def default_illus_style_json -> String
+  illus_style_json "Warm ink-and-watercolor bookplate illustration on cream archival paper" "{}" "{}"
+
+test "cast slug and redraw angles"
+  assert ((slug "Captain Ahab!") == "captain-ahab")
+  assert ((slug "  Mr. Darcy  ") == "mr-darcy")
+  assert (CAST_CHUNK == 30)
+  assert (redraw_angles.length == 6)
+  assert ((angle_for_take 1).contains "closer view")

@@ -1,6 +1,7 @@
 ## Pure-BenLang HTTP/1.1 API & Web UI server for Duet (`--listen`, `--data-dir`, `--web-dir`).
 import activity_port
 from activity_port import ActivityTask
+import cast_port
 import db
 import error_port
 import ffi
@@ -11,7 +12,9 @@ import library
 import models
 from models import Position, SearchHit
 import net
+import podcast_port
 import reader_api
+import setup_port
 import sqlite
 import string
 import web_bundle
@@ -716,6 +719,56 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
     s = db.load_settings dbh
     segs = library.generate_daily_briefing dbh s
     return _http_json 200 (json.obj [json.kv_int "segments" segs.length, json.kv "status" "done"])
+  elif path == "/api/briefing/catalog"
+    return _http_json 200 (podcast_port.catalog_json)
+  elif path == "/api/ai/setup"
+    s = db.load_settings dbh
+    return _http_json 200 (setup_port.ai_setup_json s.chat_endpoint false)
+  elif path == "/api/setup/voices"
+    return _http_json 200 (setup_port.voices_status_json "data")
+  elif path == "/api/vpn/renew" and req.method == "POST"
+    s = db.load_settings dbh
+    cdir = (json.get req.body "compose_dir") ?? ""
+    cont = (json.get req.body "container") ?? ""
+    deps = (json.get req.body "dependents") ?? ""
+    return _http_json 200 (indexers.vpn_renew_json s.vpn_enabled s.proxy_url cdir cont deps)
+  elif path == "/api/vpn/ip"
+    s = db.load_settings dbh
+    return _http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
+  elif path.starts_with "/api/assets/" and (path.ends_with "/illustrations/style")
+    aid = _parse_id_from_path path "/api/assets/"
+    if req.method == "PUT"
+      new_style = ((json.get req.body "style") ?? "").trim
+      if new_style.is_empty
+        return _http_json 400 (json.obj [json.kv "error" "style must not be empty"])
+      prev = db.get_illus_style dbh aid
+      db.save_illus_style dbh aid new_style prev.2 prev.3
+      return _http_json 200 (cast_port.illus_style_json new_style prev.2 prev.3)
+    saved = db.get_illus_style dbh aid
+    if saved.0 and (not saved.1.is_empty)
+      return _http_json 200 (cast_port.illus_style_json saved.1 saved.2 saved.3)
+    return _http_json 200 (cast_port.default_illus_style_json)
+  elif path.starts_with "/api/assets/" and (path.ends_with "/cast/prepare") and req.method == "POST"
+    aid = _parse_id_from_path path "/api/assets/"
+    asset = db.get_asset_by_id dbh aid
+    if asset.id <= 0
+      return _http_json 404 (json.obj [json.kv "error" "asset not found"])
+    wd = db.get_work_detail dbh asset.work_id
+    cast_port.set_cast_status aid "Directing & casting" 0 100
+    _ = db.add_job dbh "full_cast" asset.work_id wd.summary.title "running" 5 "Directing & casting"
+    return _http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "asset_id" aid, json.kv_int "chapter" wd.position.chapter])
+  elif path.starts_with "/api/assets/" and (path.ends_with "/cast/status")
+    aid = _parse_id_from_path path "/api/assets/"
+    live = cast_port.get_cast_status aid
+    if live.0
+      return _http_json 200 (cast_port.cast_status_json aid true live.1 live.2 live.3 live.4)
+    asset = db.get_asset_by_id dbh aid
+    if asset.work_id > 0
+      jobs = db.list_jobs dbh
+      for j in jobs
+        if j.kind == "full_cast" and j.work_id == asset.work_id and (j.status == "running" or j.status == "queued")
+          return _http_json 200 (cast_port.cast_status_json aid true j.message j.progress_pct 100 0)
+    return _http_json 200 "null"
   elif path == "/api/briefing"
     segs = library.load_briefing_segments dbh
     mut items: Array[String] = []

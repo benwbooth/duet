@@ -177,13 +177,13 @@ def default_settings -> DuetSettings
     chat_endpoint: "http://127.0.0.1:11434/v1/chat/completions",
     chat_model: "qwen3:8b",
     tts_endpoint: "http://127.0.0.1:8880/v1/audio/speech",
-    reader_theme: "dark",
+    reader_theme: "light",
     reader_font_size: 16,
     reader_layout: "pages",
     reader_follow_audio: true,
     reader_page_curl: true,
     eink_mode: false,
-    dark_ui: true
+    dark_ui: false
   }
 
 def hue_of s:String -> i64
@@ -356,3 +356,19 @@ def size_label bytes:i64 -> String
     kb = bytes / 1024
     return "$kb KB"
   "$bytes B"
+
+test "models normalization, sentences, and sync index"
+  sents = split_sentences "Dr. Watson met Mr. Holmes. \"Ready?\" Yes!"
+  assert (sents.length == 3)
+  assert ((match_key "The Odyssey (Penguin)" "Homer") == (match_key "Odyssey" "Homer"))
+  spans = [
+    SyncSpan { chapter: 0, sentence: 0, track: 0, start_sec: 0, end_sec: 5 },
+    SyncSpan { chapter: 1, sentence: 0, track: 0, start_sec: 0, end_sec: 4 },
+    SyncSpan { chapter: 1, sentence: 1, track: 0, start_sec: 5, end_sec: 12 }
+  ]
+  assert ((sync_sentence_at_chapter spans 1 8) == 1)
+  assert ((format_time 3665) == "1:01:05")
+  assert ((size_label 2048) == "2 KB")
+  ds = default_settings
+  assert (not ds.dark_ui)
+  assert (ds.reader_theme == "light")

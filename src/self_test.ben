@@ -1,13 +1,17 @@
 ## Pure-BenLang real functional test runner for Duet core modules (invoked via `--self-test <name>`).
 import audio
+import cast_port
 import client
 import db
+import env
 import fs
 import indexers
 import library
 import models
 from models import CastMember, Position, SearchHit, SyncSpan
 import reader_api
+import server
+from server import SrvHttpReq
 import sqlite
 import string
 import ui
@@ -400,15 +404,20 @@ def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
 
-  ## 8. Settings editable endpoints & Light Theme render
+  ## 8. Settings editable endpoints & Cream Paper Light / Dark Study theme toggle
   ui_app.dispatch app "nav:settings"
-  ui_app.dispatch app "action:toggle_theme"
-  tl = ui_app.render app 880 600 0
-  cexy = _find_action_xy tl "focus:chat_endpoint"
-  quxy = _find_action_xy tl "focus:qbit_url"
-  if not (_assert ((not app.settings.dark_ui) and cexy[0] > 0 and quxy[0] > 0) "editable settings endpoint TextFields missing")
+  if not (_assert (not app.settings.dark_ui) "default theme should be Cream Paper Light")
     _ = fs.remove_tree dir
     return 1
+  ui_app.dispatch app "action:toggle_theme"
+  tdk = ui_app.render app 880 600 500
+  cexy = _find_action_xy tdk "focus:chat_endpoint"
+  quxy = _find_action_xy tdk "focus:qbit_url"
+  if not (_assert (app.settings.dark_ui and cexy[0] > 0 and quxy[0] > 0) "editable settings endpoint TextFields or Dark toggle missing")
+    _ = fs.remove_tree dir
+    return 1
+  ui_app.dispatch app "action:toggle_theme"
+  _ = ui_app.render app 880 600 0
 
   sqlite.close app.dbh
   _ = fs.remove_tree dir
@@ -508,6 +517,84 @@ def test_http_client_live base_url:String -> i64
   print "PASS http_client_live: libcurl.so.4 GET (200 & 404 fail), POST JSON, and file download verified"
   0
 
+def test_vpn_cast_illus_routes -> i64
+  dir = "/tmp/duet_selftest_routes"
+  _ = fs.remove_tree dir
+  mut dbh = db.open_db dir
+  db.seed_starter_library dbh
+
+  ## 1. Illustration style: GET default -> PUT custom -> GET persisted across calls
+  r_def = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/1/illustrations/style", body: "" })
+  if not (_assert (r_def.status == 200 and (r_def.body.contains "bookplate")) "default illus style failed: ${r_def.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  r_put = server.handle_request dbh dir (SrvHttpReq { method: "PUT", path: "/api/assets/1/illustrations/style", body: "{\"style\":\"Moody woodcut engraving in deep indigo ink\"}" })
+  if not (_assert (r_put.status == 200 and (r_put.body.contains "woodcut engraving")) "PUT illus style failed: ${r_put.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  r_get = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/1/illustrations/style", body: "" })
+  if not (_assert (r_get.status == 200 and (r_get.body.contains "Moody woodcut engraving in deep indigo ink")) "GET persisted illus style failed: ${r_get.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  ## Different asset still gets default style (per-asset isolation)
+  r_other = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/2/illustrations/style", body: "" })
+  if not (_assert (r_other.status == 200 and (r_other.body.contains "bookplate")) "per-asset illus style isolation failed: ${r_other.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 2. Cast status: idle -> null, active live session -> JSON, DB running full_cast job -> JSON
+  cast_port.clear_cast_status 1
+  r_idle = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/1/cast/status", body: "" })
+  if not (_assert (r_idle.status == 200 and r_idle.body == "null") "idle cast status should be null, got: ${r_idle.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  r_prep = server.handle_request dbh dir (SrvHttpReq { method: "POST", path: "/api/assets/1/cast/prepare", body: "{}" })
+  if not (_assert (r_prep.status == 200 and (r_prep.body.contains "\"ok\":true")) "cast prepare failed: ${r_prep.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  r_act = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/1/cast/status", body: "" })
+  if not (_assert (r_act.status == 200 and (r_act.body.contains "Directing & casting") and (r_act.body.contains "\"asset_id\":1")) "active cast status failed: ${r_act.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  ## Clear live memory session -> falls back to active running DB job for same work
+  cast_port.clear_cast_status 1
+  r_dbjob = server.handle_request dbh dir (SrvHttpReq { method: "GET", path: "/api/assets/1/cast/status", body: "" })
+  if not (_assert (r_dbjob.status == 200 and (r_dbjob.body.contains "Directing & casting") and (r_dbjob.body.contains "\"done\":5")) "DB-backed cast status fallback failed: ${r_dbjob.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+
+  ## 3. POST /api/vpn/renew: unconfigured when vpn_enabled=false -> state=error; enabled with missing compose_dir -> state=error + renew_count incremented
+  old_off = env.get_env_or "DUET_OFFLINE" ""
+  env.set_env "DUET_OFFLINE" "1"
+  r_vpn_off = server.handle_request dbh dir (SrvHttpReq { method: "POST", path: "/api/vpn/renew", body: "{}" })
+  if not (_assert (r_vpn_off.status == 200 and (r_vpn_off.body.contains "\"state\":\"error\"") and (r_vpn_off.body.contains "Settings")) "vpn/renew disabled check failed: ${r_vpn_off.body}")
+    env.set_env "DUET_OFFLINE" old_off
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+  mut s = db.load_settings dbh
+  s.vpn_enabled = true
+  db.save_settings dbh s
+  r_vpn_bad = server.handle_request dbh dir (SrvHttpReq { method: "POST", path: "/api/vpn/renew", body: "{\"compose_dir\":\"/tmp/nonexistent_duet_vpn_dir_999\"}" })
+  env.set_env "DUET_OFFLINE" old_off
+  if not (_assert (r_vpn_bad.status == 200 and (r_vpn_bad.body.contains "\"state\":\"error\"") and (r_vpn_bad.body.contains "not found") and (r_vpn_bad.body.contains "\"renew_count\":1")) "vpn/renew compose_dir check failed: ${r_vpn_bad.body}")
+    sqlite.close dbh
+    _ = fs.remove_tree dir
+    return 1
+
+  sqlite.close dbh
+  _ = fs.remove_tree dir
+  print "PASS vpn_cast_illus_routes: VPN renew, cast status (live + DB job), and per-asset illustration style GET/PUT verified"
+  0
+
 def run_self_test suite:String -> i64
   if suite == "all"
     mut rc: i64 = 0
@@ -517,11 +604,12 @@ def run_self_test suite:String -> i64
     rc += test_library_scanner_db
     rc += test_audio_align_cast
     rc += test_indexers_qbit_vpn
+    rc += test_vpn_cast_illus_routes
     rc += test_web_spa_bundle
     rc += test_ui_interactive
     rc += test_client_manifest_and_http ""
     if rc == 0
-      print "PASS all: 9/9 self-test suites passed"
+      print "PASS all: 10/10 self-test suites passed"
       return 0
     return 1
   if suite == "sentence_splitter"
@@ -536,6 +624,8 @@ def run_self_test suite:String -> i64
     return test_audio_align_cast
   elif suite == "indexers_qbit_vpn"
     return test_indexers_qbit_vpn
+  elif suite == "vpn_cast_illus_routes"
+    return test_vpn_cast_illus_routes
   elif suite == "web_spa_bundle"
     return test_web_spa_bundle
   elif suite == "ui_interactive"

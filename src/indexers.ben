@@ -9,6 +9,7 @@ import json
 import mirrors_port
 import models
 from models import DuetSettings, SearchHit
+import process
 import string
 
 struct RssEpisode
@@ -585,32 +586,156 @@ def validate_proxy_url raw:String -> bool
     return true
   (t.starts_with "http://") or (t.starts_with "https://") or (t.starts_with "socks5://")
 
+static mut G_VPN_STATE: String = "idle"
+static mut G_VPN_OLD_IP: String = ""
+static mut G_VPN_NEW_IP: String = ""
+static mut G_VPN_MESSAGE: String = ""
+static mut G_VPN_RENEW_COUNT: i64 = 0
+
 def _detect_vpn_iface -> String
   for name in ["wg0", "tun0", "mullvad0", "proton0", "tailscale0"]
     if fs.path_exists "/sys/class/net/$name"
       return name
   ""
 
-def vpn_status_json vpn_enabled:bool proxy_url:String -> String
-  iface = _detect_vpn_iface
-  mut exit_ip = ""
-  if not _network_disabled
-    exit_ip = (http_get_url "https://api.ipify.org" proxy_url 3).trim
-  mut state = "direct"
+def _expand_home raw:String -> String
+  t = raw.trim
+  if t.starts_with "~/"
+    h = env.get_env_or "HOME" ""
+    if not h.is_empty
+      return "${h}/${t[2:]}"
+  t
+
+def _format_vpn_json vpn_enabled:bool proxy_url:String iface:String exit_ip:String -> String
+  mut mode = "direct"
   if not iface.is_empty
-    state = "vpn_active"
+    mode = "vpn_active"
   elif vpn_enabled
-    state = "vpn_enabled"
+    mode = "vpn_enabled"
   elif not proxy_url.trim.is_empty
-    state = "proxy"
+    mode = "proxy"
+  old_ip_field = if G_VPN_OLD_IP.is_empty then "${json.quote "old_ip"}:null" else json.kv "old_ip" G_VPN_OLD_IP
+  new_ip_field = if G_VPN_NEW_IP.is_empty then "${json.quote "new_ip"}:null" else json.kv "new_ip" G_VPN_NEW_IP
   json.obj [
+    json.kv "state" G_VPN_STATE,
+    old_ip_field,
+    new_ip_field,
+    json.kv "message" G_VPN_MESSAGE,
+    json.kv_int "renew_count" G_VPN_RENEW_COUNT,
     json.kv_bool "vpn_enabled" vpn_enabled,
     json.kv "proxy_url" proxy_url,
     json.kv_bool "proxy_valid" (validate_proxy_url proxy_url),
     json.kv "vpn_iface" iface,
     json.kv "exit_ip" exit_ip,
-    json.kv "mode" state
+    json.kv "mode" mode
   ]
+
+def vpn_status_json vpn_enabled:bool proxy_url:String -> String
+  iface = _detect_vpn_iface
+  mut exit_ip = ""
+  if not _network_disabled
+    exit_ip = (http_get_url "https://api.ipify.org" proxy_url 3).trim
+  _format_vpn_json vpn_enabled proxy_url iface exit_ip
+
+def vpn_renew_json vpn_enabled:bool proxy_url:String compose_dir_in:String="" container_in:String="" dependents_in:String="" -> String
+  iface = _detect_vpn_iface
+  mut old_ip = ""
+  if not _network_disabled
+    old_ip = (http_get_url "https://api.ipify.org" proxy_url 3).trim
+  G_VPN_OLD_IP = old_ip
+  G_VPN_NEW_IP = ""
+  if not vpn_enabled
+    G_VPN_STATE = "error"
+    G_VPN_MESSAGE = "VPN renewal isn't configured — enable VPN in Settings → VPN."
+    return _format_vpn_json vpn_enabled proxy_url iface old_ip
+
+  G_VPN_RENEW_COUNT += 1
+  G_VPN_STATE = "running"
+  mut compose_dir = compose_dir_in.trim
+  if compose_dir.is_empty
+    compose_dir = (env.get_env_or "DUET_VPN_COMPOSE_DIR" "").trim
+  mut container = container_in.trim
+  if container.is_empty
+    container = (env.get_env_or "DUET_VPN_CONTAINER" "pia_vpn").trim
+  mut deps_raw = dependents_in.trim
+  if deps_raw.is_empty
+    deps_raw = (env.get_env_or "DUET_VPN_DEPENDENTS" "").trim
+
+  expanded_dir = _expand_home compose_dir
+  if not expanded_dir.is_empty
+    if not (fs.path_exists expanded_dir)
+      G_VPN_STATE = "error"
+      G_VPN_MESSAGE = "VPN compose directory not found: $expanded_dir"
+      return _format_vpn_json vpn_enabled proxy_url iface old_ip
+    res_restart = process.run_cmd "docker" ["restart", container]
+    match res_restart
+      Err e ->
+        G_VPN_STATE = "error"
+        G_VPN_MESSAGE = "VPN restart failed: ${e.message}"
+        return _format_vpn_json vpn_enabled proxy_url iface old_ip
+      Ok _ ->
+        mut new_ip = ""
+        if not _network_disabled
+          ip_res = process.run_cmd "docker" ["exec", container, "curl", "--connect-timeout", "5", "--max-time", "12", "-s", "https://api.ipify.org"]
+          match ip_res
+            Ok out ->
+              new_ip = out.trim
+            Err _ ->
+              new_ip = (http_get_url "https://api.ipify.org" proxy_url 4).trim
+        if not deps_raw.is_empty
+          mut cargs: Array[String] = ["compose", "--project-directory", expanded_dir, "up", "-d"]
+          for part in (deps_raw.split " ")
+            d = part.trim
+            if not d.is_empty
+              cargs.push d
+          dep_res = process.run_cmd "docker" cargs
+          match dep_res
+            Err e ->
+              G_VPN_NEW_IP = new_ip
+              G_VPN_STATE = "error"
+              G_VPN_MESSAGE = "VPN restarted, but dependents failed: ${e.message}"
+              return _format_vpn_json vpn_enabled proxy_url iface (if not new_ip.is_empty then new_ip else old_ip)
+            Ok _ ->
+              _ = 0
+        G_VPN_NEW_IP = new_ip
+        G_VPN_STATE = "done"
+        old_lbl = if old_ip.is_empty then "?" else old_ip
+        new_lbl = if new_ip.is_empty then "reconnected" else new_ip
+        G_VPN_MESSAGE = "Exit IP $old_lbl -> $new_lbl."
+        return _format_vpn_json vpn_enabled proxy_url (_detect_vpn_iface) (if not new_ip.is_empty then new_ip else old_ip)
+
+  if not iface.is_empty
+    mut rc_ok = false
+    mut rc_err = ""
+    if iface.starts_with "mullvad"
+      r = process.run_cmd "mullvad" ["reconnect"]
+      match r
+        Ok _ -> rc_ok = true
+        Err e -> rc_err = e.message
+    elif iface.starts_with "wg"
+      r = process.run_cmd "systemctl" ["restart", "wg-quick@$iface"]
+      match r
+        Ok _ -> rc_ok = true
+        Err e -> rc_err = e.message
+    else
+      rc_err = "no automated renew command for interface $iface (configure DUET_VPN_COMPOSE_DIR)"
+    if not rc_ok
+      G_VPN_STATE = "error"
+      G_VPN_MESSAGE = "VPN reconnect failed on $iface: $rc_err"
+      return _format_vpn_json vpn_enabled proxy_url iface old_ip
+    mut new_ip = ""
+    if not _network_disabled
+      new_ip = (http_get_url "https://api.ipify.org" proxy_url 4).trim
+    G_VPN_NEW_IP = new_ip
+    G_VPN_STATE = "done"
+    old_lbl = if old_ip.is_empty then "?" else old_ip
+    new_lbl = if new_ip.is_empty then "reconnected" else new_ip
+    G_VPN_MESSAGE = "Renewed VPN ($iface): $old_lbl -> $new_lbl."
+    return _format_vpn_json vpn_enabled proxy_url (_detect_vpn_iface) (if not new_ip.is_empty then new_ip else old_ip)
+
+  G_VPN_STATE = "error"
+  G_VPN_MESSAGE = "VPN renewal isn't configured — set compose_dir / DUET_VPN_COMPOSE_DIR or connect a VPN interface."
+  _format_vpn_json vpn_enabled proxy_url iface old_ip
 
 def qbit_add_payload torrent_url:String save_path:String category:String="duet" -> String
   "urls=${torrent_url}&savepath=${save_path}&category=${category}"

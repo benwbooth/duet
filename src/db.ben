@@ -50,6 +50,7 @@ def open_db data_dir:String -> sqlite.Db
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS shows (id INTEGER PRIMARY KEY, title TEXT NOT NULL, author TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', feed_url TEXT NOT NULL UNIQUE, auto_ad_skip INTEGER NOT NULL DEFAULT 1);"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS episodes (id INTEGER PRIMARY KEY, show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE, title TEXT NOT NULL, published TEXT NOT NULL DEFAULT '', duration_secs INTEGER NOT NULL DEFAULT 0, progress_secs INTEGER NOT NULL DEFAULT 0, has_ad_scan INTEGER NOT NULL DEFAULT 0, ad_segments INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '');"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS briefing_segments (idx INTEGER PRIMARY KEY, topic TEXT NOT NULL, headline TEXT NOT NULL, source TEXT NOT NULL, start_sec INTEGER NOT NULL, duration_secs INTEGER NOT NULL, speaker TEXT NOT NULL);"
+  _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS asset_illus_styles (asset_id INTEGER PRIMARY KEY, style TEXT NOT NULL, characters_json TEXT NOT NULL DEFAULT '{}', places_json TEXT NOT NULL DEFAULT '{}');"
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);"
   db
 
@@ -139,7 +140,7 @@ def load_settings db:sqlite.Db -> DuetSettings
   s.reader_follow_audio = ((json.get raw "reader_follow_audio") ?? "true") == "true"
   s.reader_page_curl = ((json.get raw "reader_page_curl") ?? "true") == "true"
   s.eink_mode = ((json.get raw "eink_mode") ?? "false") == "true"
-  s.dark_ui = ((json.get raw "dark_ui") ?? "true") == "true"
+  s.dark_ui = ((json.get raw "dark_ui") ?? "false") == "true"
   s
 
 def list_works db:sqlite.Db -> Array[models.WorkSummary]
@@ -339,6 +340,24 @@ def add_cast_member db:sqlite.Db work_id:i64 name:String desc:String voice:Strin
     return ()
   nr = _bool_i is_narrator
   _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($work_id, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote (_esc desc)}, ${sqlite.sql_quote (_esc voice)}, $nr);"
+
+def get_illus_style db:sqlite.Db asset_id:i64 -> (bool, String, String, String)
+  if not (sqlite.is_open db) or asset_id <= 0
+    return (false, "", "{}", "{}")
+  rows = sqlite.query db "SELECT style, characters_json, places_json FROM asset_illus_styles WHERE asset_id = $asset_id LIMIT 1;"
+  if rows.is_empty or rows[0].length < 3
+    return (false, "", "{}", "{}")
+  st = _unesc rows[0][0]
+  ch = _unesc rows[0][1]
+  pl = _unesc rows[0][2]
+  (true, st, (if ch.is_empty then "{}" else ch), (if pl.is_empty then "{}" else pl))
+
+def save_illus_style db:sqlite.Db asset_id:i64 style:String characters_json:String="{}" places_json:String="{}" -> ()
+  if not (sqlite.is_open db) or asset_id <= 0
+    return ()
+  ch = if characters_json.trim.is_empty then "{}" else characters_json
+  pl = if places_json.trim.is_empty then "{}" else places_json
+  _ = sqlite.exec db "INSERT INTO asset_illus_styles (asset_id, style, characters_json, places_json) VALUES ($asset_id, ${sqlite.sql_quote (_esc style)}, ${sqlite.sql_quote (_esc ch)}, ${sqlite.sql_quote (_esc pl)}) ON CONFLICT(asset_id) DO UPDATE SET style = excluded.style, characters_json = excluded.characters_json, places_json = excluded.places_json;"
 
 def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
   mut out: Array[models.DownloadItem] = []
@@ -560,3 +579,19 @@ def seed_starter_library db:sqlite.Db -> ()
   _ = sqlite.exec db "INSERT OR IGNORE INTO episodes (id, show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES (2, 2, 'TSMC: The Foundry That Powers Everything', 'Yesterday', 14200, 3120, 1, 4, 'Morris Chang''s vision and how Taiwan Semiconductor reshaped modern computing. 4 sponsor segments auto-skipped.');"
   _ = sqlite.exec db "INSERT OR IGNORE INTO episodes (id, show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES (3, 3, 'The Fall of Constantinople, 1453', 'Tuesday', 3640, 0, 1, 2, 'Siege warfare, Mehmed II, and the final days of Byzantium.');"
   _ = sqlite.exec db "COMMIT;"
+
+test "db sqlite seed, position, and settings round-trip"
+  tdir = "/tmp/duet_db_unit_test"
+  _ = fs.remove_tree tdir
+  mut dbh = open_db tdir
+  seed_starter_library dbh
+  works = list_works dbh
+  assert (works.length >= 5)
+  mut s = load_settings dbh
+  assert (not s.dark_ui)
+  s.reader_font_size = 19
+  save_settings dbh s
+  s2 = load_settings dbh
+  assert (s2.reader_font_size == 19)
+  sqlite.close dbh
+  _ = fs.remove_tree tdir

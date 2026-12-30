@@ -1,0 +1,198 @@
+## Ported 1:1 from crates/common/src/podcast.rs — Daily Briefing source catalog, hosts, and settings.
+import json
+import string
+
+struct CatalogEntry
+  category: String
+  name: String
+  kind: String
+  value: String
+
+struct PodcastSource
+  kind: String
+  value: String
+  enabled: bool
+
+struct PodcastHost
+  name: String
+  voice: String
+  engine: String
+  sample: String
+
+struct PodcastSettings
+  sources: Array[PodcastSource]
+  interests: String
+  minutes: i64
+  hosts: Array[PodcastHost]
+  daily_at: String
+  webdriver_url: String
+  viewer_url: String
+  rsshub_url: String
+  watch_videos: bool
+  version: i64
+
+def default_interests -> String
+  "Deep dives, not headlines: tech, AI, retro video games and new games, movies, TV, books, sci-fi, fantasy and horror, what's in my X feed, and anything cool going on in the world. Keep world news and politics to a minimum: only something really big, and only once in a while."
+
+def default_host -> PodcastHost
+  PodcastHost
+    name: "Cole"
+    voice: "A man in his forties with a deep, rich, resonant baritone voice and a General American accent: smooth, unhurried and warm, quietly confident and wry, like a late-night public radio host or a great audiobook narrator."
+    engine: "qwen3-tts"
+    sample: ""
+
+def second_host -> PodcastHost
+  PodcastHost
+    name: "Maya"
+    voice: "A woman in her thirties with a warm, bright American voice and a crisp, conversational cadence: curious, quick-witted and natural."
+    engine: "qwen3-tts"
+    sample: ""
+
+def _cat category:String name:String kind:String value:String -> CatalogEntry
+  CatalogEntry
+    category: category
+    name: name
+    kind: kind
+    value: value
+
+## Full catalog of briefing sources (ported 1:1 from crates/common/src/podcast.rs:CATALOG).
+def catalog_entries -> Array[CatalogEntry]
+  [
+    _cat "Social" "X (your timeline)" "x" "home",
+    _cat "Social" "Instagram (your feed)" "instagram" "home",
+    _cat "Aggregators" "Hacker News" "hackernews" "best",
+    _cat "Aggregators" "Lobsters" "lobsters" "hottest",
+    _cat "Aggregators" "Techmeme" "feed" "https://www.techmeme.com/feed.xml",
+    _cat "Aggregators" "Slashdot" "feed" "https://rss.slashdot.org/Slashdot/slashdotMain",
+    _cat "Aggregators" "Reddit popular" "reddit" "popular",
+    _cat "Aggregators" "Reddit r/news" "reddit" "news",
+    _cat "Aggregators" "Reddit r/worldnews" "reddit" "worldnews",
+    _cat "Aggregators" "Reddit r/technology" "reddit" "technology",
+    _cat "Aggregators" "Reddit r/science" "reddit" "science",
+    _cat "Aggregators" "MetaFilter" "feed" "https://rss.metafilter.com/metafilter.rss",
+    _cat "Aggregators" "Kottke" "feed" "https://feeds.kottke.org/main",
+    _cat "Aggregators" "Product Hunt" "feed" "https://www.producthunt.com/feed",
+    _cat "News" "BBC News (world)" "feed" "https://feeds.bbci.co.uk/news/world/rss.xml",
+    _cat "News" "BBC News (top)" "feed" "https://feeds.bbci.co.uk/news/rss.xml",
+    _cat "News" "NPR" "feed" "https://feeds.npr.org/1001/rss.xml",
+    _cat "News" "The Guardian (international)" "feed" "https://www.theguardian.com/international/rss",
+    _cat "News" "The New York Times" "feed" "https://rss.nytimes.com/services/xml/rss/nyt/HomePage.xml",
+    _cat "News" "The Washington Post (world)" "feed" "https://feeds.washingtonpost.com/rss/world",
+    _cat "News" "Al Jazeera" "feed" "https://www.aljazeera.com/xml/rss/all.xml",
+    _cat "News" "PBS NewsHour" "feed" "https://www.pbs.org/newshour/feeds/rss/headlines",
+    _cat "News" "Axios" "feed" "https://api.axios.com/feed/",
+    _cat "News" "Politico" "feed" "https://rss.politico.com/politics-news.xml",
+    _cat "News" "ProPublica" "feed" "https://www.propublica.org/feeds/propublica/main",
+    _cat "News" "The Atlantic" "feed" "https://www.theatlantic.com/feed/all/",
+    _cat "News" "Vox" "feed" "https://www.vox.com/rss/index.xml",
+    _cat "News" "The Economist (this week)" "feed" "https://www.economist.com/the-world-this-week/rss.xml",
+    _cat "News" "CNBC (top news)" "feed" "https://www.cnbc.com/id/100003114/device/rss/rss.html",
+    _cat "Tech" "The Verge" "feed" "https://www.theverge.com/rss/index.xml",
+    _cat "Tech" "Ars Technica" "feed" "https://feeds.arstechnica.com/arstechnica/index",
+    _cat "Tech" "Engadget" "feed" "https://www.engadget.com/rss.xml",
+    _cat "Tech" "TechCrunch" "feed" "https://techcrunch.com/feed/",
+    _cat "Tech" "Wired" "feed" "https://www.wired.com/feed/rss",
+    _cat "Tech" "404 Media" "feed" "https://www.404media.co/rss/",
+    _cat "Tech" "MIT Technology Review" "feed" "https://www.technologyreview.com/feed/",
+    _cat "Tech" "The Register" "feed" "https://www.theregister.com/headlines.atom",
+    _cat "Tech" "Tom's Hardware" "feed" "https://www.tomshardware.com/feeds/all",
+    _cat "Tech" "Phoronix" "feed" "https://www.phoronix.com/rss.php",
+    _cat "Tech" "LWN.net" "feed" "https://lwn.net/headlines/rss",
+    _cat "Tech" "9to5Mac" "feed" "https://9to5mac.com/feed/",
+    _cat "AI" "Reddit r/LocalLLaMA" "reddit" "LocalLLaMA",
+    _cat "AI" "Reddit r/singularity" "reddit" "singularity",
+    _cat "AI" "Simon Willison" "feed" "https://simonwillison.net/atom/everything/",
+    _cat "AI" "The Decoder" "feed" "https://the-decoder.com/feed/",
+    _cat "AI" "Hugging Face blog" "feed" "https://huggingface.co/blog/feed.xml",
+    _cat "Games" "Polygon (games)" "feed" "https://www.polygon.com/rss/index.xml",
+    _cat "Games" "Time Extension (retro)" "feed" "https://www.timeextension.com/feeds/latest",
+    _cat "Games" "Retro Dodo" "feed" "https://retrododo.com/feed/",
+    _cat "Games" "Reddit r/retrogaming" "reddit" "retrogaming",
+    _cat "Games" "Reddit r/gaming" "reddit" "gaming",
+    _cat "Games" "Rock Paper Shotgun" "feed" "https://www.rockpapershotgun.com/feed",
+    _cat "Games" "Eurogamer" "feed" "https://www.eurogamer.net/feed",
+    _cat "Games" "Kotaku" "feed" "https://kotaku.com/rss",
+    _cat "Games" "Game Developer" "feed" "https://www.gamedeveloper.com/rss.xml",
+    _cat "Screen & books" "Deadline" "feed" "https://deadline.com/feed/",
+    _cat "Screen & books" "/Film" "feed" "https://www.slashfilm.com/feed/",
+    _cat "Screen & books" "Bloody Disgusting (horror)" "feed" "https://bloody-disgusting.com/feed/",
+    _cat "Screen & books" "Reactor (sci-fi & fantasy)" "feed" "https://reactormag.com/feed/",
+    _cat "Screen & books" "Locus (sci-fi & fantasy books)" "feed" "https://locusmag.com/feed/",
+    _cat "Screen & books" "Reddit r/movies" "reddit" "movies",
+    _cat "Screen & books" "Reddit r/television" "reddit" "television",
+    _cat "Screen & books" "Reddit r/printSF" "reddit" "printSF",
+    _cat "Screen & books" "Reddit r/Fantasy" "reddit" "Fantasy",
+    _cat "Screen & books" "Reddit r/horror" "reddit" "horror",
+    _cat "Science" "Quanta Magazine" "feed" "https://www.quantamagazine.org/feed/",
+    _cat "Science" "Science Daily" "feed" "https://www.sciencedaily.com/rss/top.xml",
+    _cat "Science" "New Scientist" "feed" "https://www.newscientist.com/feed/",
+    _cat "Science" "Nature" "feed" "https://www.nature.com/nature.rss",
+    _cat "Science" "NASA" "feed" "https://www.nasa.gov/feed/"
+  ]
+
+def default_on_names -> Array[String]
+  [
+    "X (your timeline)", "Hacker News", "Lobsters", "Techmeme", "Slashdot",
+    "Reddit r/worldnews", "BBC News (world)", "NPR", "The Guardian (international)",
+    "Al Jazeera", "The Verge", "Ars Technica", "Engadget", "Quanta Magazine",
+    "Simon Willison", "Reddit r/LocalLLaMA", "Time Extension (retro)",
+    "Reddit r/retrogaming", "Rock Paper Shotgun", "Polygon (games)",
+    "Deadline", "/Film", "Bloody Disgusting (horror)", "Reactor (sci-fi & fantasy)",
+    "Reddit r/printSF"
+  ]
+
+def is_default_on name:String -> bool
+  for d in default_on_names
+    if d == name
+      return true
+  false
+
+def default_podcast_settings -> PodcastSettings
+  mut srcs: Array[PodcastSource] = []
+  for e in catalog_entries
+    if is_default_on e.name
+      srcs.push (PodcastSource { kind: e.kind, value: e.value, enabled: true })
+  PodcastSettings
+    sources: srcs
+    interests: default_interests
+    minutes: 30
+    hosts: [default_host]
+    daily_at: "06:30"
+    webdriver_url: "http://127.0.0.1:4444"
+    viewer_url: ""
+    rsshub_url: ""
+    watch_videos: true
+    version: 3
+
+def source_url_for src:PodcastSource -> String
+  if src.kind == "feed"
+    return src.value
+  elif src.kind == "reddit"
+    return "https://www.reddit.com/r/${src.value}/.rss"
+  elif src.kind == "hackernews"
+    return "https://hnrss.org/${src.value}"
+  elif src.kind == "lobsters"
+    return "https://lobste.rs/${src.value}.rss"
+  ""
+
+def catalog_json -> String
+  mut items: Array[String] = []
+  for e in catalog_entries
+    items.push (json.obj [
+      json.kv "category" e.category,
+      json.kv "name" e.name,
+      json.kv "kind" e.kind,
+      json.kv "value" e.value,
+      json.kv_bool "default_on" (is_default_on e.name)
+    ])
+  json.arr items
+
+test "podcast catalog and default host"
+  entries = catalog_entries
+  assert (entries.length >= 65)
+  cfg = default_podcast_settings
+  assert (cfg.sources.length == 25)
+  assert (cfg.hosts[0].name == "Cole")
+  assert (cfg.minutes == 30)
+  hn_url = source_url_for (PodcastSource { kind: "hackernews", value: "best", enabled: true })
+  assert (hn_url == "https://hnrss.org/best")
