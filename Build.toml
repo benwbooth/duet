@@ -2,3 +2,34 @@
 name = "duet_ben"
 version = "0.1.0"
 entry = "src/main.ben"
+
+[build]
+backend = "llvm"
+compiler = "clang"
+
+[link]
+libs = [
+  "/ben/store/wayland-1.26.0-inlfgbda8ks5cpl2dqhi49xlgxhdk8z0/lib/libwayland-client.so.0",
+  "/ben/store/dbus-1.16.4-1hvpg411vv8z3m6dnrgzj9pf7lv5kwh6/lib/libdbus-1.so.3",
+  "/ben/store/curl-curl-8_23_0-sgpmfq3dgp0yyxsrn6yy8nwsj5fj77xv/lib/libcurl.so.4",
+  "/ben/store/libjpeg-turbo-3.2.1-lf1k73lhm3xffsl3yb5jyygch8hxdqxr/lib64/libturbojpeg.so.0",
+  "/ben/store/libpng-1.6.59-7f0an6sc4prbws881hpir0gcjsscsjsc/lib64/libpng16.so.16"
+]
+
+[dev]
+watch = ["src", "out/web", "web_static", "assets", "icons"]
+
+# ── Apps: `ben dev` watches, builds, installs and launches these (see `ben dev help`) ──
+
+[[app]]
+id = "duet"
+name = "Duet"
+comment = "Duet (deployed after every build, opens in the browser)"
+bin = "duet"
+entry = "src/main.ben"
+icon = "icons/duet.svg"
+desktop_id = "duet-dev"
+categories = "Development;"
+url = "https://duet.benwbooth-nixos.duckdns.org/"
+build_only = true
+autostart = true
