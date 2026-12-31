@@ -44,3 +44,9 @@ def source_kind fmt:String data_dir:String asset_id:i64 -> String
   if fs.path_exists conv
     return "epub"
   "needs_conversion"
+
+test "book_port format classification"
+  assert (is_convertible "mobi")
+  assert (is_block_tag "blockquote")
+  assert ((source_kind "epub" "/tmp" 1) == "epub")
+  assert ((source_kind "cbz" "/tmp" 1) == "comic")

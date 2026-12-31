@@ -69,7 +69,7 @@ struct CastSessionState
 static mut G_CAST_SESSIONS: Array[CastSessionState] = []
 
 def set_cast_status asset_id:i64 what:String done:i64 total:i64 -> ()
-  now_ms = os_monotonic_ms ()
+  now_ms = os_monotonic_ms
   mut i: i64 = 0
   while i < G_CAST_SESSIONS.length
     if G_CAST_SESSIONS[i].asset_id == asset_id
@@ -100,7 +100,7 @@ def clear_cast_status asset_id:i64 -> ()
 def get_cast_status asset_id:i64 -> (bool, String, i64, i64, i64)
   for st in G_CAST_SESSIONS
     if st.asset_id == asset_id
-      elapsed_ms = (os_monotonic_ms ()) - st.started_ms
+      elapsed_ms = os_monotonic_ms - st.started_ms
       secs = if elapsed_ms > 0 then elapsed_ms / 1000 else 0
       return (true, st.what, st.done, st.total, secs)
   (false, "", 0, 0, 0)

@@ -240,3 +240,10 @@ def normalize s:String -> String
   elif t.starts_with "an "
     t = t[3:]
   t.trim
+
+test "text_port abbreviations and normalize"
+  assert (is_abbreviation "Mr" "Holmes")
+  assert (not (is_abbreviation "today" "Tomorrow"))
+  assert ((normalize "The Odyssey (Penguin Classics)") == "odyssey")
+  s = split_sentences "Dr. Watson arrived. \"Ready?\" Yes!"
+  assert (s.length == 3)

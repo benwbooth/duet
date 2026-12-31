@@ -58,3 +58,9 @@ def candidates word:String -> Array[String]
   _try_suffix out w "ly" ""
   _try_suffix out w "'s" ""
   out
+
+test "dict_port inflection stemming"
+  c1 = candidates "walking"
+  assert (c1.length >= 2)
+  c2 = candidates "books"
+  assert (c2.length >= 2)

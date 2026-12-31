@@ -120,3 +120,15 @@ def sync_index_estimate idx:SyncIndex chapter:i64 sentence:i64 -> i64
       return 0
     return est
   sentence * 5
+
+test "reading_port sync index lookup"
+  assert (readable "epub")
+  assert (not (readable "mp3"))
+  idx = sync_index_new [
+    SyncEntry { chapter: 0, sentence: 0, track: 0, start_sec: 0, end_sec: 6 },
+    SyncEntry { chapter: 0, sentence: 1, track: 0, start_sec: 7, end_sec: 14 },
+    SyncEntry { chapter: 1, sentence: 0, track: 1, start_sec: 0, end_sec: 10 }
+  ]
+  assert ((sync_index_at idx 0 9) == 1)
+  assert (sync_index_has_chapter idx 1)
+  assert ((sync_index_at_chapter idx 1 3) == 0)

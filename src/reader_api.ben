@@ -242,3 +242,14 @@ def assign_cast_speakers sents:Array[String] cast:Array[CastMember] -> Array[Str
     else
       out.push narrator
   out
+
+test "reader_api dictionary and cast speaker attribution"
+  de = define_word "circumambulate"
+  assert (de.pos == "verb")
+  assert (de.definition.contains "walk")
+  cast = [
+    CastMember { id: 1, name: "Ishmael", description: "Narrator", voice: "v1", is_narrator: true },
+    CastMember { id: 2, name: "Ahab", description: "Captain", voice: "v2", is_narrator: false }
+  ]
+  sp = assign_cast_speakers ["Call me Ishmael.", "\"Strike the sun!\" cried Ahab."] cast
+  assert (sp.length == 2 and sp[0] == "Ishmael" and sp[1] == "Ahab")

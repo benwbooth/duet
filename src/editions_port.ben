@@ -40,3 +40,9 @@ def magnet_hash url:String -> String
   if out.length == 40
     return out
   ""
+
+test "editions_port magnet and direct keys"
+  h = magnet_hash "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Book"
+  assert (h == "0123456789abcdef0123456789abcdef01234567")
+  assert ((torrent_key h) == "torrent:0123456789abcdef0123456789abcdef01234567")
+  assert ((direct_key "ebook" "Moby Dick") == "direct:ebook:Moby Dick")

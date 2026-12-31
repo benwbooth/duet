@@ -48,16 +48,16 @@ def light -> DuetTheme
     sidebar_bg: ui.rgb 239 231 218,
     toolbar_bg: ui.rgb 244 237 226,
     card_bg: ui.rgb 255 252 247,
-    surface_2: ui.rgb 242 233 220,
-    border: ui.rgb 220 208 190,
+    surface_2: ui.rgb 245 238 227,
+    border: ui.rgb 228 217 201,
     fg: ui.rgb 42 35 29,
-    fg_muted: ui.rgb 118 106 94,
+    fg_muted: ui.rgb 123 111 99,
     accent: ui.rgb 156 90 44,
     accent_soft: ui.rgb 242 224 204,
     accent_fg: ui.rgb 255 250 243,
-    good: ui.rgb 52 118 76,
-    good_soft: ui.rgb 218 238 223,
-    now_bg: ui.rgb 252 226 155,
+    good: ui.rgb 60 122 82,
+    good_soft: ui.rgb 220 239 225,
+    now_bg: ui.rgb 255 231 163,
     ai_bg: ui.rgb 236 225 248,
     ai_fg: ui.rgb 112 66 156
   }
@@ -81,31 +81,31 @@ def ui_theme_for is_dark:bool -> Theme
   mut lth = ui.hearth_light
   lth.bg = ui.rgb 247 242 234
   lth.surface = ui.rgb 255 252 247
-  lth.panel = ui.rgb 242 233 220
+  lth.panel = ui.rgb 245 238 227
   lth.accent = ui.rgb 156 90 44
   lth.text = ui.rgb 42 35 29
-  lth.muted = ui.rgb 118 106 94
-  lth.border = ui.rgb 220 208 190
+  lth.muted = ui.rgb 123 111 99
+  lth.border = ui.rgb 228 217 201
   lth
 
 ## Generates rich book-cloth cover colors from title hue (matching Duet's `.cover.placeholder`).
 def cover_bg hue:i64 -> Color
   h = hue % 360
   if h < 45
-    return ui.rgb 112 64 42
+    return ui.rgb 124 72 48
   if h < 90
-    return ui.rgb 98 78 38
+    return ui.rgb 96 112 52
   if h < 135
-    return ui.rgb 52 88 58
+    return ui.rgb 66 106 58
   if h < 180
-    return ui.rgb 42 86 92
+    return ui.rgb 48 98 112
   if h < 225
-    return ui.rgb 46 72 110
+    return ui.rgb 44 82 118
   if h < 270
-    return ui.rgb 68 58 106
+    return ui.rgb 76 62 118
   if h < 315
-    return ui.rgb 98 54 84
-  ui.rgb 108 50 56
+    return ui.rgb 106 52 104
+  ui.rgb 118 52 62
 
 def cover_spine hue:i64 -> Color
   c = cover_bg hue
