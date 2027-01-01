@@ -413,10 +413,27 @@ pub def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
   ui_app.dispatch app "action:toggle_theme"
-  tdk = ui_app.render app 880 600 500
-  cexy = _find_action_xy tdk "focus:chat_endpoint"
-  quxy = _find_action_xy tdk "focus:qbit_url"
-  if not (_assert (app.settings.dark_ui and cexy[0] > 0 and quxy[0] > 0) "editable settings endpoint TextFields or Dark toggle missing")
+  ## Offscreen cards are culled. Exercise each field in the visible viewport.
+  for field in ["focus:chat_endpoint", "focus:qbit_url"]
+    mut offset = 0
+    mut reachable = false
+    while not reachable
+      tree = ui_app.render app 880 600 offset
+      xy = _find_action_xy tree field
+      reachable = xy[0] > 0 and xy[1] > 0 and xy[1] < 600 and (ui.hit_test tree xy[0] xy[1]) == field
+      mut limit = 0
+      for node in tree.nodes
+        if node.kind == "scroll"
+          limit = node.align - node.rect.h + 2 * node.padding
+      if offset >= limit
+        break
+      offset += 240
+      if offset > limit
+        offset = limit
+    if not (_assert reachable "Settings field $field cannot be reached by scrolling")
+      _ = fs.remove_tree dir
+      return 1
+  if not (_assert app.settings.dark_ui "Dark toggle did not change theme")
     _ = fs.remove_tree dir
     return 1
   ui_app.dispatch app "action:toggle_theme"

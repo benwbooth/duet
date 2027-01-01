@@ -78,6 +78,47 @@ pub def register_resource inout session:Session source:String -> i64
   session.resources.push source
   session.resources.length - 1
 
+pub def navigate inout app:ui_app.DuetApp route:String -> ()
+  if route == "/" or route == ""
+    app.ui_app.dispatch "nav:library"
+    return ()
+  if route.starts_with "/podcasts/show/"
+    show_id = string.parse_i64 route[15:] 0
+    for show in app.shows
+      if show.id == show_id
+        app.ui_app.dispatch "nav:podcasts"
+        app.ui_app.dispatch "show:filter:$show_id"
+        return ()
+    return ()
+  if route.starts_with "/read/" or route.starts_with "/work/" or route.starts_with "/book/"
+    pieces = route.split "/"
+    if pieces.length == 3 or (pieces.length == 4 and route.starts_with "/read/")
+      id = string.parse_i64 pieces[2] -1
+      for work in app.works
+        if work.id == id
+          action = if route.starts_with "/read/" then "read:$id" else "work:$id"
+          if pieces.length == 4 and ["read", "read-audiobook", "read-cast", "listen", "listen-cast"].contains pieces[3]
+            app.ui_app.dispatch "openmode:$id:${pieces[3]}"
+          else
+            app.ui_app.dispatch action
+  else
+    view = if route == "/shows" then "podcasts" else if route == "/podcast" then "briefing" else if route.starts_with "/" then route[1:] else route
+    if ["library", "discover", "podcasts", "briefing", "jobs", "settings", "setup"].contains view
+      app.ui_app.dispatch "nav:$view"
+      if view == "podcasts"
+        app.ui_app.dispatch "show:filter:0"
+
+pub def current_route app:ui_app.DuetApp -> String
+  if app.view == "library"
+    return "/"
+  if app.view == "podcasts" and app.active_show_filter > 0
+    return "/podcasts/show/${app.active_show_filter}"
+  if app.view == "work"
+    return "/work/${app.selected_work.summary.id}"
+  if app.view == "reader"
+    return "/read/${app.selected_work.summary.id}/${app.reader_mode}"
+  "/${app.view}"
+
 pub def scene inout session:Session -> Result[json.Json, String]
   _ = session.app.ui_app.poll_service
   session.tree = session.app.ui_app.render session.width session.height (trunc_i64 session.scroll)
@@ -105,7 +146,7 @@ pub def scene inout session:Session -> Result[json.Json, String]
     media.set "source" ("/benui/r/${session.resource_key}/$resource".json.from_str)
   else
     media.set "source" "".json.from_str
-  Ok (json.from_entries [("nextFrameMs", session.app.ui_app.frame_delay.json.from_i64), ("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
+  Ok (json.from_entries [("route", (current_route session.app).json.from_str), ("nextFrameMs", session.app.ui_app.frame_delay.json.from_i64), ("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
 
 pub def scene_response inout session:Session cookie:String="" -> String
   session.touched = time_unix_secs
@@ -183,6 +224,10 @@ pub def event inout session:Session data:json.Json -> bool
     mut scroll = trunc_i64 session.scroll
     session.app.ui_app.handle_key scroll code (if code == 0 then key else "")
     session.scroll = scroll as f64
+    return true
+  if kind == "navigate"
+    navigate session.app (data.get "route").to_str
+    session.scroll = 0.0
     return true
   if kind == "resize"
     width = (data.get "width").to_i64
@@ -272,18 +317,7 @@ pub def handle inout host:Host method:String path:String body:String cookies:Str
     app.audio_eng = media_port.browser
     initial = json.parse body
     route = (initial.get "route").to_str
-    if route.starts_with "/read/" or route.starts_with "/work/" or route.starts_with "/book/"
-      pieces = route.split "/"
-      if pieces.length == 3
-        id = string.parse_i64 pieces[2] -1
-        for work in app.works
-          if work.id == id
-            action = if route.starts_with "/read/" then "read:$id" else "work:$id"
-            app.ui_app.dispatch action
-    else
-      view = if route == "/shows" then "podcasts" else if route == "/podcast" then "briefing" else if route.starts_with "/" then route[1:] else route
-      if ["library", "reader", "discover", "podcasts", "briefing", "jobs", "settings", "setup"].contains view
-        app.ui_app.dispatch "nav:$view"
+    navigate app route
     mut session = Session token=token resource_key=resource_key app=app tree=(ui.ui_tree_new ui.hearth_light) resources=[] width=1160 height=760 scroll=0.0 touched=time_unix_secs
     result = scene_response session token
     host.sessions.push session

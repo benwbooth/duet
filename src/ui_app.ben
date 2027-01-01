@@ -552,11 +552,16 @@ pub def _work_view app:DuetApp th:DuetTheme -> Array[El]
     mut detail = models.size_label a.size_bytes
     if a.duration_secs > 0
       detail = "${models.format_time a.duration_secs} · $detail"
+    mut choices: Array[El] = [_pri_btn "Open" 26 12 13 11 open_act th]
+    if a.kind == "audiobook"
+      alternate = if a.origin == "generated" then "listen-cast" else "read-audiobook"
+      title = if a.origin == "generated" then "Listen" else "Read along"
+      choices.push (_pri_btn title 26 12 13 11 "openmode:${s.id}:$alternate" th)
     editions.push (ui.Card pad=16 spacing=8 width=250 radius=16 action=open_act bg=th.card_bg border=th.border children=[
       ui.Column spacing=6 children=[
         ui.Label text=lbl size=13 bold=true fg=th.fg height=20,
         ui.Label text=detail size=12 fg=th.fg_muted height=18,
-        _pri_btn "Open" 26 12 13 11 open_act th
+        ui.Row spacing=6 height=28 children=choices
       ],
       ui.WrapLabel text=a.path size=11 fg=th.fg_muted
     ])
@@ -675,7 +680,7 @@ pub def _reader_view app:DuetApp th:DuetTheme content_w:i64 win_h:i64 -> Array[E
     _pri_btn "Ask" 28 12 14 11 "action:ask_open" th
   ])
 
-  if app.reader_mode == "listen"
+  if app.reader_mode == "listen" or app.reader_mode == "listen-cast"
     mut cur_sent = ""
     if app.reader_sentence >= 0 and app.reader_sentence < sents.length
       cur_sent = sents[app.reader_sentence]
@@ -1502,6 +1507,9 @@ pub def _refresh_works inout app:DuetApp -> ()
   app.episodes = db.list_episodes app.dbh
 
 pub def _open_work inout app:DuetApp wid:i64 -> ()
+  if app.view == "reader" and app.audio_playing
+    app.audio_playing = false
+    media_port.stop app.audio_eng
   app.selected_work = db.get_work_detail app.dbh wid
   app.reader_chapter = app.selected_work.position.chapter
   app.reader_page = -1
@@ -1559,9 +1567,10 @@ pub def _reader_total_secs app:DuetApp -> i64
     return any_max
   90
 
-pub def _audio_path_for_work work:models.WorkDetail -> String
+pub def _audio_path_for_work work:models.WorkDetail mode:String -> String
+  cast = mode == "read-cast" or mode == "listen-cast"
   for a in work.assets
-    if a.kind == "audiobook" and (not (a.path.starts_with "starter://"))
+    if a.kind == "audiobook" and (a.origin == "generated") == cast and (not (a.path.starts_with "starter://"))
       if not a.tracks.is_empty
         p = a.tracks[0].url
         if fs.path_exists p
@@ -1575,9 +1584,13 @@ pub def _sync_audio_engine inout app:DuetApp -> ()
     media_port.stop app.audio_eng
     return ()
   if app.view == "reader"
-    ap = _audio_path_for_work app.selected_work
-    if not ap.is_empty
-      _ = media_port.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
+    ap = _audio_path_for_work app.selected_work app.reader_mode
+    if ap.is_empty
+      app.audio_playing = false
+      media_port.stop app.audio_eng
+      app.toast_msg = if app.reader_mode.ends_with "-cast" then "No full cast recording is available for this book." else "No audiobook is available for this book."
+    else
+      app.audio_playing = media_port.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
 
 pub def reader_audio_position inout app:DuetApp position:i64 ended:bool -> ()
   app.audio_secs = position
@@ -1760,6 +1773,7 @@ pub def dispatch inout app:DuetApp act:String -> ()
     wid = string.parse_i64 act[5:] 0
     if wid > 0
       _open_work app wid
+      app.reader_mode = "read-audiobook"
       app.view = "reader"
   elif act.starts_with "openmode:"
     rest = act[9:]
@@ -1862,14 +1876,18 @@ pub def dispatch inout app:DuetApp act:String -> ()
       if app.audio_playing
         _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:cycle_mode"
-    if app.reader_mode == "read"
+    if app.reader_mode == "read" or app.reader_mode == "listen"
       app.reader_mode = "read-audiobook"
     elif app.reader_mode == "read-audiobook"
       app.reader_mode = "read-cast"
     elif app.reader_mode == "read-cast"
-      app.reader_mode = "listen"
+      app.reader_mode = "listen-cast"
+    elif app.reader_mode == "listen-cast"
+      app.reader_mode = "read-cast"
     else
       app.reader_mode = "read"
+    if app.audio_playing
+      _sync_audio_engine app
   elif act.starts_with "jump:"
     si = string.parse_i64 act[5:] 0
     app.reader_page = -1

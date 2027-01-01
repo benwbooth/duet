@@ -98,7 +98,7 @@ pub def _restore_session inout app:ui_app.DuetApp inout scroll_y:i64 -> ()
       app.reader_sentence = rs
   if j.has "reader_mode" and (j.get "reader_mode").is_string
     rm = (j.get "reader_mode").to_str
-    if rm == "read" or rm == "read-audiobook" or rm == "read-cast" or rm == "listen"
+    if rm == "read" or rm == "read-audiobook" or rm == "read-cast" or rm == "listen" or rm == "listen-cast"
       app.reader_mode = rm
   if j.has "audio_secs" and (j.get "audio_secs").is_number
     asec = (j.get "audio_secs").to_i64

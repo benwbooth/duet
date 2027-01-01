@@ -23,9 +23,14 @@ const renderer=new UiTreeRenderer(host,{name:'Duet',resolveImage:source=>source.
   }
   queue=queue.then(()=>request('/benui/event',event)).then(update).catch(report);
 }});
-let nextFrame=0;
+let nextFrame=0,activeRoute;
 async function update(value){
   clearTimeout(nextFrame);
+  if(value.route!==activeRoute){
+    const method=activeRoute===undefined?'replaceState':'pushState';
+    activeRoute=value.route;
+    if(location.hash!=='#'+activeRoute)history[method](null,'','#'+activeRoute);
+  }
   renderer.update(value.scene);
   // Pure transport. The shared scene requests redraws only during animation.
   if(value.nextFrameMs>0){
@@ -64,4 +69,9 @@ try{
   ready=true;
   await update(await request('/benui/event',{kind:'resize',width:Math.max(320,innerWidth),height:Math.max(240,innerHeight)}));
 }catch(error){report(error);}
+addEventListener('hashchange',()=>{
+  if(!ready)return;
+  const route=location.hash.slice(1)||'/';
+  queue=queue.then(()=>request('/benui/event',{kind:'navigate',route})).then(update).catch(report);
+});
 addEventListener('pagehide',()=>{ready=false;media.pause();renderer.dispose();if(session)fetch('/benui/close',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'X-Benui-Request':'1','X-Benui-Session':session}}).catch(()=>{});});
