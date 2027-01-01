@@ -16,6 +16,7 @@ import sqlite
 import string
 import ui
 import ui_app
+import ui_shared_tests
 import web_bundle
 
 def _assert cond:bool msg:String -> bool
@@ -607,9 +608,10 @@ def run_self_test suite:String -> i64
     rc += test_vpn_cast_illus_routes
     rc += test_web_spa_bundle
     rc += test_ui_interactive
+    rc += ui_shared_tests.run
     rc += test_client_manifest_and_http ""
     if rc == 0
-      print "PASS all: 10/10 self-test suites passed"
+      print "PASS all: 11/11 self-test suites passed"
       return 0
     return 1
   if suite == "sentence_splitter"
@@ -628,6 +630,8 @@ def run_self_test suite:String -> i64
     return test_vpn_cast_illus_routes
   elif suite == "web_spa_bundle"
     return test_web_spa_bundle
+  elif suite == "shared_ui"
+    return ui_shared_tests.run
   elif suite == "ui_interactive"
     return test_ui_interactive
   elif suite == "client_manifest"

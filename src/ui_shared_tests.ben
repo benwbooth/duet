@@ -1,0 +1,94 @@
+## Duet view parity regressions that apply to both native and portable scenes.
+import fs
+import db
+import json
+import models
+import libc
+import ui_theme
+import process
+import sqlite
+import ui
+import ui_app
+import ui_web_scene
+
+
+def image_count tree:ui.UiTree source:String -> i64
+  mut count: i64 = 0
+  for node in tree.nodes
+    if node.kind == "image" and node.text == source
+      count += 1
+  count
+
+def test_artwork -> ()
+  source = "/fixture/cover.png"
+  element = ui_app._cover_widget "A Book" "An Author" 123 120 180 "work:7" source
+  tree = ui.build element 120 180
+  assert_eq (tree.image_count source) 1
+  assert_eq tree.nodes[0].action "work:7"
+  assert_eq tree.nodes[0].rect.w 120
+  assert_eq tree.nodes[0].rect.h 180
+  portable = (tree.ui_web_scene.export).unwrap
+  assert_eq ((((portable.get "nodes").items[0]).get "text").to_str) source
+
+def test_fallback_cover -> ()
+  tree = ui.build (ui_app._cover_widget "A Book" "An Author" 123 120 180 "work:7") 120 180
+  assert_eq (tree.image_count "") 0
+  mut found = false
+  for node in tree.nodes
+    if node.text == "A Book"
+      found = true
+  assert found
+
+def test_original_cover_palette -> ()
+  assert_eq (models.hue_of "A Book") 63
+  assert_eq (models.hue_of "Pride and Prejudice") 285
+  assert_eq (models.hue_of "The Odyssey") 194
+  assert_eq (models.hue_of "Café") 7
+  red = ui_theme.cloth_color 0 100 50
+  assert_eq red.r 255
+  assert_eq red.g 0
+  assert_eq red.b 0
+  gray = ui_theme.cloth_color 45 0 50
+  assert_eq gray.r 128
+  assert_eq gray.g 128
+  assert_eq gray.b 128
+
+def test_prepared_artwork -> ()
+  directory = Path "/tmp/duet-artwork-test-${libc.getpid}"
+  assert (not directory.exists)
+  _ = fs.mkdir_p directory.str
+  dbh = db.open_db directory.str
+  cover = directory.join "cover.svg"
+  _ = fs.write_text cover.str "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"180\"><rect width=\"120\" height=\"180\" fill=\"#315b78\"/></svg>"
+  _ = dbh.sqlite.exec "ALTER TABLE works ADD COLUMN cover_path TEXT;"
+  first_error = dbh.sqlite.exec "INSERT INTO works (id,title,author,match_key,cover_path) VALUES (71,'A Book','An Author','book-author',${sqlite.sql_quote cover.str});"
+  second_error = dbh.sqlite.exec "INSERT INTO works (id,title,author,match_key,cover_path) VALUES (72,'Missing Artwork','An Author','missing-author','/nonexistent/cover.svg');"
+  paths = ui_app.cover_paths_for dbh
+  dbh.sqlite.close
+  _ = fs.remove_tree directory.str
+  assert_eq first_error ""
+  assert_eq second_error ""
+  assert (paths.contains 71)
+  assert_eq paths[71] cover.str
+  assert (not (paths.contains 72))
+
+## Also used by the installed app's --self-test shared_ui suite.
+pub def run -> i64
+  test_artwork
+  test_fallback_cover
+  test_original_cover_palette
+  test_prepared_artwork
+  print "PASS shared_ui: 4/4 original-view and portable-scene regressions"
+  0
+
+test "book artwork is rendered in place of generated covers"
+  test_artwork
+
+test "books without artwork retain their real title and generated cover"
+  test_fallback_cover
+
+test "generated cover colors use the original Rust title identity"
+  test_original_cover_palette
+
+test "artwork is prepared from real database paths before a view is rendered"
+  test_prepared_artwork

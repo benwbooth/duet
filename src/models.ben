@@ -187,19 +187,14 @@ def default_settings -> DuetSettings
   }
 
 def hue_of s:String -> i64
-  mut h: i64 = 23
+  ## Keep generated covers and avatars identical to the original Rust UI's
+  ## wrapping u32 hash. This is visual identity, not a security hash.
+  mut h: i64 = 7
   mut i: i64 = 0
-  n = s.length
-  while i < n
-    b = str_byte_at s i
-    if b < 0
-      h = (h * 131 + (b + 256) + 17) % 360
-    else
-      h = (h * 131 + b + 17) % 360
+  while i < s.length
+    h = (h * 31 + ((str_byte_at s i) & 255)) & 4294967295
     i += 1
-  if h < 0
-    return 0 - h
-  h
+  h % 360
 
 def is_ascii_alnum b:i64 -> bool
   (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)

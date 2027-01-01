@@ -1,0 +1,50 @@
+## Isolated preview of the canonical Duet views in native and portable form.
+## This uses a disposable starter-library fixture, never the user's database.
+import audio
+import env
+import fs
+import json
+import libc
+import process
+import sqlite
+import ui
+import ui_app
+import ui_web_scene
+
+def main -> ()
+  args = env.args
+  if args.length < 2
+    eprint "usage: duet-ui-preview output-prefix [library|work|reader|discover|podcasts|briefing|jobs|settings|setup]"
+    process.exit 2
+  view = if args.length > 2 then args[2] else "library"
+  views = ["library", "work", "reader", "discover", "podcasts", "briefing", "jobs", "settings", "setup"]
+  if not (views.contains view)
+    eprint "Unknown preview view: $view"
+    process.exit 2
+  temporary = Path "/tmp/duet-shared-preview-${libc.getpid}"
+  if temporary.exists
+    eprint "Refusing to overwrite preview state: $temporary"
+    process.exit 1
+  mut app = ui_app.app_new temporary.str
+  app.settings.dark_ui = false
+  app.view = view
+  tree = app.ui_app.render 1160 760 0
+  scene = tree.ui_web_scene.export
+  if scene.is_err
+    eprint (scene.unwrap_err)
+    app.audio_eng.audio.stop
+    app.dbh.sqlite.close
+    _ = fs.remove_tree temporary.str
+    process.exit 1
+  prefix = Path args[1]
+  _ = fs.write_text "${prefix.str}.json" (scene.unwrap.json.stringify)
+  canvas = ui.canvas_new 1160 760
+  canvas.ui.render_tree_hovered tree ""
+  saved = canvas.ui.canvas_save_png "${prefix.str}.png"
+  canvas.ui.canvas_free
+  app.audio_eng.audio.stop
+  app.dbh.sqlite.close
+  _ = fs.remove_tree temporary.str
+  if not saved
+    process.exit 1
+  print "Exported $view fixture as the same ${tree.nodes.length} native/browser nodes."

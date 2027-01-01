@@ -19,6 +19,7 @@ struct DuetApp
   dbh: sqlite.Db
   settings: models.DuetSettings
   works: Array[models.WorkSummary]
+  cover_paths: Dict[i64, String]
   selected_work: models.WorkDetail
   jobs: Array[models.JobItem]
   downloads: Array[models.DownloadItem]
@@ -76,6 +77,7 @@ def app_new data_dir:String -> DuetApp
     dbh: dbh,
     settings: settings,
     works: works,
+    cover_paths: cover_paths_for dbh,
     selected_work: detail,
     jobs: jobs,
     downloads: downloads,
@@ -114,6 +116,29 @@ def app_new data_dir:String -> DuetApp
     toast_msg: "",
     should_quit: false
   }
+
+## Read artwork once while preparing app state; rendering never queries disk.
+def cover_paths_for dbh:sqlite.Db -> Dict[i64, String]
+  mut paths: Dict[i64, String] = Dict {}
+  if not dbh.sqlite.is_open
+    return paths
+  columns = dbh.sqlite.query "PRAGMA table_info(works);"
+  mut has_cover = false
+  for column in columns
+    if column.length > 1 and column[1] == "cover_path"
+      has_cover = true
+  if not has_cover
+    return paths
+  for row in (dbh.sqlite.query "SELECT id, COALESCE(cover_path, '') FROM works;")
+    if row.length > 1 and not row[1].is_empty and (Path row[1]).exists
+      if let Some(id) = row[0].parse[i64]
+        paths[id] = row[1]
+  paths
+
+def cover_path app:DuetApp id:i64 -> String
+  if app.cover_paths.contains id
+    return app.cover_paths[id]
+  ""
 
 def _filtered_works app:DuetApp -> Array[WorkSummary]
   q = models.to_lower app.lib_search.trim
@@ -200,33 +225,25 @@ def _sidebar app:DuetApp th:DuetTheme -> El
     ui.Button text=theme_lbl height=28 pad=10 radius=14 size=11 font_weight=500 bold=false has_bg=true bg=th.card_bg has_fg=true fg=th.fg_muted has_border=true border=th.border action="action:toggle_theme"
   ]
 
-def _cover_widget title:String author:String hue:i64 w:i64 h:i64 action:String="" -> El
-  bg = ui_theme.cover_bg hue
-  spine = ui_theme.cover_spine hue
-  if w < 100
-    mut init = "D"
-    if not title.is_empty
-      init = title[0:1]
-    return ui.Card pad=0 spacing=0 width=w height=h radius=7 bg=bg border=spine action=action children=[
-      ui.Row spacing=0 pad=0 height=h flex=1 children=[
-        ui.Column spacing=0 pad=0 width=7 height=h has_bg=true bg=spine children=[],
-        ui.Column spacing=2 pad=6 flex=1 children=[
-          ui.Spacer flex=1,
-          ui.Label text=init size=20 bold=true fg=(ui.rgb 248 242 232) height=24 align=1 action=action,
-          ui.Label text=title size=10 fg=(ui.rgb 224 214 200) height=14 align=1 action=action,
-          ui.Spacer flex=1
-        ]
-      ]
-    ]
-  ui.Card pad=0 spacing=0 width=w height=h radius=8 bg=bg border=spine action=action children=[
-    ui.Row spacing=0 pad=0 height=h flex=1 children=[
-      ui.Column spacing=0 pad=0 width=10 height=h has_bg=true bg=spine children=[],
-      ui.Column spacing=6 pad=10 flex=1 children=[
-        ui.Spacer flex=1,
-        ui.WrapLabel text=title size=12 bold=true fg=(ui.rgb 248 242 232),
-        ui.Label text=author size=10 fg=(ui.rgb 215 204 190) height=14,
-        ui.Spacer flex=1
-      ]
+def _cover_widget title:String author:String hue:i64 w:i64 h:i64 action:String="" artwork:String="" -> El
+  if not artwork.is_empty
+    return ui.Image path=artwork width=w height=h radius=6 fill_mode="crop" action=action
+  ink = hue.ui_theme.cover_text
+  rule = ui.rgba ink.r ink.g ink.b 128
+  inset = if w < 100 then 6 else 14
+  gap = if w < 100 then 4 else 10
+  copy_width = w - inset * 2
+  mut title_label = ui.WrapLabel text=title size=(if w < 100 then 10 else 16) font_weight=600 bold=true fg=ink width=copy_width
+  title_label.font_family = "serif"
+  title_label.align = 1
+  title_label.action = action
+  ui.Rectangle width=w height=h radius=6 clip=true bg=(hue.ui_theme.cover_bg) has_gradient=true bg_end=(hue.ui_theme.cover_end) action=action children=[
+    ui.Column width=w height=h pad=inset spacing=gap children=[
+      ui.Spacer flex=1,
+      ui.Box width=copy_width height=1 children=[ui.Rectangle width=(copy_width * 4 / 10) height=1 bg=rule anchor_hcenter="parent.horizontalCenter"],
+      title_label,
+      ui.Box width=copy_width height=1 children=[ui.Rectangle width=(copy_width * 4 / 10) height=1 bg=rule anchor_hcenter="parent.horizontalCenter"],
+      ui.Spacer flex=1
     ]
   ]
 
@@ -244,22 +261,8 @@ def _chip_btn text:String active:bool action:String="" th:DuetTheme alt_bg:Color
   ui.Button text=text height=28 pad=12 radius=14 size=12 font_weight=500 bold=false has_bg=true bg=alt_bg has_fg=true fg=th.fg has_border=true border=th.border action=action
 
 ## Cloth-bound hardcover book rendered inside the wooden bookcase (matches Duet's `.bookcase` shelf).
-def _shelf_book_cover w:models.WorkSummary cover_w:i64 -> El
-  bg = ui_theme.cover_bg w.cover_hue
-  spine = ui_theme.cover_spine w.cover_hue
-  rule_c = ui.rgba 248 242 232 130
-  ui.Card pad=0 spacing=0 width=cover_w height=204 radius=6 bg=bg border=spine action="work:${w.id}" children=[
-    ui.Row spacing=0 pad=0 height=204 flex=1 children=[
-      ui.Column spacing=0 pad=0 width=9 height=204 has_bg=true bg=spine children=[],
-      ui.Column spacing=8 pad=12 flex=1 children=[
-        ui.Spacer flex=1,
-        ui.Row spacing=0 pad=0 height=1 has_bg=true bg=rule_c children=[],
-        ui.WrapLabel text=w.title size=13 font_weight=600 bold=true fg=(ui.rgb 248 242 232),
-        ui.Row spacing=0 pad=0 height=1 has_bg=true bg=rule_c children=[],
-        ui.Spacer flex=1
-      ]
-    ]
-  ]
+def _shelf_book_cover w:models.WorkSummary cover_w:i64 artwork:String="" -> El
+  _cover_widget w.title w.author w.cover_hue cover_w (cover_w * 3 / 2) "work:${w.id}" artwork
 
 def _badge_row w:models.WorkSummary th:DuetTheme -> El
   mut pills: Array[El] = []
@@ -273,7 +276,7 @@ def _badge_row w:models.WorkSummary th:DuetTheme -> El
     pills.push (ui.Button text="AI cast" height=20 pad=7 radius=10 size=10 has_bg=true bg=th.ai_bg has_fg=true fg=th.ai_fg action="work:${w.id}")
   ui.Row spacing=4 pad=0 height=22 children=pills
 
-def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 -> El
+def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 artwork:String="" -> El
   mut byline = w.author
   if w.year > 0
     if not byline.is_empty
@@ -281,7 +284,7 @@ def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 -> El
     else
       byline = "${w.year}"
   mut kids: Array[El] = [
-    _cover_widget w.title w.author w.cover_hue (card_w - 20) 170 "work:${w.id}",
+    _cover_widget w.title w.author w.cover_hue (card_w - 20) ((card_w - 20) * 3 / 2) "work:${w.id}" artwork,
     ui.Label text=w.title size=13 bold=true fg=th.fg height=20 action="work:${w.id}",
     ui.Label text=byline size=11 fg=th.fg_muted height=16 action="work:${w.id}",
     _badge_row w th
@@ -300,9 +303,9 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
   mut search_w: i64 = 240
   if content_w < 740
     search_w = 180
-  items.push (ui.Row spacing=10 pad=0 height=44 children=[
+  items.push (ui.Row spacing=10 pad=0 height=58 children=[
     ui.Column spacing=2 flex=1 children=[
-      ui.Label text="Library" size=22 bold=true fg=th.fg height=26,
+      ui.Label text="Library" size=32 font_family="serif" font_weight=600 fg=th.fg height=38,
       ui.Label text=count_txt size=12 fg=th.fg_muted height=16
     ],
     ui.TextField text=app.lib_search placeholder="Filter title, author, series..." focused=(app.focus_field == "lib_search") width=search_w action="focus:lib_search",
@@ -334,7 +337,7 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
         break
       cont_cards.push (ui.Card pad=12 spacing=10 width=cont_w radius=14 bg=th.card_bg border=th.border action="read:${rw.id}" children=[
         ui.Row spacing=12 pad=0 children=[
-          _cover_widget rw.title rw.author rw.cover_hue 68 94 "read:${rw.id}",
+          _cover_widget rw.title rw.author rw.cover_hue 68 94 "read:${rw.id}" (app.cover_path rw.id),
           ui.Column spacing=5 flex=1 children=[
             ui.Label text=rw.title size=14 bold=true fg=th.fg height=20 action="read:${rw.id}",
             ui.Label text=rw.author size=11 fg=th.fg_muted height=16,
@@ -394,7 +397,7 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
         pct_txt = "${w.progress_pct}%"
       items.push (ui.Card pad=10 spacing=10 radius=12 bg=th.card_bg border=th.border action="work:${w.id}" children=[
         ui.Row spacing=12 pad=0 height=60 children=[
-          _cover_widget w.title w.author w.cover_hue 42 58 "work:${w.id}",
+          _cover_widget w.title w.author w.cover_hue 42 58 "work:${w.id}" (app.cover_path w.id),
           ui.Column spacing=3 flex=1 children=[
             ui.Label text=w.title size=14 bold=true fg=th.fg height=20 action="work:${w.id}",
             ui.Label text=w.author size=12 fg=th.fg_muted height=16,
@@ -421,7 +424,7 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
       mut row_books: Array[El] = []
       mut c: i64 = 0
       while c < cols and idx < filtered.length
-        row_books.push (_shelf_book_cover filtered[idx] book_w)
+        row_books.push (_shelf_book_cover filtered[idx] book_w (app.cover_path filtered[idx].id))
         c += 1
         idx += 1
       shelf_rows.push (ui.Row spacing=18 pad=6 children=row_books)
@@ -439,7 +442,7 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
       mut row_cards: Array[El] = []
       mut c: i64 = 0
       while c < cols and idx < filtered.length
-        row_cards.push (_book_card filtered[idx] th card_w)
+        row_cards.push (_book_card filtered[idx] th card_w (app.cover_path filtered[idx].id))
         c += 1
         idx += 1
       items.push (ui.Row spacing=14 pad=0 children=row_cards)
@@ -470,7 +473,7 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
 
   items.push (ui.Card pad=18 spacing=14 radius=16 bg=th.card_bg border=th.border children=[
     ui.Row spacing=20 pad=0 children=[
-      _cover_widget s.title s.author s.cover_hue 150 220 "read:${s.id}",
+      _cover_widget s.title s.author s.cover_hue 150 220 "read:${s.id}" (app.cover_path s.id),
       ui.Column spacing=8 flex=1 children=[
         ui.Label text=s.title size=22 bold=true fg=th.fg height=28,
         ui.Label text=meta size=13 fg=th.fg_muted height=18,
@@ -577,7 +580,7 @@ def _reader_view app:DuetApp th:DuetTheme -> Array[El]
       cur_sent = sents[0]
     items.push (ui.Card pad=24 spacing=14 radius=16 bg=th.card_bg border=th.border children=[
       ui.Row spacing=20 pad=0 children=[
-        _cover_widget s.title s.author s.cover_hue 140 205 "work:${s.id}",
+        _cover_widget s.title s.author s.cover_hue 140 205 "work:${s.id}" (app.cover_path s.id),
         ui.Column spacing=8 flex=1 children=[
           ui.Label text=s.title size=20 bold=true fg=th.fg height=26,
           ui.Label text="${s.author} · $ch_title" size=13 fg=th.fg_muted height=18,
@@ -1252,6 +1255,7 @@ def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
 
 def _refresh_works inout app:DuetApp -> ()
   app.works = db.list_works app.dbh
+  app.cover_paths = cover_paths_for app.dbh
   app.jobs = db.list_jobs app.dbh
   app.downloads = db.list_downloads app.dbh
   app.shows = db.list_shows app.dbh
