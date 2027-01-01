@@ -16,61 +16,64 @@ import string
 import ui
 import ui_assets
 import ui_theme
+import voice_service
 from ui_theme import DuetTheme
 
-struct DuetApp
-  dbh: sqlite.Db
-  resources: ui_assets.Resources
-  settings: models.DuetSettings
-  works: Array[models.WorkSummary]
-  cover_paths: Dict[i64, String]
-  selected_work: models.WorkDetail
-  jobs: Array[models.JobItem]
-  downloads: Array[models.DownloadItem]
-  shows: Array[models.PodcastShow]
-  episodes: Array[models.PodcastEpisode]
-  briefing: Array[models.BriefingSegment]
-  search_hits: Array[models.SearchHit]
-  view: String              ## "library" | "work" | "reader" | "discover" | "podcasts" | "briefing" | "jobs" | "settings"
-  lib_filter: String        ## "all" | "ebooks" | "audiobooks" | "sync"
-  lib_layout: String        ## "shelf" | "grid" | "list"
-  lib_search: String
-  discover_query: String
-  new_folder_text: String
-  new_feed_text: String
-  ask_text: String
-  ask_answer: String
-  focus_field: String       ## "" | "lib_search" | "discover_query" | "new_folder" | "new_feed" | "ask_text"
-  reader_chapter: i64
-  reader_sentence: i64
-  reader_page: i64
-  turn_started: i64
-  turn_backward: bool
-  jobs_hidden: bool
-  downloads_hidden: bool
-  jobs_compact: bool
-  downloads_compact: bool
-  sidebar_hidden: bool
-  reader_mode: String       ## "read" | "read-audiobook" | "read-cast" | "listen"
-  audio_playing: bool
-  audio_secs: i64
-  audio_rate_x100: i64      ## 100 = 1.0x, 125 = 1.25x, 150 = 1.5x
-  audio_eng: media_port.Output
-  active_ep_id: i64
-  active_show_filter: i64
-  active_briefing_seg: i64
-  briefing_secs: i64
-  audio_tick_accum: i64
-  menu_mode: String         ## "" | "display" | "overflow" | "chapters"
-  show_ask: bool
-  show_edit_work: bool
-  edit_title_text: String
-  edit_author_text: String
-  setup_step: i64
-  toast_msg: String
-  should_quit: bool
+pub struct DuetApp
+  pub voices: voice_service.Controls
+  pub confirm_voice_install: bool
+  pub dbh: sqlite.Db
+  pub resources: ui_assets.Resources
+  pub settings: models.DuetSettings
+  pub works: Array[models.WorkSummary]
+  pub cover_paths: Dict[i64, String]
+  pub selected_work: models.WorkDetail
+  pub jobs: Array[models.JobItem]
+  pub downloads: Array[models.DownloadItem]
+  pub shows: Array[models.PodcastShow]
+  pub episodes: Array[models.PodcastEpisode]
+  pub briefing: Array[models.BriefingSegment]
+  pub search_hits: Array[models.SearchHit]
+  pub view: String              ## "library" | "work" | "reader" | "discover" | "podcasts" | "briefing" | "jobs" | "settings"
+  pub lib_filter: String        ## "all" | "ebooks" | "audiobooks" | "sync"
+  pub lib_layout: String        ## "shelf" | "grid" | "list"
+  pub lib_search: String
+  pub discover_query: String
+  pub new_folder_text: String
+  pub new_feed_text: String
+  pub ask_text: String
+  pub ask_answer: String
+  pub focus_field: String       ## "" | "lib_search" | "discover_query" | "new_folder" | "new_feed" | "ask_text"
+  pub reader_chapter: i64
+  pub reader_sentence: i64
+  pub reader_page: i64
+  pub turn_started: i64
+  pub turn_backward: bool
+  pub jobs_hidden: bool
+  pub downloads_hidden: bool
+  pub jobs_compact: bool
+  pub downloads_compact: bool
+  pub sidebar_hidden: bool
+  pub reader_mode: String       ## "read" | "read-audiobook" | "read-cast" | "listen"
+  pub audio_playing: bool
+  pub audio_secs: i64
+  pub audio_rate_x100: i64      ## 100 = 1.0x, 125 = 1.25x, 150 = 1.5x
+  pub audio_eng: media_port.Output
+  pub active_ep_id: i64
+  pub active_show_filter: i64
+  pub active_briefing_seg: i64
+  pub briefing_secs: i64
+  pub audio_tick_accum: i64
+  pub menu_mode: String         ## "" | "display" | "overflow" | "chapters"
+  pub show_ask: bool
+  pub show_edit_work: bool
+  pub edit_title_text: String
+  pub edit_author_text: String
+  pub setup_step: i64
+  pub toast_msg: String
+  pub should_quit: bool
 
-def app_new data_dir:String -> DuetApp
+pub def app_new data_dir:String -> DuetApp
   dbh = db.open_db data_dir
   db.seed_starter_library dbh
   settings = db.load_settings dbh
@@ -86,6 +89,8 @@ def app_new data_dir:String -> DuetApp
   episodes = db.list_episodes dbh
   briefing = library.load_briefing_segments dbh
   DuetApp {
+    voices: voice_service.load data_dir,
+    confirm_voice_install: false,
     dbh: dbh,
     resources: (ui_assets.prepare data_dir).unwrap,
     settings: settings,
@@ -139,7 +144,7 @@ def app_new data_dir:String -> DuetApp
   }
 
 ## Read artwork once while preparing app state; rendering never queries disk.
-def cover_paths_for dbh:sqlite.Db -> Dict[i64, String]
+pub def cover_paths_for dbh:sqlite.Db -> Dict[i64, String]
   mut paths: Dict[i64, String] = Dict {}
   if not dbh.sqlite.is_open
     return paths
@@ -156,12 +161,12 @@ def cover_paths_for dbh:sqlite.Db -> Dict[i64, String]
         paths[id] = row[1]
   paths
 
-def cover_path app:DuetApp id:i64 -> String
+pub def cover_path app:DuetApp id:i64 -> String
   if app.cover_paths.contains id
     return app.cover_paths[id]
   ""
 
-def _filtered_works app:DuetApp -> Array[WorkSummary]
+pub def _filtered_works app:DuetApp -> Array[WorkSummary]
   q = models.to_lower app.lib_search.trim
   mut out: Array[WorkSummary] = []
   for w in app.works
@@ -182,7 +187,7 @@ def _filtered_works app:DuetApp -> Array[WorkSummary]
       out.push w
   out
 
-def _nav_tab app:DuetApp th:DuetTheme key:String label:String icon_name:String badge:String="" -> El
+pub def _nav_tab app:DuetApp th:DuetTheme key:String label:String icon_name:String badge:String="" -> El
   active = app.view == key or (key == "library" and app.view == "work") or (key == "settings" and app.view == "setup")
   mut bg = th.sidebar_bg
   mut fg = th.fg_muted
@@ -201,7 +206,7 @@ def _nav_tab app:DuetApp th:DuetTheme key:String label:String icon_name:String b
     row_children.push (ui.Button text=badge height=20 pad=7 radius=10 size=11 bold=true has_bg=true bg=th.accent has_fg=true fg=th.accent_fg action="nav:$key")
   ui.Row spacing=10 pad=9 height=40 radius=11 has_bg=true bg=bg has_border=active border=th.border action="nav:$key" children=row_children
 
-def _sidebar app:DuetApp th:DuetTheme -> El
+pub def _sidebar app:DuetApp th:DuetTheme -> El
   mut active_dl: i64 = 0
   for d in app.downloads
     if d.state == "downloading"
@@ -243,7 +248,7 @@ def _sidebar app:DuetApp th:DuetTheme -> El
     ui.Button text=theme_lbl height=28 pad=10 radius=14 size=11 font_weight=500 bold=false has_bg=true bg=th.card_bg has_fg=true fg=th.fg_muted has_border=true border=th.border action="action:toggle_theme"
   ]
 
-def _cover_widget title:String author:String hue:i64 w:i64 h:i64 action:String="" artwork:String="" -> El
+pub def _cover_widget title:String author:String hue:i64 w:i64 h:i64 action:String="" artwork:String="" -> El
   if not artwork.is_empty
     return ui.Image path=artwork width=w height=h radius=6 fill_mode="crop" action=action
   ink = hue.ui_theme.cover_text
@@ -265,10 +270,10 @@ def _cover_widget title:String author:String hue:i64 w:i64 h:i64 action:String="
     ]
   ]
 
-def _pri_btn text:String height:i64=30 pad:i64=14 radius:i64=15 size:i64=12 action:String="" th:DuetTheme -> El
+pub def _pri_btn text:String height:i64=30 pad:i64=14 radius:i64=15 size:i64=12 action:String="" th:DuetTheme -> El
   ui.Button text=text height=height pad=pad radius=radius size=size font_weight=600 bold=true has_bg=true bg=th.accent has_fg=true fg=th.accent_fg action=action
 
-def _chip_btn text:String active:bool action:String="" th:DuetTheme alt_bg:Color=(ui.rgb 44 38 32) -> El
+pub def _chip_btn text:String active:bool action:String="" th:DuetTheme alt_bg:Color=(ui.rgb 44 38 32) -> El
   if active
     mut pill_bg = th.fg
     mut pill_fg = th.card_bg
@@ -278,7 +283,7 @@ def _chip_btn text:String active:bool action:String="" th:DuetTheme alt_bg:Color
     return ui.Button text=text height=28 pad=12 radius=14 size=12 font_weight=600 bold=true has_bg=true bg=pill_bg has_fg=true fg=pill_fg action=action
   ui.Button text=text height=28 pad=12 radius=14 size=12 font_weight=500 bold=false has_bg=true bg=alt_bg has_fg=true fg=th.fg has_border=true border=th.border action=action
 
-def _progress value:i64 height:i64 th:DuetTheme -> El
+pub def _progress value:i64 height:i64 th:DuetTheme -> El
   mut element = ui.Progress value=value height=height
   element.has_fg = true
   element.fg = th.accent
@@ -287,10 +292,10 @@ def _progress value:i64 height:i64 th:DuetTheme -> El
   element
 
 ## Cloth-bound hardcover book rendered inside the wooden bookcase (matches Duet's `.bookcase` shelf).
-def _shelf_book_cover w:models.WorkSummary cover_w:i64 artwork:String="" -> El
+pub def _shelf_book_cover w:models.WorkSummary cover_w:i64 artwork:String="" -> El
   _cover_widget w.title w.author w.cover_hue cover_w (cover_w * 3 / 2) "work:${w.id}" artwork
 
-def _badge_row w:models.WorkSummary th:DuetTheme -> El
+pub def _badge_row w:models.WorkSummary th:DuetTheme -> El
   mut pills: Array[El] = []
   if w.has_ebook
     pills.push (ui.Button text="Ebook" height=20 pad=7 radius=10 size=10 has_bg=true bg=th.accent_soft has_fg=true fg=th.accent action="work:${w.id}")
@@ -302,7 +307,7 @@ def _badge_row w:models.WorkSummary th:DuetTheme -> El
     pills.push (ui.Button text="AI cast" height=20 pad=7 radius=10 size=10 has_bg=true bg=th.ai_bg has_fg=true fg=th.ai_fg action="work:${w.id}")
   ui.Row spacing=4 pad=0 height=22 children=pills
 
-def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 artwork:String="" -> El
+pub def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 artwork:String="" -> El
   mut byline = w.author
   if w.year > 0
     if not byline.is_empty
@@ -319,7 +324,7 @@ def _book_card w:models.WorkSummary th:DuetTheme card_w:i64 artwork:String="" ->
     kids.push (_progress w.progress_pct 5 th)
   ui.Card pad=10 spacing=6 width=card_w radius=14 bg=th.card_bg border=th.border action="work:${w.id}" children=kids
 
-def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
+pub def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
   mut items: Array[El] = []
   filtered = _filtered_works app
   mut count_txt = "${app.works.length} books"
@@ -490,7 +495,7 @@ def _library_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
       items.push (ui.Row spacing=14 pad=0 children=row_cards)
   items
 
-def _work_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _work_view app:DuetApp th:DuetTheme -> Array[El]
   w = app.selected_work
   s = w.summary
   mut items: Array[El] = []
@@ -571,7 +576,7 @@ def _work_view app:DuetApp th:DuetTheme -> Array[El]
       ])
   items
 
-def _reader_page app:DuetApp page:reader_layout.Page title:String number:i64 width:i64 height:i64 paper:Color ink:Color highlight:Color -> El
+pub def _reader_page app:DuetApp page:reader_layout.Page title:String number:i64 width:i64 height:i64 paper:Color ink:Color highlight:Color -> El
   size = app.settings.reader_font_size
   mut words: Array[El] = []
   for word in page.words
@@ -593,13 +598,26 @@ def _reader_page app:DuetApp page:reader_layout.Page title:String number:i64 wid
 
 ## Native and web hosts use this same frame deadline. Stop asking the host
 ## for frames when the fold reaches the far edge or the reader is closed.
-def frame_delay app:DuetApp -> i64
+pub def frame_delay app:DuetApp -> i64
   if app.view == "reader" and app.turn_started > 0 and app.settings.reader_page_curl and not app.settings.eink_mode
     if os.monotonic_ms - app.turn_started < 280
       return 16
+  if not app.voices.busy.is_empty
+    return if app.voices.busy == "install" then 1500 else 250
   0
 
-def _reader_view app:DuetApp th:DuetTheme content_w:i64 win_h:i64 -> Array[El]
+pub def poll_service inout app:DuetApp -> bool
+  op = app.voices.busy
+  if not (voice_service.poll app.voices)
+    return false
+  if (op == "start" or op == "install") and app.voices.status.installed
+    app.settings.tts_endpoint = "http://127.0.0.1:8880/v1/audio/speech"
+    db.save_settings app.dbh app.settings
+    if op == "install" and app.voices.auto_start
+      voice_service.request app.voices "start"
+  true
+
+pub def _reader_view app:DuetApp th:DuetTheme content_w:i64 win_h:i64 -> Array[El]
   w = app.selected_work
   s = w.summary
   chapters = library.chapter_titles_for w
@@ -700,7 +718,7 @@ def _reader_view app:DuetApp th:DuetTheme content_w:i64 win_h:i64 -> Array[El]
     if columns == 2 then ui.Rectangle width=32 height=book_h pos_x=page_w bg=(ui.rgba 0 0 0 35) has_gradient=true bg_end=(ui.rgba 0 0 0 1) grad_vertical=false else ui.Box width=0 height=0
   ]
   elapsed = os.monotonic_ms - app.turn_started
-  if app.frame_delay > 0 and elapsed >= 0
+  if app.frame_delay == 16 and elapsed >= 0
     ## Reveal the target text under a turning sheet. The edge accelerates
     ## toward the gutter, then narrows as the leaf settles on its reverse.
     distance = (book_w * elapsed) / 280
@@ -715,7 +733,7 @@ def _reader_view app:DuetApp th:DuetTheme content_w:i64 win_h:i64 -> Array[El]
   items.push (ui.Box width=book_w height=book_h radius=8 clip=true children=spread)
   items
 
-def _reader_player_dock app:DuetApp th:DuetTheme -> El
+pub def _reader_player_dock app:DuetApp th:DuetTheme -> El
   w = app.selected_work
   raw_text = library.chapter_text_for w app.reader_chapter
   sents = models.split_sentences raw_text
@@ -753,15 +771,15 @@ def _reader_player_dock app:DuetApp th:DuetTheme -> El
     ]
   ]
 
-def _src_chip label:String active:bool action:String th:DuetTheme -> El
+pub def _src_chip label:String active:bool action:String th:DuetTheme -> El
   if active
     return ui.Button text="✓ $label" height=24 pad=10 radius=12 size=11 bold=true has_bg=true bg=th.good_soft has_fg=true fg=th.good action=action
   ui.Button text=label height=24 pad=10 radius=12 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg_muted action=action
 
-def _discover_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _discover_view app:DuetApp th:DuetTheme -> Array[El]
   mut items: Array[El] = []
   items.push (ui.Column spacing=2 children=[
-    ui.Label text="Discover" size=22 bold=true fg=th.fg height=26,
+    ui.Label text="Discover" size=26 font_family="DejaVu Serif" font_weight=700 bold=true fg=th.fg height=32,
     ui.Label text="Search free public-domain libraries and your configured indexers" size=12 fg=th.fg_muted height=18
   ])
   items.push (ui.Row spacing=8 height=38 children=[
@@ -809,7 +827,7 @@ def _discover_view app:DuetApp th:DuetTheme -> Array[El]
     ])
   items
 
-def _podcasts_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
+pub def _podcasts_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
   mut items: Array[El] = []
   mut feed_w: i64 = 240
   if content_w < 740
@@ -904,13 +922,13 @@ def _podcasts_view app:DuetApp th:DuetTheme content_w:i64 -> Array[El]
     ])
   items
 
-def _briefing_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _briefing_view app:DuetApp th:DuetTheme -> Array[El]
   def_host = podcast_port.default_host
   cat_cnt = podcast_port.catalog_entries.length
   mut items: Array[El] = []
   items.push (ui.Row spacing=10 height=40 children=[
     ui.Column spacing=2 flex=1 children=[
-      ui.Label text="Daily Briefing" size=22 font_weight=700 bold=true fg=th.fg height=26,
+      ui.Label text="Daily briefing" size=26 font_family="DejaVu Serif" font_weight=700 bold=true fg=th.fg height=32,
       ui.Label text="Today's AI-hosted podcast from $cat_cnt curated feeds — Host ${def_host.name}" size=12 fg=th.fg_muted height=16
     ],
     _pri_btn "Regenerate Today's Briefing" 32 14 16 12 "action:gen_briefing" th
@@ -961,7 +979,7 @@ def _briefing_view app:DuetApp th:DuetTheme -> Array[El]
 
 ## Floating progress windows use the same queue records as the Jobs screen.
 ## Keep the stack above the player and out of narrow single-column layouts.
-def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64 title:String compact:bool fold:String close:String entries:Array[El] -> i64
+pub def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64 title:String compact:bool fold:String close:String entries:Array[El] -> i64
   if entries.is_empty
     return bottom
   height = if compact then 50 else 50 + entries.length * 68
@@ -981,7 +999,7 @@ def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64 tit
   ])
   bottom - height - 10
 
-def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:i64 win_h:i64 -> ()
+pub def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:i64 win_h:i64 -> ()
   mut bottom = win_h - 18
   if app.view == "reader"
     bottom -= 110
@@ -1020,11 +1038,11 @@ def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:i64 
         ])
     _ = _activity_panel layers th (win_w - 18) bottom "Working on $count" app.jobs_compact "drawer:fold_jobs" "drawer:jobs" running
 
-def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
   mut items: Array[El] = []
   items.push (ui.Row spacing=10 height=40 children=[
     ui.Column spacing=2 flex=1 children=[
-      ui.Label text="Jobs & Downloads" size=22 bold=true fg=th.fg height=26,
+      ui.Label text="Jobs" size=26 font_family="DejaVu Serif" font_weight=700 bold=true fg=th.fg height=32,
       ui.Label text="Audio-text alignment, full-cast voice synthesis, EPUB conversion and downloads" size=12 fg=th.fg_muted height=16
     ],
     ui.Button text="Clear Completed" height=30 pad=12 radius=15 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="action:clear_jobs"
@@ -1067,12 +1085,64 @@ def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
     ])
   items
 
-def _settings_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _component_state title:String present:bool th:DuetTheme -> El
+  ui.Row spacing=8 height=22 children=[
+    ui.Rectangle width=9 height=9 radius=5 bg=(if present then th.good else th.fg_muted),
+    ui.Label text=title size=12 fg=th.fg flex=1 height=18,
+    ui.Label text=(if present then "Ready" else "Missing") size=11 width=78 align=2 fg=(if present then th.good else th.fg_muted) height=18
+  ]
+
+pub def _voices_panel app:DuetApp th:DuetTheme -> El
+  v = app.voices
+  state = v.status
+  idle = if v.idle_minutes == 0 then "Never" else "After ${v.idle_minutes} minutes"
+  mut rows: Array[El] = [
+    ui.Row spacing=8 height=30 children=[
+      ui.Label text="Voices" font_family="DejaVu Serif" size=19 font_weight=700 bold=true fg=th.fg height=26 flex=1,
+      ui.Button text="Refresh" height=26 pad=12 radius=13 size=11 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="voices:status"
+    ],
+    ui.WrapLabel text="Fish Audio S2-Pro voices the dialogue. Qwen3-TTS designs a voice for each character." size=13 fg=th.fg_muted,
+    ui.Label text="Graphics card    ${state.gpu}" size=13 font_weight=600 fg=th.fg height=20,
+    _component_state "Fish Speech audio engine" state.fish th,
+    _component_state "S2-Pro acting model" state.weights th,
+    _component_state "Duet speech workers" state.workers th,
+    _component_state "Qwen3-TTS voice design and base models" state.casting th
+  ]
+  if not v.busy.is_empty
+    status = if v.busy == "install" then "Installing voice engines and weights. See the Duet host log for progress." else if v.busy == "start" then "Starting voice server…" else if v.busy == "stop" then "Stopping voice server…" else "Checking voice server…"
+    rows.push (ui.WrapLabel text=status size=13 fg=th.accent)
+  elif app.confirm_voice_install
+    rows.push (ui.WrapLabel text="The installer will download several gigabytes of GPU libraries and voice models to the Duet host." size=13 fg=th.fg)
+    rows.push (ui.Row spacing=10 height=32 children=[
+      _pri_btn "Download and install" 32 16 16 12 "voices:confirm" th,
+      ui.Button text="Cancel" height=32 pad=12 radius=16 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="voices:cancel"
+    ])
+  else
+    mut buttons: Array[El] = []
+    if state.live
+      buttons.push (_pri_btn "Stop voice server" 32 15 16 12 "voices:stop" th)
+    elif state.installed
+      buttons.push (_pri_btn "Start voice server" 32 15 16 12 "voices:start" th)
+    else
+      buttons.push (_pri_btn "Install voices" 32 15 16 12 "voices:install" th)
+    buttons.push (ui.Label text=(if state.live then "Running on localhost:8880" else "Server stopped") size=12 fg=(if state.live then th.good else th.fg_muted) flex=1 height=20)
+    rows.push (ui.Row spacing=10 height=34 children=buttons)
+  if not state.message.is_empty
+    rows.push (ui.WrapLabel text=state.message size=12 fg=th.fg)
+  rows.push (ui.Switch label="Start the voice server with Duet" checked=v.auto_start width=360 action="voices:auto")
+  rows.push (ui.Row spacing=10 height=32 children=[
+    ui.Label text="Free the graphics card when idle" size=12 fg=th.fg height=20 width=217,
+    ui.Button text="$idle  ▾" height=28 pad=12 radius=14 size=12 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="voices:idle"
+  ])
+  rows.push (ui.WrapLabel text="The server unloads idle models to free GPU memory. It reloads them when you resume listening." size=12 fg=th.fg_muted)
+  ui.Card pad=18 spacing=8 radius=16 bg=th.card_bg border=th.border children=rows
+
+pub def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   s = app.settings
   mut items: Array[El] = []
   items.push (ui.Row spacing=10 height=40 children=[
     ui.Column spacing=2 flex=1 children=[
-      ui.Label text="Settings" size=22 font_weight=700 bold=true fg=th.fg height=26,
+      ui.Label text="Settings" size=26 font_family="DejaVu Serif" font_weight=700 bold=true fg=th.fg height=32,
       ui.Label text="Library folders, sources, downloads, AI endpoints and reading preferences" size=12 fg=th.fg_muted height=16
     ],
     ui.Button text="Setup Wizard" height=32 pad=14 radius=16 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="nav:setup",
@@ -1080,6 +1150,7 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   ])
 
   ## Library folders
+  items.push (_voices_panel app th)
   mut dir_rows: Array[El] = [
     ui.Label text="Library Folders" size=15 bold=true fg=th.fg height=22
   ]
@@ -1160,9 +1231,9 @@ def _settings_view app:DuetApp th:DuetTheme -> Array[El]
   items
 
 ## 5-step Setup Wizard ("Get started") ported 1:1 from crates/web/src/setup.rs.
-def _setup_view app:DuetApp th:DuetTheme -> Array[El]
+pub def _setup_view app:DuetApp th:DuetTheme -> Array[El]
   steps = setup_port.setup_steps
-  gpu = setup_port.detect_gpu
+  gpu = app.voices.status.gpu
   mut step_btns: Array[El] = []
   for st in steps
     is_cur = st.index == app.setup_step
@@ -1210,8 +1281,8 @@ def _setup_view app:DuetApp th:DuetTheme -> Array[El]
     ]
   elif app.setup_step == 2
     mut gpu_txt = "CPU / No discrete GPU detected in /sys/class/drm"
-    if gpu.found
-      gpu_txt = "Detected hardware: ${gpu.label}"
+    if not gpu.is_empty
+      gpu_txt = "Detected hardware: $gpu"
     body_kids = [
       ui.Label text="Chat model" size=20 font_weight=700 bold=true fg=th.fg height=28,
       ui.WrapLabel text="Connect an Ollama or OpenAI-compatible server for spoiler-free Q&A and full-cast voice direction." size=14 fg=th.fg,
@@ -1225,7 +1296,7 @@ def _setup_view app:DuetApp th:DuetTheme -> Array[El]
     ]
   elif app.setup_step == 3
     body_kids = [
-      ui.Label text="Voices" size=20 font_weight=700 bold=true fg=th.fg height=28,
+      _voices_panel app th,
       ui.WrapLabel text="Character voices and speech recognition use your local TTS endpoint (${app.settings.tts_endpoint}) and Whisper/Fish Speech workers." size=14 fg=th.fg,
       ui.Row spacing=8 height=36 children=[
         ui.Button text="Back" height=32 pad=14 radius=16 size=12 has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="setup:step:2",
@@ -1252,13 +1323,13 @@ def _setup_view app:DuetApp th:DuetTheme -> Array[El]
     ]
   ]
 
-def _glass_item text:String action:String th:DuetTheme checked:bool=false -> El
+pub def _glass_item text:String action:String th:DuetTheme checked:bool=false -> El
   mut lbl = "  $text"
   if checked
     lbl = "✓ $text"
   ui.Button text=lbl height=28 pad=10 radius=7 size=12 bold=checked has_bg=true bg=(ui.rgba 0 0 0 0) has_fg=true fg=(ui.rgb 244 238 230) action=action
 
-def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
+pub def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
   mut extra: Array[El] = []
   if app.menu_mode == "display"
     extra.push (ui.Menu x=(win_w - 280) y=44 width=220 dismiss_action="menu:close" children=[
@@ -1329,14 +1400,14 @@ def _popup_overlay app:DuetApp win_w:i64 th:DuetTheme -> Array[El]
     ])
   extra
 
-def _chrome_buttons th:DuetTheme -> El
+pub def _chrome_buttons th:DuetTheme -> El
   ui.Row spacing=6 pad=0 width=84 height=26 children=[
     ui.Button text="—" width=24 height=24 pad=0 radius=12 size=11 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:minimize",
     ui.Button text="□" width=24 height=24 pad=0 radius=12 size=11 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:maximize",
     ui.Button text="×" width=24 height=24 pad=0 radius=12 size=13 bold=true has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action="window:close"
   ]
 
-def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> ()
+pub def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> ()
   th = ui_theme.for_mode app.settings.dark_ui
   base_theme = ui_theme.ui_theme_for app.settings.dark_ui
   content_w = if app.sidebar_hidden then win_w else win_w - 216
@@ -1417,12 +1488,12 @@ def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -
   root = ui.Column spacing=0 pad=0 flex=1 has_bg=true bg=th.window_bg children=root_kids
   ui.build_into tree root base_theme win_w win_h
 
-def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
+pub def render app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -> UiTree
   mut tree = ui.ui_tree_new_pooled ui.hearth_dark
   render_into tree app win_w win_h scroll_y
   tree
 
-def _refresh_works inout app:DuetApp -> ()
+pub def _refresh_works inout app:DuetApp -> ()
   app.works = db.list_works app.dbh
   app.cover_paths = cover_paths_for app.dbh
   app.jobs = db.list_jobs app.dbh
@@ -1430,14 +1501,14 @@ def _refresh_works inout app:DuetApp -> ()
   app.shows = db.list_shows app.dbh
   app.episodes = db.list_episodes app.dbh
 
-def _open_work inout app:DuetApp wid:i64 -> ()
+pub def _open_work inout app:DuetApp wid:i64 -> ()
   app.selected_work = db.get_work_detail app.dbh wid
   app.reader_chapter = app.selected_work.position.chapter
   app.reader_page = -1
   app.reader_sentence = app.selected_work.position.sentence
   app.audio_secs = app.selected_work.position.seconds
 
-def _compute_progress_pct app:DuetApp -> i64
+pub def _compute_progress_pct app:DuetApp -> i64
   chs = library.chapter_titles_for app.selected_work
   mut ch_cnt = chs.length
   if ch_cnt <= 0
@@ -1457,7 +1528,7 @@ def _compute_progress_pct app:DuetApp -> i64
     pct = 100
   pct
 
-def _save_reader_pos inout app:DuetApp -> ()
+pub def _save_reader_pos inout app:DuetApp -> ()
   wid = app.selected_work.summary.id
   if wid <= 0
     return ()
@@ -1474,7 +1545,7 @@ def _save_reader_pos inout app:DuetApp -> ()
   app.selected_work.summary.progress_pct = pct
   app.works = db.list_works app.dbh
 
-def _reader_total_secs app:DuetApp -> i64
+pub def _reader_total_secs app:DuetApp -> i64
   mut ch_max: i64 = 0
   mut any_max: i64 = 0
   for sp in app.selected_work.sync_spans
@@ -1488,7 +1559,7 @@ def _reader_total_secs app:DuetApp -> i64
     return any_max
   90
 
-def _audio_path_for_work work:models.WorkDetail -> String
+pub def _audio_path_for_work work:models.WorkDetail -> String
   for a in work.assets
     if a.kind == "audiobook" and (not (a.path.starts_with "starter://"))
       if not a.tracks.is_empty
@@ -1499,7 +1570,7 @@ def _audio_path_for_work work:models.WorkDetail -> String
         return a.path
   ""
 
-def _sync_audio_engine inout app:DuetApp -> ()
+pub def _sync_audio_engine inout app:DuetApp -> ()
   if not app.audio_playing
     media_port.stop app.audio_eng
     return ()
@@ -1508,7 +1579,7 @@ def _sync_audio_engine inout app:DuetApp -> ()
     if not ap.is_empty
       _ = media_port.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
 
-def reader_audio_position inout app:DuetApp position:i64 ended:bool -> ()
+pub def reader_audio_position inout app:DuetApp position:i64 ended:bool -> ()
   app.audio_secs = position
   if ended
     chs = library.chapter_titles_for app.selected_work
@@ -1526,7 +1597,7 @@ def reader_audio_position inout app:DuetApp position:i64 ended:bool -> ()
     app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
   _save_reader_pos app
 
-def tick_playback inout app:DuetApp dt_ms:i64 -> bool
+pub def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   if not app.audio_playing
     return false
   step_ms = (dt_ms * app.audio_rate_x100) / 100
@@ -1572,7 +1643,31 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
     return changed
   false
 
-def dispatch inout app:DuetApp act:String -> ()
+pub def dispatch inout app:DuetApp act:String -> ()
+  if act.starts_with "voices:"
+    choice = act[7:]
+    if choice == "install"
+      app.confirm_voice_install = true
+    elif choice == "cancel"
+      app.confirm_voice_install = false
+    elif choice == "confirm" and app.confirm_voice_install
+      app.confirm_voice_install = false
+      voice_service.request app.voices "install"
+    elif choice == "status" or choice == "start" or choice == "stop"
+      voice_service.request app.voices choice
+    elif choice == "auto" or choice == "idle"
+      previous = app.voices
+      if choice == "auto"
+        app.voices.auto_start = not app.voices.auto_start
+      else
+        minutes = app.voices.idle_minutes
+        app.voices.idle_minutes = if minutes == 0 then 5 else if minutes == 5 then 10 else if minutes == 10 then 15 else if minutes == 15 then 30 else if minutes == 30 then 60 else 0
+      if not (voice_service.save app.voices)
+        app.voices = previous
+        app.toast_msg = "Could not save the voice preferences in the Duet data directory."
+      elif app.voices.status.live
+        app.toast_msg = "Restart the voice server to apply the new idle timer."
+    return ()
   if (act.starts_with "window:") and app.audio_eng.target != "native"
     return ()
   if act == "window:close"
@@ -1649,6 +1744,9 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_playing = false
       media_port.stop app.audio_eng
     app.view = next_view
+    app.confirm_voice_install = false
+    if next_view == "settings"
+      voice_service.request app.voices "status"
     app.focus_field = ""
   elif act.starts_with "work:"
     wid = string.parse_i64 act[5:] 0
@@ -2045,7 +2143,7 @@ def dispatch inout app:DuetApp act:String -> ()
     if app.view == "discover"
       app.search_hits = library.discover_catalog app.discover_query app.settings
 
-def handle_key inout app:DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
+pub def handle_key inout app:DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
   if kc == 1
     app.menu_mode = ""
     app.show_ask = false

@@ -2,7 +2,7 @@
 ## Edition download key formatting and magnet BTIH hash extraction.
 import string
 
-def _to_lower s:String -> String
+pub def _to_lower s:String -> String
   mut out = ""
   mut i: i64 = 0
   while i < s.length
@@ -14,19 +14,19 @@ def _to_lower s:String -> String
     i += 1
   out
 
-def _is_hex b:i64 -> bool
+pub def _is_hex b:i64 -> bool
   (b >= 48 and b <= 57) or (b >= 97 and b <= 102) or (b >= 65 and b <= 70)
 
 ## Direct edition target key (ported from editions.rs:63).
-def direct_key kind:String title:String -> String
+pub def direct_key kind:String title:String -> String
   "direct:${kind}:${title}"
 
 ## Torrent edition target key (ported from editions.rs:66).
-def torrent_key hash:String -> String
+pub def torrent_key hash:String -> String
   "torrent:${_to_lower hash}"
 
 ## Extracts a 40-char hex BTIH info-hash from a magnet URL, or "" if absent (ported from editions.rs:69).
-def magnet_hash url:String -> String
+pub def magnet_hash url:String -> String
   lower = _to_lower url
   idx = lower.index_of "btih:"
   if idx < 0

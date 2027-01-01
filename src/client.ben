@@ -7,24 +7,24 @@ import json
 import models
 import string
 
-struct HttpClientResp
-  ok: bool
-  status: i64
-  body: String
-  err: String
+pub struct HttpClientResp
+  pub ok: bool
+  pub status: i64
+  pub body: String
+  pub err: String
 
-def _libc sym:String -> i64
+pub def _libc sym:String -> i64
   unsafe
     h = ffi.dlopen "libc.so.6"
     ffi.dlsym h sym
 
-def _i32_sext v:i64 -> i64
+pub def _i32_sext v:i64 -> i64
   u = v & 4294967295
   if u >= 2147483648
     return u - 4294967296
   u
 
-def tcp_connect host:String port:i64 -> i64 ! IoError
+pub def tcp_connect host:String port:i64 -> i64 ! IoError
   unsafe
     fn_socket = _libc "socket"
     fn_inet_pton = _libc "inet_pton"
@@ -48,7 +48,7 @@ def tcp_connect host:String port:i64 -> i64 ! IoError
       fail "connect() failed"
     fd
 
-def _fd_write_all fd:i64 data:String -> bool
+pub def _fd_write_all fd:i64 data:String -> bool
   unsafe
     fn_write = _libc "write"
     n = data.length
@@ -69,7 +69,7 @@ def _fd_write_all fd:i64 data:String -> bool
     ffi.free buf
     true
 
-def _fd_read_all fd:i64 -> String
+pub def _fd_read_all fd:i64 -> String
   unsafe
     fn_read = _libc "read"
     buf = ffi.alloc 65536
@@ -87,13 +87,13 @@ def _fd_read_all fd:i64 -> String
     ffi.free buf
     out
 
-def _fd_close fd:i64 -> ()
+pub def _fd_close fd:i64 -> ()
   if fd >= 0
     unsafe
       fn_close = _libc "close"
       _ = ffi.call1 fn_close fd
 
-def http_request host:String port:i64 method:String path:String body:String="" -> HttpClientResp
+pub def http_request host:String port:i64 method:String path:String body:String="" -> HttpClientResp
   cres = tcp_connect host port
   if cres.is_err
     return HttpClientResp { ok: false, status: 0, body: "", err: "offline: connect failed" }
@@ -124,16 +124,16 @@ def http_request host:String port:i64 method:String path:String body:String="" -
       status = string.parse_i64 words[1] 0
   HttpClientResp { ok: status >= 200 and status < 400, status: status, body: rbody, err: "" }
 
-def fetch_version host:String port:i64 -> HttpClientResp
+pub def fetch_version host:String port:i64 -> HttpClientResp
   http_request host port "GET" "/api/version" ""
 
-def fetch_library host:String port:i64 -> HttpClientResp
+pub def fetch_library host:String port:i64 -> HttpClientResp
   http_request host port "GET" "/api/library" ""
 
-def fetch_work host:String port:i64 work_id:i64 -> HttpClientResp
+pub def fetch_work host:String port:i64 work_id:i64 -> HttpClientResp
   http_request host port "GET" "/api/works/$work_id" ""
 
-def save_remote_position host:String port:i64 work_id:i64 pos:models.Position -> HttpClientResp
+pub def save_remote_position host:String port:i64 work_id:i64 pos:models.Position -> HttpClientResp
   payload = json.obj [
     json.kv_int "chapter" pos.chapter,
     json.kv_int "sentence" pos.sentence,
@@ -143,13 +143,13 @@ def save_remote_position host:String port:i64 work_id:i64 pos:models.Position ->
   ]
   http_request host port "PUT" "/api/works/$work_id/position" payload
 
-def search_discover host:String port:i64 query:String -> HttpClientResp
+pub def search_discover host:String port:i64 query:String -> HttpClientResp
   qt = query.trim
   q = string.replace qt " " "%20"
   http_request host port "GET" "/api/discover?q=$q" ""
 
 ## Offline book-keep manifest helpers (matching crates/client offline cache semantics).
-def keep_book_manifest cache_dir:String work_id:i64 title:String author:String -> bool
+pub def keep_book_manifest cache_dir:String work_id:i64 title:String author:String -> bool
   _ = fs.mkdir_p "${cache_dir}/kept"
   p = "${cache_dir}/kept/${work_id}.json"
   body = json.obj [
@@ -161,5 +161,5 @@ def keep_book_manifest cache_dir:String work_id:i64 title:String author:String -
   res = fs.write_text p body
   res.is_ok
 
-def is_book_kept cache_dir:String work_id:i64 -> bool
+pub def is_book_kept cache_dir:String work_id:i64 -> bool
   fs.path_exists "${cache_dir}/kept/${work_id}.json"

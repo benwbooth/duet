@@ -1,0 +1,3 @@
+# benOS native dependency manifest for Duet
+name = "duet"
+inputs = ["wayland", "dbus", "cairo", "curl", "libarchive", "sqlite", "openssl", "libjpeg-turbo", "libpng", "mpv", "poppler", "librsvg"]

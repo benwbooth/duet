@@ -1,0 +1,245 @@
+## Manage Duet's original Fish Speech / Qwen3 workers. All network operations,
+## package installation and model probes run outside the native and HTTP loops.
+import env
+import fs
+import path
+import indexers
+import json
+import os
+import process
+import setup_port
+import string
+
+pub struct Snapshot
+  pub gpu: String
+  pub fish: bool
+  pub weights: bool
+  pub workers: bool
+  pub casting: bool
+  pub live: bool
+  pub message: String
+
+pub struct Controls
+  pub directory: String
+  pub auto_start: bool
+  pub idle_minutes: i64
+  pub busy: String
+  pub result: Channel[Snapshot]
+  pub status: Snapshot
+
+pub def installed status:Snapshot -> bool
+  status.fish and status.weights and status.workers and status.casting
+
+pub def _weights path:String -> bool
+  root = Path "$path/snapshots"
+  if not root.is_dir
+    return false
+  for name in (fs.list_dir root.str)
+    directory = root.join name
+    if (directory.join "config.json").is_file and ((directory.join "model.safetensors").is_file or (directory.join "model.safetensors.index.json").is_file)
+      return true
+  false
+
+pub def inspect directory:String live:bool=false message:String="" -> Snapshot
+  gpu = setup_port.detect_gpu
+  fish = "$directory/fish-speech"
+  hf = env.get_env_or "HF_HOME" ((env.get_env_or "HOME" "") + "/.cache/huggingface")
+  hub = env.get_env_or "HF_HUB_CACHE" "$hf/hub"
+  model = "$hub/models--Qwen--Qwen3-TTS-12Hz-1.7B"
+  Snapshot
+    gpu: if gpu.found then gpu.label else "No discrete GPU detected"
+    fish: (Path "$fish/.venv/bin/python").is_file and (Path "$fish/tools/api_server.py").is_file
+    weights: (Path "$fish/checkpoints/s2-pro/codec.pth").is_file
+    workers: (Path "$directory/venv/bin/python").is_file
+    casting: (_weights "$model-VoiceDesign") and (_weights "$model-Base")
+    live
+    message
+
+pub def load directory:String -> Controls
+  pref = ((fs.read_text "$directory/voice-settings.json") ?? "{}").json.parse
+  idle = (pref.get "idle_minutes").to_i64
+  Controls
+    directory
+    auto_start: ((pref.get "auto_start").as_bool) ?? false
+    idle_minutes: if [0, 5, 10, 15, 30, 60].contains idle and (pref.has "idle_minutes") then idle else 5
+    busy: ""
+    result: make_chan 1
+    status: inspect directory
+
+pub def save state:Controls -> bool
+  raw = json.obj [json.kv_bool "auto_start" state.auto_start, json.kv_int "idle_minutes" state.idle_minutes]
+  file = "${state.directory}/voice-settings.json"
+  temp = "$file-${os.getpid}.new"
+  if (fs.write_file temp raw 384).is_err
+    return false
+  if (fs.rename temp file).is_err
+    _ = fs.remove_file temp
+    return false
+  true
+
+pub def responsive -> bool
+  raw = indexers.http_get_url "http://127.0.0.1:8880/v1/status" "" 1
+  if raw.is_empty
+    return false
+  j = json.parse raw
+  (j.has "fish_starting") and (j.has "fish_ready")
+
+## Installation requires an explicit confirmation on the host. The scripts
+## and model-server workers are unmodified resources from Duet's Rust release.
+pub def prepare directory:String -> bool
+  if (fs.mkdir_p "$directory/scripts").is_err or (fs.mkdir_p "$directory/workers").is_err
+    return false
+  files = [
+    ("scripts/setup-voices.sh", @embed_str("../scripts/setup-voices.sh")),
+    ("scripts/voices.sh", @embed_str("../scripts/voices.sh")),
+    ("workers/common.py", @embed_str("../workers/common.py")),
+    ("workers/clone_voice.py", @embed_str("../workers/clone_voice.py")),
+    ("workers/design_voice.py", @embed_str("../workers/design_voice.py")),
+    ("workers/illustrate.py", @embed_str("../workers/illustrate.py")),
+    ("workers/fish_launch.py", @embed_str("../workers/fish_launch.py")),
+    ("workers/tts_server.py", @embed_str("../workers/tts_server.py"))
+  ]
+  for file in files
+    if (fs.write_text "$directory/${file.0}" file.1).is_err
+      return false
+  true
+
+pub def _install directory:String -> String
+  if responsive
+    return "Stop the voice server before installing weights."
+  for executable in ["bash", "uv", "git"]
+    if (process.which executable).is_empty
+      return "Install $executable on the Duet host before continuing."
+  if not (prepare directory)
+    return "Could not unpack the speech workers in the Duet data directory."
+  mut command = process.Command.new "bash"
+  _ = command.args ["$directory/scripts/setup-voices.sh", "$directory/fish-speech", "$directory/venv"]
+  _ = command.env "DUET_DATA_DIR" directory
+  match command.status
+    Err(msg) => "The voice installer could not start: $msg"
+    Ok(status) => if status.success then "Finished the voice installer. Check component status below." else "Voice installation failed. Check the host journal for the failed step."
+
+pub def start_server directory:String idle:i64 -> String
+  if responsive
+    return "The local voice server is already running."
+  if not (inspect directory).installed
+    return "Install the voice engines and model weights before starting the server."
+  if not (prepare directory)
+    return "Could not prepare the local speech workers."
+  mut command = process.Command.new "bash"
+  _ = command.args ["$directory/scripts/voices.sh", "$directory/fish-speech", "$directory/venv", "$directory/voices", "8880", "$idle"]
+  child_result = command.spawn
+  if child_result.is_err
+    return "Voice server launch failed: ${child_result.unwrap_err}"
+  mut child = child_result.unwrap
+  deadline = os.monotonic_ms + 20000
+  while os.monotonic_ms < deadline
+    if let Ok(done) = child.try_wait
+      if done.is_some
+        return "The local speech worker exited before it was ready. Check the host journal."
+    if responsive
+      running = child
+      _ = spawn fn () -> ()
+        mut owner = running
+        _ = owner.wait
+      return "Voice server listening on 127.0.0.1:8880."
+    os.sleep_ms 250
+  _ = child.kill
+  _ = child.wait
+  "The voice worker did not become ready within 20 seconds."
+
+pub def _execute directory:String op:String idle:i64 -> Snapshot
+  mut message = ""
+  if op == "install"
+    message = _install directory
+  elif op == "start"
+    message = start_server directory idle
+  elif op == "stop"
+    if responsive
+      _ = indexers.http_post_json "http://127.0.0.1:8880/v1/shutdown" "{}" "" 2
+      deadline = os.monotonic_ms + 5000
+      while responsive and os.monotonic_ms < deadline
+        os.sleep_ms 100
+      message = if responsive then "Voice server did not shut down." else "Voice server stopped."
+    else
+      message = "No Duet voice server is listening on port 8880."
+  inspect directory responsive message
+
+pub def request inout state:Controls operation:String -> ()
+  if not state.busy.is_empty
+    return ()
+  state.busy = operation
+  reply = state.result
+  directory = state.directory
+  idle = state.idle_minutes
+  _ = spawn fn () -> ()
+    _ = reply.send (_execute directory operation idle)
+
+pub def poll inout state:Controls -> bool
+  if state.busy.is_empty
+    return false
+  if let Some(result) = state.result.try_recv
+    state.status = result
+    state.busy = ""
+    return true
+  false
+
+## Start only after the owner explicitly enabled this setting on an earlier run.
+## A browser tab opening a session never starts an installer or a second daemon.
+pub def start_preferred directory:String -> ()
+  if not (Path "$directory/voice-settings.json").is_file
+    return ()
+  prefs = load directory
+  if not prefs.auto_start or not prefs.status.installed
+    return ()
+  minutes = prefs.idle_minutes
+  _ = spawn fn () -> ()
+    result = start_server directory minutes
+    eprint result
+
+test "saved automatic startup and idle unload survive a new controller"
+  directory = "/tmp/duet-voice-pref-${os.getpid}"
+  assert (not (Path directory).exists)
+  _ = fs.mkdir_p directory
+  mut state = load directory
+  assert (not state.auto_start)
+  assert_eq state.idle_minutes 5
+  state.auto_start = true
+  state.idle_minutes = 30
+  assert state.save
+  restored = load directory
+  assert restored.auto_start
+  assert_eq restored.idle_minutes 30
+  assert (not restored.status.installed)
+  assert (not restored.status.fish)
+  assert (not restored.status.weights)
+  assert (not restored.status.workers)
+  assert (not restored.status.live)
+  _ = fs.remove_tree directory
+
+test "bundled workers are prepared only on request and require real binaries"
+  directory = "/tmp/duet-voice-workers-${os.getpid}"
+  assert (not (Path directory).exists)
+  state = load directory
+  assert (not (Path directory).exists)
+  assert (not state.status.installed)
+  assert (prepare directory)
+  launcher = (fs.read_text "$directory/scripts/voices.sh") ?? ""
+  assert (launcher.contains "workers/tts_server.py")
+  assert ((Path "$directory/workers/tts_server.py").is_file)
+  assert ((Path "$directory/workers/fish_launch.py").is_file)
+  assert (not (inspect directory).installed)
+  _ = fs.remove_tree directory
+
+test "voice startup preflight reports missing engines asynchronously"
+  directory = "/tmp/duet-voice-probe-${os.getpid}"
+  assert (not (Path directory).exists)
+  mut state = load directory
+  state.request "start"
+  expire = os.monotonic_ms + 9000
+  while not state.busy.is_empty and os.monotonic_ms < expire
+    _ = state.poll
+    os.sleep_ms 10
+  assert state.busy.is_empty
+  assert (state.status.live or (state.status.message.contains "Install the voice engines"))
+  assert (not (Path directory).exists)

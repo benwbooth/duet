@@ -5,24 +5,24 @@ import path
 import ui_fonts
 
 ## A new browser session can reuse this process after an earlier scene.
-static mut serif_ready: bool = false
+pub static mut serif_ready: bool = false
 
-def register_serif directory:String -> bool
+pub def register_serif directory:String -> bool
   if not serif_ready
     regular = (Path "$directory/DejaVuSerif.ttf").ui_fonts.register_font_file
     bold = (Path "$directory/DejaVuSerif-Bold.ttf").ui_fonts.register_font_file
     serif_ready = regular and bold
   serif_ready
 
-struct Resources
-  oak: String
-  walnut: String
-  table: String
-  brand: String
-  wordmark: String
-  wordmark_dark: String
+pub struct Resources
+  pub oak: String
+  pub walnut: String
+  pub table: String
+  pub brand: String
+  pub wordmark: String
+  pub wordmark_dark: String
 
-def prepare data_dir:String -> Result[Resources, String]
+pub def prepare data_dir:String -> Result[Resources, String]
   directory = "$data_dir/ui-assets-v1"
   if (fs.mkdir_p directory).is_err
     return Err "Could not prepare Duet's UI resources."

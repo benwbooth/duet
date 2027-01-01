@@ -2,15 +2,15 @@
 ## API error type: an HTTP status code and a JSON-serializable error message.
 import json
 
-struct ApiError
-  status: i64
-  message: String
+pub struct ApiError
+  pub status: i64
+  pub message: String
 
-def api_error_not_found what:String -> ApiError
+pub def api_error_not_found what:String -> ApiError
   ApiError { status: 404, message: "$what not found" }
 
-def api_error_bad_request msg:String -> ApiError
+pub def api_error_bad_request msg:String -> ApiError
   ApiError { status: 400, message: msg }
 
-def api_error_json err:ApiError -> String
+pub def api_error_json err:ApiError -> String
   json.obj [json.kv "error" err.message]

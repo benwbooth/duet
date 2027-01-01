@@ -2,7 +2,7 @@
 ## Inflected English word base-form candidate generator for dictionary lookup.
 import string
 
-def _to_lower s:String -> String
+pub def _to_lower s:String -> String
   mut out = ""
   mut i: i64 = 0
   while i < s.length
@@ -14,13 +14,13 @@ def _to_lower s:String -> String
     i += 1
   out
 
-def _contains arr:Array[String] v:String -> bool
+pub def _contains arr:Array[String] v:String -> bool
   for x in arr
     if x == v
       return true
   false
 
-def _try_suffix inout out:Array[String] w:String suffix:String replace:String -> ()
+pub def _try_suffix inout out:Array[String] w:String suffix:String replace:String -> ()
   if w.ends_with suffix and w.length > suffix.length
     stem = w[0:w.length - suffix.length]
     cand = "$stem$replace"
@@ -36,7 +36,7 @@ def _try_suffix inout out:Array[String] w:String suffix:String replace:String ->
 
 ## The word, then the base forms it might be an inflection of (ported from dict.rs:15).
 ## E.g., "Treading" -> ["treading", "tread"], "stopped" -> ["stopped", "stopp", "stop"], "hurried" -> ["hurried", "hurry", ...].
-def candidates word:String -> Array[String]
+pub def candidates word:String -> Array[String]
   w = _to_lower word.trim
   mut out: Array[String] = []
   if w.is_empty

@@ -73,6 +73,21 @@ test('shared Duet browser views use real sessions input and scrolling',async()=>
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     await act('nav:settings');
+    const voiceSwitch=page.locator('[data-action="voices:auto"]').first();
+    await voiceSwitch.waitFor();
+    await act('voices:install');
+    await page.locator('[data-action="voices:confirm"]').first().waitFor();
+    await act('voices:cancel');
+    assert.equal(await page.locator('[data-action="voices:confirm"]').count(),0);
+    await act('voices:idle');
+    await page.getByText(/After 10 minutes/).first().waitFor();
+    await act('voices:auto');
+    await page.waitForFunction(()=>document.querySelector('[data-action="voices:auto"]').getAttribute('aria-checked')==='true');
+    await act('voices:auto');
+    await page.waitForFunction(()=>document.querySelector('[data-action="voices:auto"]').getAttribute('aria-checked')==='false');
+    await act('voices:status');
+    await page.locator('[data-action="voices:install"]').first().waitFor();
+    await page.screenshot({path:'/tmp/duet-live-voices.png'});
     await act('nav:setup');await page.screenshot({path:'/tmp/duet-live-setup.png'});
     const denied=await page.evaluate(async()=>{
       const response=await fetch('/benui/event',{method:'POST',headers:{'Content-Type':'application/json','X-Benui-Request':'1'},body:JSON.stringify({kind:'action',id:0,action:'window:close'})});return response.status;

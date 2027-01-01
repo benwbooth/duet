@@ -3,13 +3,13 @@
 import string
 
 ## Old sentence number -> new sentence number mapping for a chapter (ported from resegment.rs:62).
-struct Renumber
-  changed: bool
-  new_of: Array[i64]
-  whole: Array[bool]
-  count: i64
+pub struct Renumber
+  pub changed: bool
+  pub new_of: Array[i64]
+  pub whole: Array[bool]
+  pub count: i64
 
-def _non_ws_len s:String -> i64
+pub def _non_ws_len s:String -> i64
   mut cnt: i64 = 0
   mut i: i64 = 0
   while i < s.length
@@ -19,7 +19,7 @@ def _non_ws_len s:String -> i64
     i += 1
   cnt
 
-def _arrays_equal a:Array[String] b:Array[String] -> bool
+pub def _arrays_equal a:Array[String] b:Array[String] -> bool
   if a.length != b.length
     return false
   mut i: i64 = 0
@@ -30,7 +30,7 @@ def _arrays_equal a:Array[String] b:Array[String] -> bool
   true
 
 ## Computes the sentence renumbering from `old` to `new` (ported from resegment.rs:76).
-def renumber old_sents:Array[String] new_sents:Array[String] -> Renumber
+pub def renumber old_sents:Array[String] new_sents:Array[String] -> Renumber
   if _arrays_equal old_sents new_sents
     return Renumber { changed: false, new_of: [], whole: [], count: new_sents.length }
   mut old_at: Array[i64] = []

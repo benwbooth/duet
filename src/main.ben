@@ -12,8 +12,9 @@ import string
 import ui
 import ui_app
 import web_bundle
+import voice_service
 
-def _find_scroll_node tree:UiTree -> i64
+pub def _find_scroll_node tree:UiTree -> i64
   mut i: i64 = 0
   while i < tree.nodes.length
     if tree.nodes[i].kind == "scroll"
@@ -21,13 +22,13 @@ def _find_scroll_node tree:UiTree -> i64
     i += 1
   -1
 
-def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
+pub def _handle_key inout app:ui_app.DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
   ui_app.handle_key app scroll_y kc ch
 
-def _session_key app:ui_app.DuetApp -> String
+pub def _session_key app:ui_app.DuetApp -> String
   "${app.view}|${app.selected_work.summary.id}|${app.lib_filter}|${app.lib_layout}|${app.lib_search}|${app.discover_query}|${app.reader_chapter}|${app.reader_sentence}|${app.reader_mode}|${app.audio_rate_x100}|${app.active_ep_id}|${app.active_show_filter}|${app.active_briefing_seg}"
 
-def _save_session app:ui_app.DuetApp scroll_y:i64 -> ()
+pub def _save_session app:ui_app.DuetApp scroll_y:i64 -> ()
   mut o = json.empty_obj
   o.set "view" (json.from_str app.view)
   o.set "selected_work_id" (json.from_i64 app.selected_work.summary.id)
@@ -48,7 +49,7 @@ def _save_session app:ui_app.DuetApp scroll_y:i64 -> ()
   o.set "scroll_y" (json.from_i64 scroll_y)
   _ = ui.session_save "duet" (json.stringify o)
 
-def _restore_session inout app:ui_app.DuetApp inout scroll_y:i64 -> ()
+pub def _restore_session inout app:ui_app.DuetApp inout scroll_y:i64 -> ()
   raw = ui.session_load "duet"
   if raw.is_empty
     return ()
@@ -128,7 +129,7 @@ def _restore_session inout app:ui_app.DuetApp inout scroll_y:i64 -> ()
     if sy >= 0
       scroll_y = sy
 
-def _run_gui opts:cli.CliOpts -> i64
+pub def _run_gui opts:cli.CliOpts -> i64
   web_bundle.ensure_bundle opts.web_dir
   mut app = ui_app.app_new opts.data_dir
   mut scroll_y: i64 = 0
@@ -184,13 +185,15 @@ def _run_gui opts:cli.CliOpts -> i64
 
     mut last_tick = os.monotonic_ms
     while not app.should_quit
+      if app.ui_app.poll_service
+        dirty = true
       now = os.monotonic_ms
       elapsed_ms = now - last_tick
       last_tick = now
       if ui_app.tick_playback app elapsed_ms
         dirty = true
       if app.turn_started > 0
-        if app.ui_app.frame_delay == 0
+        if app.ui_app.frame_delay != 16
           app.turn_started = 0
         dirty = true
       if app.view != prev_view
@@ -281,7 +284,7 @@ def _run_gui opts:cli.CliOpts -> i64
     print "duet-ben: headless mode (${app.works.length} books in library)"
   0
 
-def main_run -> i64
+pub def main_run -> i64
   opts = cli.parse_cli cli_args
   if opts.mode == "help"
     cli.print_help
@@ -294,6 +297,8 @@ def main_run -> i64
     return opts.exit_code
   if opts.mode == "self_test"
     return self_test.run_self_test opts.self_test_name
+  if opts.mode == "server" or opts.mode == "gui"
+    voice_service.start_preferred opts.data_dir
   if opts.mode == "server"
     return server.serve_forever opts.listen opts.data_dir opts.web_dir
   _run_gui opts

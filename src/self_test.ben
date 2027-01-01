@@ -21,13 +21,13 @@ import web_ui_tests
 import media_port
 import web_bundle
 
-def _assert cond:bool msg:String -> bool
+pub def _assert cond:bool msg:String -> bool
   if not cond
     print "ASSERTION FAILED: $msg"
     return false
   true
 
-def test_sentence_splitter -> i64
+pub def test_sentence_splitter -> i64
   sample = "Dr. Watson met Mrs. Hudson at 221B Baker St. yesterday. \"Have you heard?\" Mr. Holmes asked. \"Yes!\" cried Lestrade."
   sents = models.split_sentences sample
   if not (_assert (sents.length == 4) "expected 4 sentences, got ${sents.length}")
@@ -43,7 +43,7 @@ def test_sentence_splitter -> i64
   print "PASS sentence_splitter: ${sents.length} sentences preserved abbreviations & dialogue"
   0
 
-def test_sync_index_editions -> i64
+pub def test_sync_index_editions -> i64
   k1 = models.match_key "The Count of Monte Cristo (Unabridged)" "Alexandre Dumas"
   k2 = models.match_key "Count of Monte Cristo" "Alexandre Dumas"
   if not (_assert (k1 == k2) "match_key mismatch: $k1 vs $k2")
@@ -71,7 +71,7 @@ def test_sync_index_editions -> i64
   print "PASS sync_index_editions: match_key=$k1 sync(11s)=sent $s_at ch1_sync(9s)=sent $ch1_sent"
   0
 
-def test_podcast_shows_models -> i64
+pub def test_podcast_shows_models -> i64
   dir = "/tmp/duet_selftest_pod"
   _ = fs.remove_tree dir
   mut dbh = db.open_db dir
@@ -91,7 +91,7 @@ def test_podcast_shows_models -> i64
   print "PASS podcast_shows_models: ${shows.length} shows, ${eps.length} episodes, ${segs.length} briefing segments"
   0
 
-def test_library_scanner_db -> i64
+pub def test_library_scanner_db -> i64
   dir = "/tmp/duet_selftest_lib"
   scan_dir = "/tmp/duet_selftest_books"
   _ = fs.remove_tree dir
@@ -153,7 +153,7 @@ def test_library_scanner_db -> i64
   print "PASS library_scanner_db: real file sizes, multi-chapter TXT, HTML stripping, audio tracks & DB persistence verified"
   0
 
-def test_audio_align_cast -> i64
+pub def test_audio_align_cast -> i64
   txt = "Call me Ishmael. \"Where is the Pequod?\" asked Queequeg; the harbor was dark and cold. He waited quietly."
   sents = reader_api.resegment_text txt 55
   if not (_assert (sents.length >= 3) "expected >=3 resegmented sentences, got ${sents.length}")
@@ -177,7 +177,7 @@ def test_audio_align_cast -> i64
   print "PASS audio_align_cast: aligned ${spans.length} spans (0..60s), cast attribution & dictionary verified"
   0
 
-def test_indexers_qbit_vpn -> i64
+pub def test_indexers_qbit_vpn -> i64
   xml = "<rss><channel><item><title>Moby Dick EPUB</title><link>https://ex/1</link><size>1240000</size><torznab:attr name=\"seeders\" value=\"18\"/></item><item><title>Odyssey M4B Audiobook</title><link>https://ex/2</link><size>312000000</size><torznab:attr name=\"seeders\" value=\"9\"/></item></channel></rss>"
   hits = indexers.parse_torznab_rss xml "Prowlarr"
   if not (_assert (hits.length == 2) "expected 2 torznab hits, got ${hits.length}")
@@ -197,7 +197,7 @@ def test_indexers_qbit_vpn -> i64
   print "PASS indexers_qbit_vpn: parsed ${hits.length} Torznab items, qBit/VPN/Anna's Archive verified"
   0
 
-def test_client_manifest_and_http host_port:String -> i64
+pub def test_client_manifest_and_http host_port:String -> i64
   cdir = "/tmp/duet_selftest_client"
   _ = fs.remove_tree cdir
   ok_k = client.keep_book_manifest cdir 1 "Moby-Dick" "Herman Melville"
@@ -228,7 +228,7 @@ def test_client_manifest_and_http host_port:String -> i64
   print "PASS client_ios_ffi: offline keep manifest verified"
   0
 
-def test_web_spa_bundle -> i64
+pub def test_web_spa_bundle -> i64
   html = web_bundle.generate_index_html
   css = web_bundle.generate_css
   for tab in ["Library", "Reader", "Discover", "Podcasts", "Briefing", "Jobs", "Settings"]
@@ -239,13 +239,13 @@ def test_web_spa_bundle -> i64
   print "PASS web_spa_bundle: 7 interactive SPA tabs + styles.css verified (${html.length} bytes)"
   0
 
-def _find_action_xy tree:UiTree target:String -> Array[i64]
+pub def _find_action_xy tree:UiTree target:String -> Array[i64]
   for n in tree.nodes
     if n.action == target and n.rect.w > 0 and n.rect.h > 0
       return [n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2]
   [-1, -1]
 
-def test_ui_interactive -> i64
+pub def test_ui_interactive -> i64
   dir = "/tmp/duet_selftest_ui"
   _ = fs.remove_tree dir
   mut app = ui_app.app_new dir
@@ -427,7 +427,7 @@ def test_ui_interactive -> i64
   print "PASS ui_interactive: all 8 views, HiDPI 880x600, light/dark themes, hit-testing, playback ticks & DB persistence verified"
   0
 
-def test_native_ffi fixtures_dir:String -> i64
+pub def test_native_ffi fixtures_dir:String -> i64
   ## 1. Native libmpv.so.2 playback + WAV header duration
   wav_path = "$fixtures_dir/sample.wav"
   if not (_assert (fs.path_exists wav_path) "missing wav fixture: $wav_path")
@@ -494,7 +494,7 @@ def test_native_ffi fixtures_dir:String -> i64
   print "PASS native_ffi: libmpv.so.2 playback, WAV header duration, libarchive.so.13 EPUB/CBZ, and libpoppler-glib.so.8 PDF verified"
   0
 
-def test_http_client_live base_url:String -> i64
+pub def test_http_client_live base_url:String -> i64
   ok_body = indexers.http_get_url "$base_url/api/version" "" 5
   if not (_assert (ok_body.contains "duet-ben") "http_client GET /api/version failed: $ok_body")
     return 1
@@ -520,7 +520,7 @@ def test_http_client_live base_url:String -> i64
   print "PASS http_client_live: libcurl.so.4 GET (200 & 404 fail), POST JSON, and file download verified"
   0
 
-def test_vpn_cast_illus_routes -> i64
+pub def test_vpn_cast_illus_routes -> i64
   dir = "/tmp/duet_selftest_routes"
   _ = fs.remove_tree dir
   mut dbh = db.open_db dir
@@ -598,7 +598,7 @@ def test_vpn_cast_illus_routes -> i64
   print "PASS vpn_cast_illus_routes: VPN renew, cast status (live + DB job), and per-asset illustration style GET/PUT verified"
   0
 
-def run_self_test suite:String -> i64
+pub def run_self_test suite:String -> i64
   if suite == "all"
     mut rc: i64 = 0
     rc += test_sentence_splitter

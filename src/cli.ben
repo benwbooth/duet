@@ -2,17 +2,17 @@
 import env
 import string
 
-struct CliOpts
-  mode: String       ## "gui" | "server" | "help" | "version" | "screenshot" | "self_test" | "error"
-  listen: String
-  data_dir: String
-  web_dir: String
-  screenshot_path: String
-  self_test_name: String
-  error_msg: String
-  exit_code: i64
+pub struct CliOpts
+  pub mode: String       ## "gui" | "server" | "help" | "version" | "screenshot" | "self_test" | "error"
+  pub listen: String
+  pub data_dir: String
+  pub web_dir: String
+  pub screenshot_path: String
+  pub self_test_name: String
+  pub error_msg: String
+  pub exit_code: i64
 
-def print_help -> ()
+pub def print_help -> ()
   print "duet library server & desktop reader: scanning, reading, sync, downloads and AI jobs"
   print ""
   print "Usage: duet_ben [OPTIONS]"
@@ -26,10 +26,10 @@ def print_help -> ()
   print "  -h, --help                 Print help"
   print "  -V, --version              Print version"
 
-def print_version -> ()
+pub def print_version -> ()
   print "duet-server 0.1.0 (duet-ben pure BenLang)"
 
-def _default_data_dir -> String
+pub def _default_data_dir -> String
   d = env.get_env_or "DUET_DATA_DIR" ""
   if not d.is_empty
     return d
@@ -39,7 +39,7 @@ def _default_data_dir -> String
   home = env.get_env_or "HOME" "/tmp"
   "${home}/.local/share/duet-ben"
 
-def parse_cli args:Array[String] -> CliOpts
+pub def parse_cli args:Array[String] -> CliOpts
   mut listen = env.get_env_or "DUET_LISTEN" ""
   mut data_dir = _default_data_dir
   mut web_dir = env.get_env_or "DUET_WEB_DIR" "out/web"

@@ -3,28 +3,28 @@
 import string
 
 ## Bumped whenever `sentences` splits differently, so data numbered by sentence is renumbered once.
-def SEGMENTATION_VERSION -> i64
+pub def SEGMENTATION_VERSION -> i64
   2
 
-def _is_ws b:i64 -> bool
+pub def _is_ws b:i64 -> bool
   b == 32 or b == 9 or b == 10 or b == 13
 
-def _is_alpha b:i64 -> bool
+pub def _is_alpha b:i64 -> bool
   (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
 
-def _is_upper b:i64 -> bool
+pub def _is_upper b:i64 -> bool
   b >= 65 and b <= 90
 
-def _is_lower b:i64 -> bool
+pub def _is_lower b:i64 -> bool
   b >= 97 and b <= 122
 
-def _is_digit b:i64 -> bool
+pub def _is_digit b:i64 -> bool
   b >= 48 and b <= 57
 
-def _is_alnum b:i64 -> bool
+pub def _is_alnum b:i64 -> bool
   _is_alpha b or _is_digit b
 
-def _to_lower s:String -> String
+pub def _to_lower s:String -> String
   mut out = ""
   mut i: i64 = 0
   n = s.length
@@ -37,13 +37,13 @@ def _to_lower s:String -> String
     i += 1
   out
 
-def _is_sentence_end b:i64 -> bool
+pub def _is_sentence_end b:i64 -> bool
   b == 46 or b == 33 or b == 63
 
-def _is_closing_punct b:i64 -> bool
+pub def _is_closing_punct b:i64 -> bool
   b == 46 or b == 33 or b == 63 or b == 34 or b == 39 or b == 41 or b == 93
 
-def _trim_start_non_alnum s:String -> String
+pub def _trim_start_non_alnum s:String -> String
   mut i: i64 = 0
   while i < s.length
     if _is_alnum (str_byte_at s i)
@@ -51,7 +51,7 @@ def _trim_start_non_alnum s:String -> String
     i += 1
   s[i:]
 
-def _trim_end_non_alnum s:String -> String
+pub def _trim_end_non_alnum s:String -> String
   mut j = s.length
   while j > 0
     if _is_alnum (str_byte_at s (j - 1))
@@ -59,13 +59,13 @@ def _trim_end_non_alnum s:String -> String
     j -= 1
   s[0:j]
 
-def _contains_str arr:Array[String] needle:String -> bool
+pub def _contains_str arr:Array[String] needle:String -> bool
   for x in arr
     if x == needle
       return true
   false
 
-def _is_all_caps s:String -> bool
+pub def _is_all_caps s:String -> bool
   mut alpha_cnt: i64 = 0
   mut i: i64 = 0
   while i < s.length
@@ -77,7 +77,7 @@ def _is_all_caps s:String -> bool
     i += 1
   alpha_cnt > 1
 
-def _is_roman s:String -> bool
+pub def _is_roman s:String -> bool
   if s.is_empty or s == "I"
     return false
   mut i: i64 = 0
@@ -90,7 +90,7 @@ def _is_roman s:String -> bool
 
 ## Whether the `.` right after `before` is an abbreviation's rather than the sentence's end,
 ## given the word that follows it (ported from text.rs:54).
-def is_abbreviation before:String next_raw:String -> bool
+pub def is_abbreviation before:String next_raw:String -> bool
   if before.is_empty
     return false
   if _is_ws (str_byte_at before (before.length - 1))
@@ -158,7 +158,7 @@ def is_abbreviation before:String next_raw:String -> bool
   false
 
 ## Splits `text` into deterministic sentences matching `crates/common/src/text.rs`.
-def split_sentences text:String -> Array[String]
+pub def split_sentences text:String -> Array[String]
   mut out: Array[String] = []
   n = text.length
   mut start: i64 = -1
@@ -208,7 +208,7 @@ def split_sentences text:String -> Array[String]
   out
 
 ## Lowercases, strips parentheticals/punctuation, collapses whitespace, and drops leading articles.
-def normalize s:String -> String
+pub def normalize s:String -> String
   mut out = ""
   mut prev_sp = true
   mut in_paren: i64 = 0

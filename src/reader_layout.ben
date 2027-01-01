@@ -2,18 +2,18 @@
 ## Each word retains its source sentence for reading-along click targets.
 import ui_canvas
 
-struct Word
-  text: String
-  sentence: i64
-  width: i64
-  x: i64
-  y: i64
+pub struct Word
+  pub text: String
+  pub sentence: i64
+  pub width: i64
+  pub x: i64
+  pub y: i64
 
-struct Page
-  words: Array[Word]
-  first_sentence: i64
+pub struct Page
+  pub words: Array[Word]
+  pub first_sentence: i64
 
-def fit_token token:String width:i64 size:i64 -> Array[String]
+pub def fit_token token:String width:i64 size:i64 -> Array[String]
   if (ui_canvas.measure_text_ex token size 0 "DejaVu Serif" 400 false false) <= width
     return [token]
   mut parts: Array[String] = []
@@ -35,7 +35,7 @@ def fit_token token:String width:i64 size:i64 -> Array[String]
     parts.push part
   parts
 
-def paginate sentences:Array[String] width:i64 height:i64 size:i64 -> Array[Page]
+pub def paginate sentences:Array[String] width:i64 height:i64 size:i64 -> Array[Page]
   gap = if size / 4 > 2 then size / 4 else 3
   pitch = size + 4 + gap
   lines = if height / pitch > 0 then height / pitch else 1
@@ -67,7 +67,7 @@ def paginate sentences:Array[String] width:i64 height:i64 size:i64 -> Array[Page
     pages.push page
   pages
 
-def page_for pages:Array[Page] sentence:i64 -> i64
+pub def page_for pages:Array[Page] sentence:i64 -> i64
   mut index = 0
   for page in pages
     for word in page.words

@@ -6,32 +6,142 @@ from models import Asset, CastMember, DownloadItem, DuetSettings, JobItem, Podca
 import sqlite
 import string
 
-def _esc s:String -> String
+pub def _esc s:String -> String
   mut out = s.replace "\\" "\\\\"
   out = out.replace "\t" "\\t"
   out = out.replace "\n" "\\n"
   out = out.replace "\r" ""
   out
 
-def _unesc s:String -> String
+pub def _unesc s:String -> String
   mut out = s.replace "\\n" "\n"
   out = out.replace "\\t" "\t"
   out = out.replace "\\\\" "\\"
   out
 
-def _to_i64 s:String fallback:i64=0 -> i64
-  string.parse_i64 s.trim fallback
+pub def _to_i64 s:String fallback:i64=0 -> i64
+  t = s.trim
+  if t.is_empty
+    return fallback
+  dot = t.index_of "."
+  if dot >= 0
+    return string.parse_i64 t[0:dot] fallback
+  string.parse_i64 t fallback
 
-def _to_bool s:String -> bool
+pub def _to_bool s:String -> bool
   t = s.trim
   t == "1" or t == "true"
 
-def _bool_i b:bool -> String
+pub def _bool_i b:bool -> String
   if b
     return "1"
   "0"
 
-def open_db data_dir:String -> sqlite.Db
+pub def _table_has_col db:sqlite.Db table:String col:String -> bool
+  if not (sqlite.is_open db)
+    return false
+  rows = sqlite.query db "PRAGMA table_info($table);"
+  for r in rows
+    if r.length >= 2 and r[1] == col
+      return true
+  false
+
+pub def _has_table db:sqlite.Db table:String -> bool
+  if not (sqlite.is_open db)
+    return false
+  rows = sqlite.query db "SELECT name FROM sqlite_master WHERE type='table' AND name=${sqlite.sql_quote table} LIMIT 1;"
+  not rows.is_empty
+
+pub def _kv_raw k:String raw_val:String -> String
+  "${json.quote k}:$raw_val"
+
+pub def _kv_opt_str k:String v:String -> String
+  if v.is_empty
+    return "${json.quote k}:null"
+  json.kv k v
+
+pub def _kv_opt_num k:String v:String -> String
+  t = v.trim
+  if t.is_empty
+    return "${json.quote k}:null"
+  "${json.quote k}:$t"
+
+pub def _kv_num k:String v:String fallback:String -> String
+  t = v.trim
+  if t.is_empty
+    return "${json.quote k}:$fallback"
+  "${json.quote k}:$t"
+
+pub def _hex_char n:i64 -> String
+  h = "0123456789abcdef"
+  idx = n & 15
+  h[idx:idx + 1]
+
+pub def _cover_version_tag p:String -> String
+  mut h: i64 = 1469598103
+  mut i: i64 = 0
+  n = p.length
+  while i < n
+    mut b = str_byte_at p i
+    if b < 0
+      b += 256
+    h = ((h * 16777619) ^ b) & 2147483647
+    i += 1
+  mut out = ""
+  mut shift: i64 = 28
+  while shift >= 0
+    out += _hex_char ((h >> shift) & 15)
+    shift -= 4
+  out
+
+pub def _cover_url_for id:i64 cover_path:String -> String
+  if cover_path.is_empty
+    return ""
+  v = _cover_version_tag cover_path
+  "/api/works/${id}/cover?v=$v"
+
+pub def _fraction_pct_from_pos_json raw:String -> i64
+  if raw.trim.is_empty
+    return 0
+  j = (json.try_parse raw) ?? json.null_val
+  if not j.is_object
+    return 0
+  if j.has "fraction"
+    fv = (j.get "fraction").to_f64
+    mut pct: i64 = (fv * 100.0) as i64
+    if pct < 0
+      pct = 0
+    if pct > 100
+      pct = 100
+    return pct
+  0
+
+pub def _strip_html_plain raw:String -> String
+  mut out = ""
+  mut in_tag = false
+  mut i: i64 = 0
+  n = raw.length
+  while i < n
+    ch = raw[i:i + 1]
+    if ch == "<"
+      in_tag = true
+    elif ch == ">"
+      in_tag = false
+      out += " "
+    elif not in_tag
+      out += ch
+    i += 1
+  out = out.replace "&nbsp;" " "
+  out = out.replace "&amp;" "&"
+  out = out.replace "&lt;" "<"
+  out = out.replace "&gt;" ">"
+  out = out.replace "&quot;" "\""
+  out = out.replace "&#39;" "'"
+  out = out.replace "&ndash;" "-"
+  out = out.replace "&mdash;" "—"
+  out.trim
+
+pub def open_db data_dir:String -> sqlite.Db
   _ = fs.mkdir_p data_dir
   db_path = "${data_dir}/duet.db"
   db = sqlite.open db_path
@@ -54,7 +164,7 @@ def open_db data_dir:String -> sqlite.Db
   _ = sqlite.exec db "CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT NOT NULL);"
   db
 
-def _settings_to_json s:models.DuetSettings -> String
+pub def _settings_to_json s:models.DuetSettings -> String
   mut dirs: Array[String] = []
   for d in s.library_dirs
     dirs.push (json.quote d)
@@ -87,17 +197,134 @@ def _settings_to_json s:models.DuetSettings -> String
   ]
   json.obj fields
 
-def settings_to_json s:models.DuetSettings -> String
+pub def settings_to_json s:models.DuetSettings -> String
   _settings_to_json s
 
-def save_settings db:sqlite.Db s:models.DuetSettings -> ()
+pub def _default_nested_settings_json s:models.DuetSettings -> String
+  mut dirs: Array[String] = []
+  for d in s.library_dirs
+    dirs.push (json.quote d)
+  qbit = json.obj [
+    json.kv_bool "enabled" s.qbit_enabled,
+    json.kv "url" s.qbit_url,
+    json.kv "username" "admin",
+    json.kv "password" "",
+    json.kv "category_ebooks" "duet-ebooks",
+    json.kv "category_audiobooks" "duet-audiobooks",
+    json.kv_bool "auto_import" true,
+    json.kv "host_save_path" ""
+  ]
+  free_s = json.obj [
+    json.kv_bool "gutenberg" s.src_gutenberg,
+    json.kv_bool "standard_ebooks" s.src_standard_ebooks,
+    json.kv_bool "librivox" s.src_librivox,
+    json.kv_bool "internet_archive" s.src_internet_archive,
+    json.kv_bool "annas_archive" s.src_annas_archive,
+    json.kv_bool "libgen" s.src_libgen,
+    json.kv_bool "audiobookbay" s.src_audiobookbay
+  ]
+  aa = json.obj [
+    json.kv "mirror" "https://annas-archive.gl",
+    json.kv "secret_key" "",
+    json.kv "browser_cookies" "",
+    json.kv "browser_profile_dir" "/mnt/stuff/browser-profile",
+    json.kv "webdriver_url" "http://127.0.0.1:4444",
+    json.kv "viewer_url" ""
+  ]
+  lg = json.obj [json.kv "base_url" "https://libgen.li"]
+  abb = json.obj [json.kv "base_url" "https://audiobookbay.lu"]
+  ai = json.obj [
+    json.kv "llm_provider" "local",
+    json.kv "llm_url" "http://localhost:11434/v1",
+    json.kv "llm_api_key" "",
+    json.kv "llm_model" s.chat_model,
+    json.kv "anthropic_api_key" "",
+    json.kv "anthropic_model" "claude-opus-5-5",
+    json.kv "openai_api_key" "",
+    json.kv "openai_model" "",
+    json.kv "cli_model" "",
+    json.kv "service_url" "https://openrouter.ai/api/v1",
+    json.kv "service_key" "",
+    json.kv "service_model" "",
+    json.kv "stt_url" "http://127.0.0.1:8880/v1",
+    json.kv "stt_model" "large-v3-turbo",
+    json.kv "tts_url" "http://127.0.0.1:8880/v1",
+    json.kv "tts_model" "qwen3-tts",
+    json.kv "narrator_voice" "assistant",
+    json.kv "assistant_voice" "A warm, clear, friendly voice, relaxed and conversational.",
+    json.kv "python" "python3",
+    json.kv "workers_dir" "workers",
+    json.kv "device" "auto",
+    json.kv_bool "auto_start_voices" true,
+    _kv_raw "voice_idle_minutes" "5.0",
+    json.kv "vision_provider" "local",
+    json.kv "vision_url" "http://localhost:11434/v1",
+    json.kv "vision_model" "qwen3-vl:8b",
+    json.kv "translate_to" "English"
+  ]
+  rdr = json.obj [
+    json.kv_int "font_size" s.reader_font_size,
+    json.kv "font" "Georgia, serif",
+    json.kv "theme" s.reader_theme,
+    _kv_raw "line_height" "1.6",
+    _kv_raw "playback_rate" "1.0",
+    json.kv_bool "follow_audio" s.reader_follow_audio,
+    json.kv "layout" s.reader_layout,
+    json.kv "spread" "auto",
+    json.kv_bool "page_curl" s.reader_page_curl,
+    json.kv_bool "pictures" false
+  ]
+  vpn = json.obj [
+    json.kv_bool "enabled" s.vpn_enabled,
+    json.kv "container" "pia_vpn",
+    json.kv "compose_dir" "",
+    json.kv "dependents" "vpn-proxy geckodriver aa-browser qbittorrent-vpn qbittorrent-port-update prowlarr"
+  ]
+  json.obj [
+    _kv_raw "library_dirs" (json.arr dirs),
+    json.kv "import_dir" s.import_dir,
+    json.kv "proxy_url" s.proxy_url,
+    json.kv "inbox_dir" s.inbox_dir,
+    json.kv "browser_url" "",
+    _kv_raw "qbittorrent" qbit,
+    _kv_raw "indexers" "[]",
+    _kv_raw "free_sources" free_s,
+    _kv_raw "annas_archive" aa,
+    _kv_raw "libgen" lg,
+    _kv_raw "audiobookbay" abb,
+    _kv_raw "ai" ai,
+    _kv_raw "reader" rdr,
+    _kv_raw "vpn" vpn,
+    json.kv_bool "setup_done" s.setup_done
+  ]
+
+pub def get_settings_api_json db:sqlite.Db -> String
+  if sqlite.is_open db
+    rows = sqlite.query db "SELECT data FROM settings WHERE id = 1;"
+    if not rows.is_empty
+      raw = rows[0][0].trim
+      if (raw.contains "\"qbittorrent\"") or (raw.contains "\"reader\"")
+        return raw
+  _default_nested_settings_json (load_settings db)
+
+pub def save_settings_api_json db:sqlite.Db raw_body:String -> String
+  if not (sqlite.is_open db)
+    return raw_body
+  t = raw_body.trim
+  if (t.contains "\"qbittorrent\"") or (t.contains "\"reader\"") or (t.contains "\"ai\"")
+    sql = "INSERT INTO settings (id, data) VALUES (1, ${sqlite.sql_quote t}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;"
+    _ = sqlite.exec db sql
+    return t
+  get_settings_api_json db
+
+pub def save_settings db:sqlite.Db s:models.DuetSettings -> ()
   if not (sqlite.is_open db)
     return ()
   raw = _settings_to_json s
   sql = "INSERT INTO settings (id, data) VALUES (1, ${sqlite.sql_quote raw}) ON CONFLICT(id) DO UPDATE SET data = excluded.data;"
   _ = sqlite.exec db sql
 
-def load_settings db:sqlite.Db -> DuetSettings
+pub def load_settings db:sqlite.Db -> DuetSettings
   mut s = models.default_settings
   if not (sqlite.is_open db)
     return s
@@ -106,6 +333,76 @@ def load_settings db:sqlite.Db -> DuetSettings
     save_settings db s
     return s
   raw = rows[0][0]
+  if (raw.contains "\"qbittorrent\"") or (raw.contains "\"reader\"")
+    j = (json.try_parse raw) ?? json.null_val
+    if j.is_object
+      if j.has "library_dirs"
+        mut dirs: Array[String] = []
+        arr = json.array_items (json.stringify (j.get "library_dirs"))
+        for item in arr
+          ds = item.to_str.trim
+          if not ds.is_empty
+            dirs.push ds
+        s.library_dirs = dirs
+      if j.has "import_dir"
+        s.import_dir = (j.get "import_dir").to_str
+      if j.has "inbox_dir"
+        s.inbox_dir = (j.get "inbox_dir").to_str
+      if j.has "proxy_url"
+        s.proxy_url = (j.get "proxy_url").to_str
+      if j.has "setup_done"
+        s.setup_done = (j.get "setup_done").to_bool
+      if j.has "qbittorrent"
+        q = j.get "qbittorrent"
+        if q.is_object
+          if q.has "enabled"
+            s.qbit_enabled = (q.get "enabled").to_bool
+          if q.has "url"
+            s.qbit_url = (q.get "url").to_str
+      if j.has "free_sources"
+        fs_j = j.get "free_sources"
+        if fs_j.is_object
+          if fs_j.has "gutenberg"
+            s.src_gutenberg = (fs_j.get "gutenberg").to_bool
+          if fs_j.has "standard_ebooks"
+            s.src_standard_ebooks = (fs_j.get "standard_ebooks").to_bool
+          if fs_j.has "internet_archive"
+            s.src_internet_archive = (fs_j.get "internet_archive").to_bool
+          if fs_j.has "librivox"
+            s.src_librivox = (fs_j.get "librivox").to_bool
+          if fs_j.has "annas_archive"
+            s.src_annas_archive = (fs_j.get "annas_archive").to_bool
+          if fs_j.has "libgen"
+            s.src_libgen = (fs_j.get "libgen").to_bool
+          if fs_j.has "audiobookbay"
+            s.src_audiobookbay = (fs_j.get "audiobookbay").to_bool
+      if j.has "vpn"
+        v = j.get "vpn"
+        if v.is_object and (v.has "enabled")
+          s.vpn_enabled = (v.get "enabled").to_bool
+      if j.has "ai"
+        ai = j.get "ai"
+        if ai.is_object
+          if ai.has "llm_url"
+            s.chat_endpoint = (ai.get "llm_url").to_str
+          if ai.has "llm_model"
+            s.chat_model = (ai.get "llm_model").to_str
+          if ai.has "tts_url"
+            s.tts_endpoint = (ai.get "tts_url").to_str
+      if j.has "reader"
+        rd = j.get "reader"
+        if rd.is_object
+          if rd.has "theme"
+            s.reader_theme = (rd.get "theme").to_str
+          if rd.has "font_size"
+            s.reader_font_size = (rd.get "font_size").to_i64
+          if rd.has "layout"
+            s.reader_layout = (rd.get "layout").to_str
+          if rd.has "follow_audio"
+            s.reader_follow_audio = (rd.get "follow_audio").to_bool
+          if rd.has "page_curl"
+            s.reader_page_curl = (rd.get "page_curl").to_bool
+      return s
   dirs_raw = (json.get raw "library_dirs_raw") ?? ""
   if not dirs_raw.is_empty
     mut dirs: Array[String] = []
@@ -143,9 +440,32 @@ def load_settings db:sqlite.Db -> DuetSettings
   s.dark_ui = ((json.get raw "dark_ui") ?? "false") == "true"
   s
 
-def list_works db:sqlite.Db -> Array[models.WorkSummary]
+pub def list_works db:sqlite.Db -> Array[models.WorkSummary]
   mut out: Array[models.WorkSummary] = []
   if not (sqlite.is_open db)
+    return out
+  if _table_has_col db "positions" "data"
+    sync_expr = if _has_table db "sync_maps" then "EXISTS(SELECT 1 FROM sync_maps s WHERE s.work_id=w.id)" else "EXISTS(SELECT 1 FROM sync_spans s WHERE s.work_id=w.id)"
+    q = "SELECT w.id, w.title, COALESCE(w.author,''), COALESCE(w.series,''), COALESCE(w.series_index,''), COALESCE(w.year,0), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='ebook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin!='generated'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin='generated'), $sync_expr, COALESCE((SELECT p.data FROM positions p WHERE p.work_id=w.id), '') FROM works w ORDER BY COALESCE((SELECT p2.updated_at FROM positions p2 WHERE p2.work_id=w.id), '') DESC, w.author, w.series, w.series_index, w.title;"
+    rows = sqlite.query db q
+    for r in rows
+      if r.length >= 12
+        title = r[1]
+        out.push (WorkSummary {
+          id: _to_i64 r[0],
+          title: title,
+          author: r[2],
+          series: r[3],
+          series_index: _to_i64 r[4],
+          year: _to_i64 r[5],
+          has_ebook: _to_bool r[6],
+          has_audiobook: _to_bool r[7],
+          has_narration: _to_bool r[8],
+          has_cast: _to_bool r[9],
+          has_sync: _to_bool r[10],
+          progress_pct: _fraction_pct_from_pos_json r[11],
+          cover_hue: models.hue_of title
+        })
     return out
   q = "SELECT w.id, w.title, COALESCE(w.author,''), COALESCE(w.series,''), w.series_index, w.year, EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='ebook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin!='generated'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin='generated'), EXISTS(SELECT 1 FROM sync_spans s WHERE s.work_id=w.id), COALESCE((SELECT p.fraction_pct FROM positions p WHERE p.work_id=w.id), 0) FROM works w ORDER BY (SELECT COALESCE(p2.fraction_pct, 0) FROM positions p2 WHERE p2.work_id=w.id) DESC, w.id ASC;"
   rows = sqlite.query db q
@@ -169,7 +489,274 @@ def list_works db:sqlite.Db -> Array[models.WorkSummary]
       })
   out
 
-def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
+pub def list_works_api_json db:sqlite.Db -> String
+  mut items: Array[String] = []
+  if not (sqlite.is_open db)
+    return "[]"
+  has_pos_data = _table_has_col db "positions" "data"
+  has_cover = _table_has_col db "works" "cover_path"
+  has_sm = _has_table db "sync_maps"
+  cover_expr = if has_cover then "COALESCE(w.cover_path,'')" else "''"
+  sync_expr = if has_sm then "EXISTS(SELECT 1 FROM sync_maps s WHERE s.work_id=w.id)" else "EXISTS(SELECT 1 FROM sync_spans s WHERE s.work_id=w.id)"
+  pos_expr = if has_pos_data then "COALESCE((SELECT p.data FROM positions p WHERE p.work_id=w.id), '')" else "COALESCE((SELECT p.fraction_pct FROM positions p WHERE p.work_id=w.id), '')"
+  order_expr = if has_pos_data then "COALESCE((SELECT p2.updated_at FROM positions p2 WHERE p2.work_id=w.id), '') DESC, w.author, w.series, w.series_index, w.title" else "w.id ASC"
+  q = "SELECT w.id, w.title, COALESCE(w.author,''), COALESCE(w.series,''), COALESCE(w.series_index,''), COALESCE(w.year,''), $cover_expr, EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='ebook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin!='generated'), EXISTS(SELECT 1 FROM assets a WHERE a.work_id=w.id AND a.kind='audiobook' AND a.origin='generated'), $sync_expr, $pos_expr FROM works w ORDER BY $order_expr;"
+  rows = sqlite.query db q
+  for r in rows
+    if r.length >= 13
+      wid = _to_i64 r[0]
+      title = if has_pos_data then r[1] else _unesc r[1]
+      author = if has_pos_data then r[2] else _unesc r[2]
+      series = if has_pos_data then r[3] else _unesc r[3]
+      sidx = r[4].trim
+      yr = r[5].trim
+      cpath = r[6].trim
+      mut curl = ""
+      if not cpath.is_empty
+        curl = _cover_url_for wid cpath
+      elif not has_cover
+        curl = "/api/works/${wid}/cover"
+      mut prog_raw = "null"
+      if has_pos_data
+        pr = r[12].trim
+        if not pr.is_empty
+          pj = (json.try_parse pr) ?? json.null_val
+          if pj.is_object and (pj.has "fraction")
+            prog_raw = json.stringify (pj.get "fraction")
+      else
+        pv = _to_i64 r[12]
+        if pv > 0
+          prog_raw = "${pv / 100}.${(pv % 100) / 10}${pv % 10}"
+      items.push (json.obj [
+        json.kv_int "id" wid,
+        json.kv "title" title,
+        _kv_opt_str "author" author,
+        _kv_opt_str "series" series,
+        _kv_opt_num "series_index" sidx,
+        _kv_opt_num "year" yr,
+        json.kv_bool "has_ebook" (_to_bool r[7]),
+        json.kv_bool "has_audiobook" (_to_bool r[8]),
+        json.kv_bool "has_narration" (_to_bool r[9]),
+        json.kv_bool "has_cast" (_to_bool r[10]),
+        json.kv_bool "has_sync" (_to_bool r[11]),
+        _kv_opt_str "cover_url" curl,
+        _kv_raw "progress" prog_raw
+      ])
+  json.arr items
+
+pub def work_cover_path db:sqlite.Db work_id:i64 -> String
+  if not (sqlite.is_open db) or (not (_table_has_col db "works" "cover_path"))
+    return ""
+  rows = sqlite.query db "SELECT COALESCE(cover_path,'') FROM works WHERE id = $work_id LIMIT 1;"
+  if rows.is_empty
+    return ""
+  rows[0][0].trim
+
+pub def get_position_api_json db:sqlite.Db work_id:i64 -> String
+  if not (sqlite.is_open db)
+    return "null"
+  if _table_has_col db "positions" "data"
+    rows = sqlite.query db "SELECT data FROM positions WHERE work_id = $work_id LIMIT 1;"
+    if rows.is_empty or rows[0][0].trim.is_empty
+      return "null"
+    return rows[0][0].trim
+  pr = sqlite.query db "SELECT chapter, sentence, track, seconds, fraction_pct FROM positions WHERE work_id = $work_id LIMIT 1;"
+  if pr.is_empty or pr[0].length < 5
+    return "null"
+  fp = _to_i64 pr[0][4]
+  frac = "${fp / 100}.${(fp % 100) / 10}${fp % 10}"
+  json.obj [
+    json.kv_int "chapter" (_to_i64 pr[0][0]),
+    json.kv_int "sentence" (_to_i64 pr[0][1]),
+    json.kv_int "track" (_to_i64 pr[0][2]),
+    _kv_num "seconds" pr[0][3] "0.0",
+    _kv_raw "fraction" frac,
+    _kv_raw "updated_at" "null"
+  ]
+
+pub def save_position_api_json db:sqlite.Db work_id:i64 raw_body:String -> ()
+  if not (sqlite.is_open db)
+    return ()
+  if _table_has_col db "positions" "data"
+    t = raw_body.trim
+    if t.is_empty
+      return ()
+    sql = "INSERT INTO positions (work_id, data, updated_at) VALUES ($work_id, ${sqlite.sql_quote t}, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) ON CONFLICT(work_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at;"
+    _ = sqlite.exec db sql
+    return ()
+  j = (json.try_parse raw_body) ?? json.null_val
+  if not j.is_object
+    return ()
+  ch = if j.has "chapter" then (j.get "chapter").to_i64 else 0
+  se = if j.has "sentence" then (j.get "sentence").to_i64 else 0
+  tr = if j.has "track" then (j.get "track").to_i64 else 0
+  sc = if j.has "seconds" then (j.get "seconds").to_i64 else 0
+  mut fp: i64 = 0
+  if j.has "fraction_pct"
+    fp = (j.get "fraction_pct").to_i64
+  elif j.has "fraction"
+    fp = ((j.get "fraction").to_f64 * 100.0) as i64
+  save_position db work_id (Position { chapter: ch, sentence: se, track: tr, seconds: sc, fraction_pct: fp })
+
+pub def list_synced_pairs_json db:sqlite.Db work_id:i64 -> String
+  if not (sqlite.is_open db) or (not (_has_table db "sync_maps"))
+    return "[]"
+  rows = sqlite.query db "SELECT ebook_asset, audiobook_asset FROM sync_maps WHERE work_id = $work_id ORDER BY created_at DESC;"
+  mut pairs: Array[String] = []
+  for r in rows
+    if r.length >= 2
+      pairs.push "[${_to_i64 r[0]},${_to_i64 r[1]}]"
+  json.arr pairs
+
+pub def get_sync_map_path db:sqlite.Db ebook_id:i64 audio_id:i64 -> String
+  if not (sqlite.is_open db) or (not (_has_table db "sync_maps"))
+    return ""
+  rows = sqlite.query db "SELECT path FROM sync_maps WHERE ebook_asset = $ebook_id AND audiobook_asset = $audio_id LIMIT 1;"
+  if rows.is_empty
+    return ""
+  rows[0][0].trim
+
+pub def set_default_edition db:sqlite.Db work_id:i64 asset_id:i64 -> bool
+  if not (sqlite.is_open db) or (not (_table_has_col db "works" "default_ebook"))
+    return false
+  rows = sqlite.query db "SELECT kind FROM assets WHERE id = $asset_id AND work_id = $work_id LIMIT 1;"
+  if rows.is_empty
+    return false
+  kind = rows[0][0]
+  if kind == "ebook"
+    _ = sqlite.exec db "UPDATE works SET default_ebook = $asset_id WHERE id = $work_id;"
+    return true
+  elif kind == "audiobook"
+    _ = sqlite.exec db "UPDATE works SET default_audio = $asset_id WHERE id = $work_id;"
+    return true
+  false
+
+pub def get_track_disk_path db:sqlite.Db asset_id:i64 idx:i64 -> String
+  if not (sqlite.is_open db)
+    return ""
+  col = if _table_has_col db "tracks" "path" then "path" else "url"
+  rows = sqlite.query db "SELECT $col FROM tracks WHERE asset_id = $asset_id AND idx = $idx LIMIT 1;"
+  if rows.is_empty
+    return ""
+  if col == "path"
+    return rows[0][0]
+  _unesc rows[0][0]
+
+pub def work_detail_api_json db:sqlite.Db work_id:i64 -> String
+  if not (sqlite.is_open db)
+    return ""
+  has_pos_data = _table_has_col db "positions" "data"
+  has_cover = _table_has_col db "works" "cover_path"
+  has_subj = _table_has_col db "works" "subjects"
+  has_def = _table_has_col db "works" "default_ebook"
+  cover_expr = if has_cover then "COALESCE(cover_path,'')" else "''"
+  subj_expr = if has_subj then "COALESCE(subjects,'')" else "''"
+  def_e_expr = if has_def then "COALESCE(default_ebook,'')" else "''"
+  def_a_expr = if has_def then "COALESCE(default_audio,'')" else "''"
+  wr = sqlite.query db "SELECT id, title, COALESCE(author,''), COALESCE(series,''), COALESCE(series_index,''), COALESCE(description,''), COALESCE(year,''), $subj_expr, COALESCE(pages,''), $cover_expr, $def_e_expr, $def_a_expr FROM works WHERE id = $work_id LIMIT 1;"
+  if wr.is_empty or wr[0].length < 12
+    return ""
+  r = wr[0]
+  title = if has_pos_data then r[1] else _unesc r[1]
+  author = if has_pos_data then r[2] else _unesc r[2]
+  series = if has_pos_data then r[3] else _unesc r[3]
+  sidx = r[4].trim
+  desc = if has_pos_data then r[5] else _unesc r[5]
+  yr = r[6].trim
+  subj_raw = r[7]
+  pg = r[8].trim
+  cpath = r[9].trim
+  def_e = r[10].trim
+  def_a = r[11].trim
+  mut curl = ""
+  if not cpath.is_empty
+    curl = _cover_url_for work_id cpath
+  elif not has_cover
+    curl = "/api/works/${work_id}/cover"
+
+  mut subjs: Array[String] = []
+  if not subj_raw.is_empty
+    for line in (subj_raw.split "\n")
+      t = line.trim
+      if not t.is_empty
+        subjs.push (json.quote t)
+
+  sz_col = if _table_has_col db "assets" "size" then "size" else "size_bytes"
+  ar = sqlite.query db "SELECT id, work_id, kind, format, path, COALESCE($sz_col,0), COALESCE(duration_secs,''), origin FROM assets WHERE work_id = $work_id ORDER BY kind ASC, id ASC;"
+  mut aitems: Array[String] = []
+  for arow in ar
+    if arow.length >= 8
+      aid = _to_i64 arow[0]
+      apath = if has_pos_data then arow[4] else _unesc arow[4]
+      adur = arow[6].trim
+      tr = sqlite.query db "SELECT idx, title, duration_secs FROM tracks WHERE asset_id = $aid ORDER BY idx ASC;"
+      mut titems: Array[String] = []
+      for trow in tr
+        if trow.length >= 3
+          tidx = _to_i64 trow[0]
+          ttitle = if has_pos_data then trow[1] else _unesc trow[1]
+          titems.push (json.obj [
+            json.kv_int "index" tidx,
+            json.kv "title" ttitle,
+            _kv_num "duration_secs" trow[2] "0.0",
+            json.kv "url" "/api/assets/${aid}/tracks/${tidx}"
+          ])
+      aitems.push (json.obj [
+        json.kv_int "id" aid,
+        json.kv_int "work_id" work_id,
+        json.kv "kind" arow[2],
+        json.kv "format" arow[3],
+        json.kv "path" apath,
+        json.kv_int "size" (_to_i64 arow[5]),
+        _kv_opt_num "duration_secs" adur,
+        _kv_raw "tracks" (json.arr titems),
+        json.kv "origin" arow[7]
+      ])
+
+  mut has_sync = false
+  if _has_table db "sync_maps"
+    sm = sqlite.query db "SELECT 1 FROM sync_maps WHERE work_id = $work_id LIMIT 1;"
+    has_sync = not sm.is_empty
+  else
+    ss = sqlite.query db "SELECT 1 FROM sync_spans WHERE work_id = $work_id LIMIT 1;"
+    has_sync = not ss.is_empty
+
+  cr = sqlite.query db "SELECT id, name, COALESCE(description,''), COALESCE(voice,''), is_narrator FROM cast_members WHERE work_id = $work_id ORDER BY is_narrator DESC, name ASC;"
+  mut citems: Array[String] = []
+  for crow in cr
+    if crow.length >= 5
+      cname = if has_pos_data then crow[1] else _unesc crow[1]
+      cdesc = if has_pos_data then crow[2] else _unesc crow[2]
+      cvoice = if has_pos_data then crow[3] else _unesc crow[3]
+      citems.push (json.obj [
+        json.kv_int "id" (_to_i64 crow[0]),
+        json.kv "name" cname,
+        json.kv "description" cdesc,
+        _kv_opt_str "voice" cvoice,
+        json.kv_bool "is_narrator" (_to_bool crow[4])
+      ])
+
+  pos_j = get_position_api_json db work_id
+  json.obj [
+    json.kv_int "id" work_id,
+    json.kv "title" title,
+    _kv_opt_str "author" author,
+    _kv_opt_str "series" series,
+    _kv_opt_num "series_index" sidx,
+    _kv_opt_str "description" desc,
+    _kv_opt_num "year" yr,
+    _kv_raw "subjects" (json.arr subjs),
+    _kv_opt_num "pages" pg,
+    _kv_opt_str "cover_url" curl,
+    _kv_raw "assets" (json.arr aitems),
+    _kv_raw "position" pos_j,
+    json.kv_bool "has_sync" has_sync,
+    _kv_raw "cast" (json.arr citems),
+    _kv_opt_num "default_ebook" def_e,
+    _kv_opt_num "default_audio" def_a
+  ]
+
+pub def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
   mut sum = WorkSummary {
     id: work_id, title: "Unknown Book", author: "", series: "", series_index: 0, year: 0,
     has_ebook: false, has_audiobook: false, has_narration: false, has_cast: false,
@@ -183,19 +770,23 @@ def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
   mut spans: Array[models.SyncSpan] = []
 
   if sqlite.is_open db
-    wr = sqlite.query db "SELECT id, title, COALESCE(author,''), COALESCE(series,''), series_index, year, pages, COALESCE(description,'') FROM works WHERE id = $work_id;"
+    has_pos_data = _table_has_col db "positions" "data"
+    sz_col = if _table_has_col db "assets" "size" then "size" else "size_bytes"
+    trk_col = if _table_has_col db "tracks" "path" then "path" else "url"
+
+    wr = sqlite.query db "SELECT id, title, COALESCE(author,''), COALESCE(series,''), COALESCE(series_index,0), COALESCE(year,0), COALESCE(pages,0), COALESCE(description,'') FROM works WHERE id = $work_id;"
     if not wr.is_empty and wr[0].length >= 8
-      t = _unesc wr[0][1]
+      t = if has_pos_data then wr[0][1] else _unesc wr[0][1]
       sum.title = t
-      sum.author = _unesc wr[0][2]
-      sum.series = _unesc wr[0][3]
+      sum.author = if has_pos_data then wr[0][2] else _unesc wr[0][2]
+      sum.series = if has_pos_data then wr[0][3] else _unesc wr[0][3]
       sum.series_index = _to_i64 wr[0][4]
       sum.year = _to_i64 wr[0][5]
       pages = _to_i64 wr[0][6]
-      desc = _unesc wr[0][7]
+      desc = if has_pos_data then wr[0][7] else _unesc wr[0][7]
       sum.cover_hue = models.hue_of t
 
-    ar = sqlite.query db "SELECT id, work_id, kind, format, path, size_bytes, duration_secs, origin FROM assets WHERE work_id = $work_id ORDER BY kind DESC, id ASC;"
+    ar = sqlite.query db "SELECT id, work_id, kind, format, path, COALESCE($sz_col,0), COALESCE(duration_secs,0), origin FROM assets WHERE work_id = $work_id ORDER BY kind DESC, id ASC;"
     for row in ar
       if row.length >= 8
         aid = _to_i64 row[0]
@@ -210,31 +801,55 @@ def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
           else
             sum.has_narration = true
         mut trks: Array[models.Track] = []
-        tr = sqlite.query db "SELECT idx, title, duration_secs, url FROM tracks WHERE asset_id = $aid ORDER BY idx ASC;"
+        tr = sqlite.query db "SELECT idx, title, duration_secs, $trk_col FROM tracks WHERE asset_id = $aid ORDER BY idx ASC;"
         for trow in tr
           if trow.length >= 4
-            trks.push (Track { index: _to_i64 trow[0], title: _unesc trow[1], duration_secs: _to_i64 trow[2], url: _unesc trow[3] })
+            ttitle = if has_pos_data then trow[1] else _unesc trow[1]
+            turl = if has_pos_data then trow[3] else _unesc trow[3]
+            trks.push (Track { index: _to_i64 trow[0], title: ttitle, duration_secs: _to_i64 trow[2], url: turl })
+        apath = if has_pos_data then row[4] else _unesc row[4]
         assets.push (Asset {
-          id: aid, work_id: work_id, kind: akind, format: row[3], path: _unesc row[4],
+          id: aid, work_id: work_id, kind: akind, format: row[3], path: apath,
           size_bytes: _to_i64 row[5], duration_secs: _to_i64 row[6], origin: aorig, tracks: trks
         })
 
-    pr = sqlite.query db "SELECT chapter, sentence, track, seconds, fraction_pct FROM positions WHERE work_id = $work_id;"
-    if not pr.is_empty and pr[0].length >= 5
-      pos = Position {
-        chapter: _to_i64 pr[0][0], sentence: _to_i64 pr[0][1],
-        track: _to_i64 pr[0][2], seconds: _to_i64 pr[0][3], fraction_pct: _to_i64 pr[0][4]
-      }
-      sum.progress_pct = pos.fraction_pct
+    if has_pos_data
+      pr = sqlite.query db "SELECT data FROM positions WHERE work_id = $work_id;"
+      if not pr.is_empty and (not pr[0][0].trim.is_empty)
+        pj = (json.try_parse pr[0][0]) ?? json.null_val
+        if pj.is_object
+          pos = Position {
+            chapter: if pj.has "chapter" then (pj.get "chapter").to_i64 else 0,
+            sentence: if pj.has "sentence" then (pj.get "sentence").to_i64 else 0,
+            track: if pj.has "track" then (pj.get "track").to_i64 else 0,
+            seconds: if pj.has "seconds" then (pj.get "seconds").to_i64 else 0,
+            fraction_pct: _fraction_pct_from_pos_json pr[0][0]
+          }
+          sum.progress_pct = pos.fraction_pct
+    else
+      pr = sqlite.query db "SELECT chapter, sentence, track, seconds, fraction_pct FROM positions WHERE work_id = $work_id;"
+      if not pr.is_empty and pr[0].length >= 5
+        pos = Position {
+          chapter: _to_i64 pr[0][0], sentence: _to_i64 pr[0][1],
+          track: _to_i64 pr[0][2], seconds: _to_i64 pr[0][3], fraction_pct: _to_i64 pr[0][4]
+        }
+        sum.progress_pct = pos.fraction_pct
 
-    cr = sqlite.query db "SELECT id, name, description, voice, is_narrator FROM cast_members WHERE work_id = $work_id ORDER BY is_narrator DESC, id ASC;"
+    cr = sqlite.query db "SELECT id, name, COALESCE(description,''), COALESCE(voice,''), is_narrator FROM cast_members WHERE work_id = $work_id ORDER BY is_narrator DESC, id ASC;"
     for crow in cr
       if crow.length >= 5
         cast.push (CastMember {
-          id: _to_i64 crow[0], name: _unesc crow[1], description: _unesc crow[2],
-          voice: _unesc crow[3], is_narrator: _to_bool crow[4]
+          id: _to_i64 crow[0],
+          name: if has_pos_data then crow[1] else _unesc crow[1],
+          description: if has_pos_data then crow[2] else _unesc crow[2],
+          voice: if has_pos_data then crow[3] else _unesc crow[3],
+          is_narrator: _to_bool crow[4]
         })
 
+    if _has_table db "sync_maps"
+      sm = sqlite.query db "SELECT 1 FROM sync_maps WHERE work_id = $work_id LIMIT 1;"
+      if not sm.is_empty
+        sum.has_sync = true
     sr = sqlite.query db "SELECT chapter, sentence, track, start_sec, end_sec FROM sync_spans WHERE work_id = $work_id ORDER BY chapter ASC, sentence ASC;"
     for srow in sr
       if srow.length >= 5
@@ -250,13 +865,24 @@ def get_work_detail db:sqlite.Db work_id:i64 -> models.WorkDetail
     assets: assets, position: pos, cast: cast, sync_spans: spans
   }
 
-def save_position db:sqlite.Db work_id:i64 pos:models.Position -> ()
+pub def save_position db:sqlite.Db work_id:i64 pos:models.Position -> ()
   if not (sqlite.is_open db)
+    return ()
+  if _table_has_col db "positions" "data"
+    frac = "${pos.fraction_pct / 100}.${(pos.fraction_pct % 100) / 10}${pos.fraction_pct % 10}"
+    data = json.obj [
+      json.kv_int "chapter" pos.chapter,
+      json.kv_int "sentence" pos.sentence,
+      json.kv_int "track" pos.track,
+      _kv_raw "seconds" "${pos.seconds}.0",
+      _kv_raw "fraction" frac
+    ]
+    _ = sqlite.exec db "INSERT INTO positions (work_id, data, updated_at) VALUES ($work_id, ${sqlite.sql_quote data}, strftime('%Y-%m-%dT%H:%M:%SZ', 'now')) ON CONFLICT(work_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at;"
     return ()
   sql = "INSERT INTO positions (work_id, chapter, sentence, track, seconds, fraction_pct) VALUES ($work_id, ${pos.chapter}, ${pos.sentence}, ${pos.track}, ${pos.seconds}, ${pos.fraction_pct}) ON CONFLICT(work_id) DO UPDATE SET chapter=excluded.chapter, sentence=excluded.sentence, track=excluded.track, seconds=excluded.seconds, fraction_pct=excluded.fraction_pct;"
   _ = sqlite.exec db sql
 
-def upsert_work_and_asset db:sqlite.Db title:String author:String year:i64 desc:String kind:String fmt:String fpath:String size_bytes:i64 dur_secs:i64 origin:String -> i64
+pub def upsert_work_and_asset db:sqlite.Db title:String author:String year:i64 desc:String kind:String fmt:String fpath:String size_bytes:i64 dur_secs:i64 origin:String -> i64
   if not (sqlite.is_open db)
     return 0
   mk = models.match_key title author
@@ -270,14 +896,15 @@ def upsert_work_and_asset db:sqlite.Db title:String author:String year:i64 desc:
   else
     wid = _to_i64 existing[0][0]
 
+  sz_col = if _table_has_col db "assets" "size" then "size" else "size_bytes"
   a_ex = sqlite.query db "SELECT id FROM assets WHERE path = ${sqlite.sql_quote (_esc fpath)};"
   if a_ex.is_empty
-    _ = sqlite.exec db "INSERT INTO assets (work_id, kind, format, path, size_bytes, duration_secs, origin) VALUES ($wid, ${sqlite.sql_quote kind}, ${sqlite.sql_quote fmt}, ${sqlite.sql_quote (_esc fpath)}, $size_bytes, $dur_secs, ${sqlite.sql_quote origin});"
+    _ = sqlite.exec db "INSERT INTO assets (work_id, kind, format, path, $sz_col, duration_secs, origin) VALUES ($wid, ${sqlite.sql_quote kind}, ${sqlite.sql_quote fmt}, ${sqlite.sql_quote (_esc fpath)}, $size_bytes, $dur_secs, ${sqlite.sql_quote origin});"
   else
-    _ = sqlite.exec db "UPDATE assets SET size_bytes = $size_bytes, duration_secs = $dur_secs WHERE path = ${sqlite.sql_quote (_esc fpath)};"
+    _ = sqlite.exec db "UPDATE assets SET $sz_col = $size_bytes, duration_secs = $dur_secs WHERE path = ${sqlite.sql_quote (_esc fpath)};"
   wid
 
-def get_asset_by_path db:sqlite.Db fpath:String -> i64
+pub def get_asset_by_path db:sqlite.Db fpath:String -> i64
   if not (sqlite.is_open db)
     return 0
   r = sqlite.query db "SELECT id FROM assets WHERE path = ${sqlite.sql_quote (_esc fpath)} LIMIT 1;"
@@ -285,32 +912,48 @@ def get_asset_by_path db:sqlite.Db fpath:String -> i64
     return 0
   _to_i64 r[0][0]
 
-def get_asset_by_id db:sqlite.Db asset_id:i64 -> models.Asset
+pub def get_asset_by_id db:sqlite.Db asset_id:i64 -> models.Asset
   mut out = Asset { id: 0, work_id: 0, kind: "", format: "", path: "", size_bytes: 0, duration_secs: 0, origin: "", tracks: [] }
   if not (sqlite.is_open db)
     return out
-  rows = sqlite.query db "SELECT id, work_id, kind, format, path, size_bytes, duration_secs, origin FROM assets WHERE id = $asset_id LIMIT 1;"
+  has_pos_data = _table_has_col db "positions" "data"
+  sz_col = if _table_has_col db "assets" "size" then "size" else "size_bytes"
+  trk_col = if _table_has_col db "tracks" "path" then "path" else "url"
+  rows = sqlite.query db "SELECT id, work_id, kind, format, path, COALESCE($sz_col,0), COALESCE(duration_secs,0), origin FROM assets WHERE id = $asset_id LIMIT 1;"
   if rows.is_empty or rows[0].length < 8
     return out
   r = rows[0]
   mut trks: Array[models.Track] = []
-  tr = sqlite.query db "SELECT idx, title, duration_secs, url FROM tracks WHERE asset_id = $asset_id ORDER BY idx ASC;"
+  tr = sqlite.query db "SELECT idx, title, duration_secs, $trk_col FROM tracks WHERE asset_id = $asset_id ORDER BY idx ASC;"
   for trow in tr
     if trow.length >= 4
-      trks.push (Track { index: _to_i64 trow[0], title: _unesc trow[1], duration_secs: _to_i64 trow[2], url: _unesc trow[3] })
+      ttitle = if has_pos_data then trow[1] else _unesc trow[1]
+      turl = if has_pos_data then trow[3] else _unesc trow[3]
+      trks.push (Track { index: _to_i64 trow[0], title: ttitle, duration_secs: _to_i64 trow[2], url: turl })
+  apath = if has_pos_data then r[4] else _unesc r[4]
   Asset {
-    id: _to_i64 r[0], work_id: _to_i64 r[1], kind: r[2], format: r[3], path: _unesc r[4],
+    id: _to_i64 r[0], work_id: _to_i64 r[1], kind: r[2], format: r[3], path: apath,
     size_bytes: _to_i64 r[5], duration_secs: _to_i64 r[6], origin: r[7], tracks: trks
   }
 
-def upsert_track db:sqlite.Db asset_id:i64 idx:i64 title:String dur_secs:i64 url:String -> ()
+pub def upsert_track db:sqlite.Db asset_id:i64 idx:i64 title:String dur_secs:i64 url:String -> ()
   if not (sqlite.is_open db) or asset_id <= 0
     return ()
-  _ = sqlite.exec db "INSERT OR REPLACE INTO tracks (asset_id, idx, title, duration_secs, url) VALUES ($asset_id, $idx, ${sqlite.sql_quote (_esc title)}, $dur_secs, ${sqlite.sql_quote (_esc url)});"
+  trk_col = if _table_has_col db "tracks" "path" then "path" else "url"
+  _ = sqlite.exec db "INSERT OR REPLACE INTO tracks (asset_id, idx, title, duration_secs, $trk_col) VALUES ($asset_id, $idx, ${sqlite.sql_quote (_esc title)}, $dur_secs, ${sqlite.sql_quote (_esc url)});"
 
-def list_jobs db:sqlite.Db -> Array[models.JobItem]
+pub def list_jobs db:sqlite.Db -> Array[models.JobItem]
   mut out: Array[models.JobItem] = []
   if not (sqlite.is_open db)
+    return out
+  if _table_has_col db "jobs" "progress"
+    rows = sqlite.query db "SELECT j.id, j.kind, j.work_id, COALESCE(w.title,''), j.status, j.progress, j.message FROM jobs j LEFT JOIN works w ON w.id=j.work_id ORDER BY j.id DESC;"
+    for r in rows
+      if r.length >= 7
+        out.push (JobItem {
+          id: _to_i64 r[0], kind: r[1], work_id: _to_i64 r[2], work_title: r[3],
+          status: r[4], progress_pct: _to_i64 r[5], message: r[6]
+        })
     return out
   rows = sqlite.query db "SELECT id, kind, work_id, work_title, status, progress_pct, message FROM jobs ORDER BY id DESC;"
   for r in rows
@@ -321,27 +964,50 @@ def list_jobs db:sqlite.Db -> Array[models.JobItem]
       })
   out
 
-def add_job db:sqlite.Db kind:String work_id:i64 work_title:String status:String pct:i64 msg:String -> i64
+pub def list_jobs_api_json db:sqlite.Db -> String
+  if not (sqlite.is_open db)
+    return "[]"
+  mut items: Array[String] = []
+  if _table_has_col db "jobs" "progress"
+    rows = sqlite.query db "SELECT id, kind, work_id, status, progress, message, created_at, updated_at FROM jobs ORDER BY id DESC;"
+    for r in rows
+      if r.length >= 8 and r[1] == "convert"
+        items.push (json.obj [
+          json.kv_int "id" (_to_i64 r[0]),
+          json.kv "kind" r[1],
+          json.kv_int "work_id" (_to_i64 r[2]),
+          json.kv "status" r[3],
+          _kv_num "progress" r[4] "0.0",
+          json.kv "message" r[5],
+          json.kv "created_at" r[6],
+          json.kv "updated_at" r[7]
+        ])
+  json.arr items
+
+pub def add_job db:sqlite.Db kind:String work_id:i64 work_title:String status:String pct:i64 msg:String -> i64
   if not (sqlite.is_open db)
     return 0
-  _ = sqlite.exec db "INSERT INTO jobs (kind, work_id, work_title, status, progress_pct, message) VALUES (${sqlite.sql_quote kind}, $work_id, ${sqlite.sql_quote (_esc work_title)}, ${sqlite.sql_quote status}, $pct, ${sqlite.sql_quote (_esc msg)});"
+  if _table_has_col db "jobs" "progress"
+    _ = sqlite.exec db "INSERT INTO jobs (kind, work_id, status, progress, message) VALUES (${sqlite.sql_quote kind}, $work_id, ${sqlite.sql_quote status}, $pct, ${sqlite.sql_quote msg});"
+  else
+    _ = sqlite.exec db "INSERT INTO jobs (kind, work_id, work_title, status, progress_pct, message) VALUES (${sqlite.sql_quote kind}, $work_id, ${sqlite.sql_quote (_esc work_title)}, ${sqlite.sql_quote status}, $pct, ${sqlite.sql_quote (_esc msg)});"
   r = sqlite.query db "SELECT last_insert_rowid();"
   if r.is_empty
     return 0
   _to_i64 r[0][0]
 
-def clear_completed_jobs db:sqlite.Db -> ()
+pub def clear_completed_jobs db:sqlite.Db -> ()
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "DELETE FROM jobs WHERE status = 'done' OR status = 'failed';"
 
-def add_cast_member db:sqlite.Db work_id:i64 name:String desc:String voice:String is_narrator:bool -> ()
+pub def add_cast_member db:sqlite.Db work_id:i64 name:String desc:String voice:String is_narrator:bool -> ()
   if not (sqlite.is_open db)
     return ()
   nr = _bool_i is_narrator
-  _ = sqlite.exec db "INSERT INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($work_id, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote (_esc desc)}, ${sqlite.sql_quote (_esc voice)}, $nr);"
+  _ = sqlite.exec db "INSERT OR REPLACE INTO cast_members (work_id, name, description, voice, is_narrator) VALUES ($work_id, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote (_esc desc)}, ${sqlite.sql_quote (_esc voice)}, $nr);"
 
-def get_illus_style db:sqlite.Db asset_id:i64 -> (bool, String, String, String)
+pub def get_illus_style db:sqlite.Db asset_id:i64 -> (bool, String, String, String)
   if not (sqlite.is_open db) or asset_id <= 0
     return (false, "", "{}", "{}")
   rows = sqlite.query db "SELECT style, characters_json, places_json FROM asset_illus_styles WHERE asset_id = $asset_id LIMIT 1;"
@@ -352,16 +1018,25 @@ def get_illus_style db:sqlite.Db asset_id:i64 -> (bool, String, String, String)
   pl = _unesc rows[0][2]
   (true, st, (if ch.is_empty then "{}" else ch), (if pl.is_empty then "{}" else pl))
 
-def save_illus_style db:sqlite.Db asset_id:i64 style:String characters_json:String="{}" places_json:String="{}" -> ()
+pub def save_illus_style db:sqlite.Db asset_id:i64 style:String characters_json:String="{}" places_json:String="{}" -> ()
   if not (sqlite.is_open db) or asset_id <= 0
     return ()
   ch = if characters_json.trim.is_empty then "{}" else characters_json
   pl = if places_json.trim.is_empty then "{}" else places_json
   _ = sqlite.exec db "INSERT INTO asset_illus_styles (asset_id, style, characters_json, places_json) VALUES ($asset_id, ${sqlite.sql_quote (_esc style)}, ${sqlite.sql_quote (_esc ch)}, ${sqlite.sql_quote (_esc pl)}) ON CONFLICT(asset_id) DO UPDATE SET style = excluded.style, characters_json = excluded.characters_json, places_json = excluded.places_json;"
 
-def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
+pub def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
   mut out: Array[models.DownloadItem] = []
   if not (sqlite.is_open db)
+    return out
+  if _table_has_col db "downloads" "progress"
+    rows = sqlite.query db "SELECT id, name, kind, source, state, progress, COALESCE(size,0), COALESCE(error,'') FROM downloads ORDER BY rowid DESC;"
+    for r in rows
+      if r.length >= 8
+        out.push (DownloadItem {
+          id: r[0], name: r[1], kind: r[2], source: r[3], state: r[4],
+          progress_pct: _to_i64 r[5], size_bytes: _to_i64 r[6], error_msg: r[7]
+        })
     return out
   rows = sqlite.query db "SELECT id, name, kind, source, state, progress_pct, size_bytes, error_msg FROM downloads ORDER BY rowid DESC;"
   for r in rows
@@ -372,36 +1047,77 @@ def list_downloads db:sqlite.Db -> Array[models.DownloadItem]
       })
   out
 
-def add_download db:sqlite.Db id:String name:String kind:String source:String state:String pct:i64 size_bytes:i64 -> ()
+pub def list_downloads_api_json db:sqlite.Db -> String
   if not (sqlite.is_open db)
+    return "[]"
+  mut items: Array[String] = []
+  if _table_has_col db "downloads" "progress"
+    rows = sqlite.query db "SELECT id, name, kind, source, state, progress, COALESCE(size,''), COALESCE(error,'') FROM downloads ORDER BY rowid DESC;"
+    for r in rows
+      if r.length >= 8
+        dkind = if r[2] == "audiobook" then "audiobook" else "ebook"
+        items.push (json.obj [
+          json.kv "id" r[0],
+          json.kv "name" r[1],
+          json.kv "kind" dkind,
+          _kv_num "progress" r[5] "0.0",
+          json.kv "state" r[4],
+          _kv_opt_num "size" r[6],
+          json.kv "source" r[3],
+          _kv_raw "started_at" "null",
+          _kv_opt_str "error" r[7]
+        ])
+    return json.arr items
+  for d in (list_downloads db)
+    dkind = if d.kind == "audiobook" then "audiobook" else "ebook"
+    prog = "${d.progress_pct / 100}.${(d.progress_pct % 100) / 10}${d.progress_pct % 10}"
+    items.push (json.obj [
+      json.kv "id" d.id,
+      json.kv "name" d.name,
+      json.kv "kind" dkind,
+      _kv_raw "progress" prog,
+      json.kv "state" d.state,
+      json.kv_int "size" d.size_bytes,
+      json.kv "source" d.source,
+      _kv_raw "started_at" "null",
+      _kv_opt_str "error" d.error_msg
+    ])
+  json.arr items
+
+pub def add_download db:sqlite.Db id:String name:String kind:String source:String state:String pct:i64 size_bytes:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  if _table_has_col db "downloads" "progress"
+    prog = "${pct / 100}.${(pct % 100) / 10}${pct % 10}"
+    _ = sqlite.exec db "INSERT OR REPLACE INTO downloads (id, name, kind, source, state, progress, size, error) VALUES (${sqlite.sql_quote id}, ${sqlite.sql_quote name}, ${sqlite.sql_quote kind}, ${sqlite.sql_quote source}, ${sqlite.sql_quote state}, $prog, $size_bytes, NULL);"
     return ()
   _ = sqlite.exec db "INSERT OR REPLACE INTO downloads (id, name, kind, source, state, progress_pct, size_bytes, error_msg) VALUES (${sqlite.sql_quote id}, ${sqlite.sql_quote (_esc name)}, ${sqlite.sql_quote kind}, ${sqlite.sql_quote source}, ${sqlite.sql_quote state}, $pct, $size_bytes, '');"
 
-def delete_download db:sqlite.Db id:String -> ()
+pub def delete_download db:sqlite.Db id:String -> ()
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "DELETE FROM downloads WHERE id = ${sqlite.sql_quote id};"
 
-def save_sync_spans db:sqlite.Db work_id:i64 spans:Array[models.SyncSpan] -> ()
+pub def save_sync_spans db:sqlite.Db work_id:i64 spans:Array[models.SyncSpan] -> ()
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "DELETE FROM sync_spans WHERE work_id = $work_id;"
   for sp in spans
     _ = sqlite.exec db "INSERT INTO sync_spans (work_id, chapter, sentence, track, start_sec, end_sec) VALUES ($work_id, ${sp.chapter}, ${sp.sentence}, ${sp.track}, ${sp.start_sec}, ${sp.end_sec});"
 
-def update_work_meta db:sqlite.Db work_id:i64 title:String author:String -> ()
+pub def update_work_meta db:sqlite.Db work_id:i64 title:String author:String -> ()
   if not (sqlite.is_open db)
     return ()
   if not title.trim.is_empty
-    _ = sqlite.exec db "UPDATE works SET title = ${sqlite.sql_quote (_esc title.trim)} WHERE id = $work_id;"
+    _ = sqlite.exec db "UPDATE works SET title = ${sqlite.sql_quote title.trim} WHERE id = $work_id;"
   if not author.trim.is_empty
-    _ = sqlite.exec db "UPDATE works SET author = ${sqlite.sql_quote (_esc author.trim)} WHERE id = $work_id;"
-  rows = sqlite.query db "SELECT title, author FROM works WHERE id = $work_id LIMIT 1;"
+    _ = sqlite.exec db "UPDATE works SET author = ${sqlite.sql_quote author.trim} WHERE id = $work_id;"
+  rows = sqlite.query db "SELECT title, COALESCE(author,'') FROM works WHERE id = $work_id LIMIT 1;"
   if not rows.is_empty and rows[0].length >= 2
-    mk = models.match_key (_unesc rows[0][0]) (_unesc rows[0][1])
+    mk = models.match_key rows[0][0] rows[0][1]
     _ = sqlite.exec db "UPDATE works SET match_key = ${sqlite.sql_quote mk} WHERE id = $work_id;"
 
-def merge_works db:sqlite.Db target_id:i64 source_id:i64 -> bool
+pub def merge_works db:sqlite.Db target_id:i64 source_id:i64 -> bool
   if not (sqlite.is_open db) or target_id <= 0 or source_id <= 0 or target_id == source_id
     return false
   t_chk = sqlite.query db "SELECT id FROM works WHERE id = $target_id;"
@@ -414,15 +1130,27 @@ def merge_works db:sqlite.Db target_id:i64 source_id:i64 -> bool
   _ = sqlite.exec db "DELETE FROM works WHERE id = $source_id;"
   true
 
-def delete_work db:sqlite.Db work_id:i64 -> bool
+pub def delete_work db:sqlite.Db work_id:i64 -> bool
   if not (sqlite.is_open db) or work_id <= 0
     return false
   _ = sqlite.exec db "DELETE FROM works WHERE id = $work_id;"
   true
 
-def list_shows db:sqlite.Db -> Array[models.PodcastShow]
+pub def list_shows db:sqlite.Db -> Array[models.PodcastShow]
   mut out: Array[models.PodcastShow] = []
   if not (sqlite.is_open db)
+    return out
+  if _table_has_col db "shows" "skip_ads"
+    ep_tbl = if _has_table db "show_episodes" then "show_episodes" else "episodes"
+    rows = sqlite.query db "SELECT s.id, s.title, COALESCE(s.author,''), COALESCE(s.kind,'rss'), s.feed_url, s.skip_ads, (SELECT COUNT(*) FROM $ep_tbl e WHERE e.show_id=s.id) FROM shows s ORDER BY s.id ASC;"
+    for r in rows
+      if r.length >= 7
+        title = r[1]
+        out.push (PodcastShow {
+          id: _to_i64 r[0], title: title, author: r[2], category: r[3],
+          feed_url: r[4], episode_count: _to_i64 r[6], auto_ad_skip: _to_bool r[5],
+          cover_hue: models.hue_of title
+        })
     return out
   rows = sqlite.query db "SELECT s.id, s.title, s.author, s.category, s.feed_url, s.auto_ad_skip, (SELECT COUNT(*) FROM episodes e WHERE e.show_id=s.id) FROM shows s ORDER BY s.id ASC;"
   for r in rows
@@ -435,35 +1163,43 @@ def list_shows db:sqlite.Db -> Array[models.PodcastShow]
       })
   out
 
-def add_show db:sqlite.Db title:String author:String category:String feed_url:String -> ()
+pub def add_show db:sqlite.Db title:String author:String category:String feed_url:String -> ()
   if not (sqlite.is_open db)
+    return ()
+  if _table_has_col db "shows" "skip_ads"
+    _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, feed_url, skip_ads, kind) VALUES (${sqlite.sql_quote title}, ${sqlite.sql_quote author}, ${sqlite.sql_quote feed_url}, 1, 'rss');"
     return ()
   _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
 
-def add_show_get_id db:sqlite.Db title:String author:String category:String feed_url:String -> i64
+pub def add_show_get_id db:sqlite.Db title:String author:String category:String feed_url:String -> i64
   if not (sqlite.is_open db)
     return 0
-  _ = sqlite.exec db "INSERT OR IGNORE INTO shows (title, author, category, feed_url, auto_ad_skip) VALUES (${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc author)}, ${sqlite.sql_quote (_esc category)}, ${sqlite.sql_quote (_esc feed_url)}, 1);"
-  r = sqlite.query db "SELECT id FROM shows WHERE feed_url = ${sqlite.sql_quote (_esc feed_url)} LIMIT 1;"
+  add_show db title author category feed_url
+  r = sqlite.query db "SELECT id FROM shows WHERE feed_url = ${sqlite.sql_quote feed_url} LIMIT 1;"
   if r.is_empty
     return 0
   _to_i64 r[0][0]
 
-def add_episode db:sqlite.Db show_id:i64 title:String published:String dur_secs:i64 summary:String -> ()
+pub def add_episode db:sqlite.Db show_id:i64 title:String published:String dur_secs:i64 summary:String -> ()
   if not (sqlite.is_open db) or show_id <= 0
+    return ()
+  if _has_table db "show_episodes"
+    ex = sqlite.query db "SELECT id FROM show_episodes WHERE show_id = $show_id AND title = ${sqlite.sql_quote title} LIMIT 1;"
+    if ex.is_empty
+      _ = sqlite.exec db "INSERT INTO show_episodes (show_id, guid, title, notes, published, duration, audio_url) VALUES ($show_id, ${sqlite.sql_quote title}, ${sqlite.sql_quote title}, ${sqlite.sql_quote summary}, ${sqlite.sql_quote published}, $dur_secs, '');"
     return ()
   ex = sqlite.query db "SELECT id FROM episodes WHERE show_id = $show_id AND title = ${sqlite.sql_quote (_esc title)} LIMIT 1;"
   if ex.is_empty
     _ = sqlite.exec db "INSERT INTO episodes (show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES ($show_id, ${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc published)}, $dur_secs, 0, 0, 0, ${sqlite.sql_quote (_esc summary)});"
 
-def save_briefing_segments db:sqlite.Db segs:Array[models.BriefingSegment] -> ()
+pub def save_briefing_segments db:sqlite.Db segs:Array[models.BriefingSegment] -> ()
   if not (sqlite.is_open db)
     return ()
   _ = sqlite.exec db "DELETE FROM briefing_segments;"
   for seg in segs
     _ = sqlite.exec db "INSERT INTO briefing_segments (idx, topic, headline, source, start_sec, duration_secs, speaker) VALUES (${seg.index}, ${sqlite.sql_quote (_esc seg.topic)}, ${sqlite.sql_quote (_esc seg.headline)}, ${sqlite.sql_quote (_esc seg.source)}, ${seg.start_sec}, ${seg.duration_secs}, ${sqlite.sql_quote (_esc seg.speaker)});"
 
-def list_briefing_segments db:sqlite.Db -> Array[models.BriefingSegment]
+pub def list_briefing_segments db:sqlite.Db -> Array[models.BriefingSegment]
   mut out: Array[models.BriefingSegment] = []
   if not (sqlite.is_open db)
     return out
@@ -477,19 +1213,216 @@ def list_briefing_segments db:sqlite.Db -> Array[models.BriefingSegment]
       })
   out
 
-def toggle_show_ad_skip db:sqlite.Db show_id:i64 -> ()
+pub def toggle_show_ad_skip db:sqlite.Db show_id:i64 -> ()
   if not (sqlite.is_open db)
+    return ()
+  if _table_has_col db "shows" "skip_ads"
+    _ = sqlite.exec db "UPDATE shows SET skip_ads = CASE WHEN skip_ads = 1 THEN 0 ELSE 1 END WHERE id = $show_id;"
     return ()
   _ = sqlite.exec db "UPDATE shows SET auto_ad_skip = CASE WHEN auto_ad_skip = 1 THEN 0 ELSE 1 END WHERE id = $show_id;"
 
-def update_episode_progress db:sqlite.Db ep_id:i64 progress_secs:i64 -> ()
+pub def update_show_skip_ads db:sqlite.Db show_id:i64 skip_ads:bool -> ()
   if not (sqlite.is_open db)
+    return ()
+  v = _bool_i skip_ads
+  if _table_has_col db "shows" "skip_ads"
+    _ = sqlite.exec db "UPDATE shows SET skip_ads = $v WHERE id = $show_id;"
+  else
+    _ = sqlite.exec db "UPDATE shows SET auto_ad_skip = $v WHERE id = $show_id;"
+
+pub def mark_show_all_played db:sqlite.Db show_id:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  if _has_table db "show_episodes"
+    _ = sqlite.exec db "UPDATE show_episodes SET finished = 1 WHERE show_id = $show_id;"
+
+pub def delete_show db:sqlite.Db show_id:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  _ = sqlite.exec db "DELETE FROM shows WHERE id = $show_id;"
+
+pub def update_episode_progress db:sqlite.Db ep_id:i64 progress_secs:i64 -> ()
+  if not (sqlite.is_open db)
+    return ()
+  if _has_table db "show_episodes"
+    _ = sqlite.exec db "UPDATE show_episodes SET position = $progress_secs, played_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = $ep_id;"
     return ()
   _ = sqlite.exec db "UPDATE episodes SET progress_secs = $progress_secs WHERE id = $ep_id;"
 
-def list_episodes db:sqlite.Db -> Array[models.PodcastEpisode]
+pub def update_show_episode_position db:sqlite.Db ep_id:i64 pos_str:String dur_str:String finished:bool -> ()
+  if not (sqlite.is_open db) or (not (_has_table db "show_episodes"))
+    return ()
+  fin = _bool_i finished
+  mut p = pos_str.trim
+  if p.is_empty
+    p = "0.0"
+  mut d = dur_str.trim
+  if d.is_empty
+    d = "0.0"
+  _ = sqlite.exec db "UPDATE show_episodes SET position = $p, duration = CASE WHEN $d > 0 THEN $d ELSE duration END, finished = $fin, played_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now') WHERE id = $ep_id;"
+
+pub def _default_ad_scan_json -> String
+  "{\"state\":\"\",\"doing\":\"\",\"progress\":0.0,\"checked\":0.0,\"duration\":0.0,\"ads\":[],\"error\":null,\"version\":0,\"heard\":0}"
+
+pub def _read_ad_scan_json data_dir:String ep_id:i64 -> String
+  p = "${data_dir}/shows/episodes/${ep_id}/scan.json"
+  if fs.path_exists p
+    raw = ((fs.read_text p) ?? "").trim
+    if not raw.is_empty
+      return raw
+  _default_ad_scan_json
+
+pub def _show_row_to_api_json r:Array[String] -> String
+  json.obj [
+    json.kv_int "id" (_to_i64 r[0]),
+    json.kv "feed_url" r[1],
+    json.kv "title" r[2],
+    json.kv "author" r[3],
+    json.kv "description" r[4],
+    _kv_opt_str "image" r[5],
+    json.kv "link" r[6],
+    json.kv "kind" r[7],
+    json.kv_bool "skip_ads" (_to_bool r[8]),
+    json.kv_int "unplayed" (_to_i64 r[9]),
+    _kv_opt_str "latest" r[10],
+    json.kv_int "episodes" (_to_i64 r[11])
+  ]
+
+pub def _show_episode_row_to_api_json data_dir:String r:Array[String] -> String
+  eid = _to_i64 r[0]
+  show_kind = r[12]
+  notes_html = r[5]
+  plain = _strip_html_plain notes_html
+  audio_file = "${data_dir}/shows/episodes/${eid}/audio.mp3"
+  downloaded = fs.path_exists audio_file
+  ads_j = _read_ad_scan_json data_dir eid
+  mut img = r[9]
+  if img.is_empty
+    img = r[13]
+  json.obj [
+    json.kv_int "id" eid,
+    json.kv_int "show_id" (_to_i64 r[1]),
+    json.kv "show_title" r[2],
+    json.kv_bool "show_skip_ads" (_to_bool r[3]),
+    json.kv "title" r[4],
+    json.kv "description" plain,
+    json.kv "notes_html" notes_html,
+    _kv_opt_str "published" r[6],
+    _kv_num "duration" r[7] "0.0",
+    _kv_opt_str "image" img,
+    json.kv "audio_url" r[8],
+    json.kv_bool "needs_download" (show_kind == "youtube"),
+    _kv_num "position" r[10] "0.0",
+    json.kv_bool "finished" (_to_bool r[11]),
+    json.kv_bool "downloaded" downloaded,
+    _kv_raw "ads" ads_j
+  ]
+
+pub def show_episode_api_json db:sqlite.Db data_dir:String ep_id:i64 -> String
+  if not (sqlite.is_open db) or (not (_has_table db "show_episodes"))
+    return ""
+  q = "SELECT e.id, e.show_id, s.title, s.skip_ads, e.title, COALESCE(e.notes,''), COALESCE(e.published,''), e.duration, e.audio_url, COALESCE(e.image,''), e.position, e.finished, COALESCE(s.kind,'rss'), COALESCE(s.image,'') FROM show_episodes e JOIN shows s ON s.id=e.show_id WHERE e.id = $ep_id LIMIT 1;"
+  rows = sqlite.query db q
+  if rows.is_empty or rows[0].length < 14
+    return ""
+  _show_episode_row_to_api_json data_dir rows[0]
+
+pub def show_up_next_api_json db:sqlite.Db data_dir:String -> String
+  p = "${data_dir}/shows/up_next.json"
+  if not (fs.path_exists p)
+    return "[]"
+  raw = ((fs.read_text p) ?? "").trim
+  if raw.is_empty or raw == "[]"
+    return "[]"
+  items = json.array_items raw
+  mut out: Array[String] = []
+  for it in items
+    eid = it.to_i64
+    if eid > 0
+      ej = show_episode_api_json db data_dir eid
+      if not ej.is_empty
+        out.push ej
+  json.arr out
+
+pub def show_by_id_api_json db:sqlite.Db show_id:i64 -> String
+  if not (sqlite.is_open db) or (not (_table_has_col db "shows" "skip_ads"))
+    return ""
+  q = "SELECT s.id, s.feed_url, s.title, COALESCE(s.author,''), COALESCE(s.description,''), COALESCE(s.image,''), COALESCE(s.link,''), COALESCE(s.kind,'rss'), s.skip_ads, (SELECT COUNT(*) FROM show_episodes e WHERE e.show_id=s.id AND e.finished=0), COALESCE((SELECT MAX(e.published) FROM show_episodes e WHERE e.show_id=s.id),''), (SELECT COUNT(*) FROM show_episodes e WHERE e.show_id=s.id) FROM shows s WHERE s.id = $show_id LIMIT 1;"
+  rows = sqlite.query db q
+  if rows.is_empty or rows[0].length < 12
+    return ""
+  _show_row_to_api_json rows[0]
+
+pub def show_page_api_json db:sqlite.Db data_dir:String show_id:i64 -> String
+  sh_j = show_by_id_api_json db show_id
+  if sh_j.is_empty
+    return ""
+  q = "SELECT e.id, e.show_id, s.title, s.skip_ads, e.title, COALESCE(e.notes,''), COALESCE(e.published,''), e.duration, e.audio_url, COALESCE(e.image,''), e.position, e.finished, COALESCE(s.kind,'rss'), COALESCE(s.image,'') FROM show_episodes e JOIN shows s ON s.id=e.show_id WHERE e.show_id = $show_id ORDER BY COALESCE(e.published,'') DESC, e.id DESC;"
+  rows = sqlite.query db q
+  mut eps: Array[String] = []
+  for r in rows
+    if r.length >= 14
+      eps.push (_show_episode_row_to_api_json data_dir r)
+  json.obj [
+    _kv_raw "show" sh_j,
+    _kv_raw "episodes" (json.arr eps)
+  ]
+
+pub def shows_home_api_json db:sqlite.Db data_dir:String -> String
+  if not (sqlite.is_open db) or (not (_table_has_col db "shows" "skip_ads"))
+    return "{\"shows\":[],\"in_progress\":[],\"latest\":[],\"up_next\":[]}"
+  q_shows = "SELECT s.id, s.feed_url, s.title, COALESCE(s.author,''), COALESCE(s.description,''), COALESCE(s.image,''), COALESCE(s.link,''), COALESCE(s.kind,'rss'), s.skip_ads, (SELECT COUNT(*) FROM show_episodes e WHERE e.show_id=s.id AND e.finished=0), COALESCE((SELECT MAX(e.published) FROM show_episodes e WHERE e.show_id=s.id),''), (SELECT COUNT(*) FROM show_episodes e WHERE e.show_id=s.id) FROM shows s ORDER BY s.title ASC;"
+  srows = sqlite.query db q_shows
+  mut shows_arr: Array[String] = []
+  for r in srows
+    if r.length >= 12
+      shows_arr.push (_show_row_to_api_json r)
+
+  q_prog = "SELECT e.id, e.show_id, s.title, s.skip_ads, e.title, COALESCE(e.notes,''), COALESCE(e.published,''), e.duration, e.audio_url, COALESCE(e.image,''), e.position, e.finished, COALESCE(s.kind,'rss'), COALESCE(s.image,'') FROM show_episodes e JOIN shows s ON s.id=e.show_id WHERE e.position > 0 AND e.finished = 0 ORDER BY COALESCE(e.played_at,'') DESC, e.id DESC LIMIT 20;"
+  prows = sqlite.query db q_prog
+  mut prog_arr: Array[String] = []
+  for r in prows
+    if r.length >= 14
+      prog_arr.push (_show_episode_row_to_api_json data_dir r)
+
+  q_lat = "SELECT e.id, e.show_id, s.title, s.skip_ads, e.title, COALESCE(e.notes,''), COALESCE(e.published,''), e.duration, e.audio_url, COALESCE(e.image,''), e.position, e.finished, COALESCE(s.kind,'rss'), COALESCE(s.image,'') FROM show_episodes e JOIN shows s ON s.id=e.show_id WHERE e.finished = 0 ORDER BY COALESCE(e.published,'') DESC, e.id DESC LIMIT 30;"
+  lrows = sqlite.query db q_lat
+  mut lat_arr: Array[String] = []
+  for r in lrows
+    if r.length >= 14
+      lat_arr.push (_show_episode_row_to_api_json data_dir r)
+
+  up_next = show_up_next_api_json db data_dir
+  json.obj [
+    _kv_raw "shows" (json.arr shows_arr),
+    _kv_raw "in_progress" (json.arr prog_arr),
+    _kv_raw "latest" (json.arr lat_arr),
+    _kv_raw "up_next" up_next
+  ]
+
+pub def show_episode_audio_info db:sqlite.Db data_dir:String ep_id:i64 -> (String, String)
+  local_p = "${data_dir}/shows/episodes/${ep_id}/audio.mp3"
+  mut remote = ""
+  if (sqlite.is_open db) and (_has_table db "show_episodes")
+    rows = sqlite.query db "SELECT audio_url FROM show_episodes WHERE id = $ep_id LIMIT 1;"
+    if not rows.is_empty
+      remote = rows[0][0].trim
+  (local_p, remote)
+
+pub def list_episodes db:sqlite.Db -> Array[models.PodcastEpisode]
   mut out: Array[models.PodcastEpisode] = []
   if not (sqlite.is_open db)
+    return out
+  if _has_table db "show_episodes"
+    rows = sqlite.query db "SELECT e.id, e.show_id, s.title, e.title, COALESCE(e.published,''), e.duration, e.position, COALESCE(e.notes,'') FROM show_episodes e JOIN shows s ON s.id=e.show_id ORDER BY COALESCE(e.published,'') DESC, e.id DESC;"
+    for r in rows
+      if r.length >= 8
+        out.push (PodcastEpisode {
+          id: _to_i64 r[0], show_id: _to_i64 r[1], show_title: r[2],
+          title: r[3], published: r[4], duration_secs: _to_i64 r[5],
+          progress_secs: _to_i64 r[6], has_ad_scan: true,
+          ad_segments: 0, summary: _strip_html_plain r[7]
+        })
     return out
   rows = sqlite.query db "SELECT e.id, e.show_id, s.title, e.title, e.published, e.duration_secs, e.progress_secs, e.has_ad_scan, e.ad_segments, e.summary FROM episodes e JOIN shows s ON s.id=e.show_id ORDER BY e.id ASC;"
   for r in rows
@@ -502,7 +1435,7 @@ def list_episodes db:sqlite.Db -> Array[models.PodcastEpisode]
       })
   out
 
-def seed_starter_library db:sqlite.Db -> ()
+pub def seed_starter_library db:sqlite.Db -> ()
   if not (sqlite.is_open db)
     return ()
   cnt_r = sqlite.query db "SELECT COUNT(*) FROM works;"

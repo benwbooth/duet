@@ -9,7 +9,7 @@ import models
 import sqlite
 import web_ui
 
-def test_sessions -> ()
+pub def test_sessions -> ()
   directory = "/tmp/duet-browser-test-${libc.getpid}"
   assert (not (Path directory).exists)
   mut host = web_ui.new
@@ -55,7 +55,7 @@ def test_sessions -> ()
   assert (not native_active)
   assert (settings_id >= 0 and search_id >= 0 and scroll_id >= 0)
 
-def test_input -> ()
+pub def test_input -> ()
   directory = "/tmp/duet-browser-input-test-${libc.getpid}"
   assert (not (Path directory).exists)
   mut host = web_ui.new
@@ -104,14 +104,14 @@ test "browser sessions own state and reject foreign actions and origins"
 test "fractional scrolling and text input mutate only validated scene nodes"
   test_input
 
-def run -> i64
+pub def run -> i64
   test_sessions
   test_input
   test_stream_size
   print "PASS browser_ui: 3/3 real session isolation input and stream regressions"
   0
 
-def test_stream_size -> ()
+pub def test_stream_size -> ()
   directory = "/tmp/duet-stream-size-test-${libc.getpid}"
   assert (not (Path directory).exists)
   _ = fs.mkdir_p directory

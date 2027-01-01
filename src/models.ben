@@ -5,159 +5,159 @@ from reading_port import SyncEntry
 import string
 import text_port
 
-struct Track
-  index: i64
-  title: String
-  duration_secs: i64
-  url: String
+pub struct Track
+  pub index: i64
+  pub title: String
+  pub duration_secs: i64
+  pub url: String
 
-struct Asset
-  id: i64
-  work_id: i64
-  kind: String       ## "ebook" | "audiobook"
-  format: String     ## epub, pdf, txt, md, cbz, m4b, mp3, ...
-  path: String
-  size_bytes: i64
-  duration_secs: i64
-  origin: String     ## "scan" | "generated" | "download"
-  tracks: Array[Track]
+pub struct Asset
+  pub id: i64
+  pub work_id: i64
+  pub kind: String       ## "ebook" | "audiobook"
+  pub format: String     ## epub, pdf, txt, md, cbz, m4b, mp3, ...
+  pub path: String
+  pub size_bytes: i64
+  pub duration_secs: i64
+  pub origin: String     ## "scan" | "generated" | "download"
+  pub tracks: Array[Track]
 
-struct Position
-  chapter: i64
-  sentence: i64
-  track: i64
-  seconds: i64
-  fraction_pct: i64  ## 0..100
+pub struct Position
+  pub chapter: i64
+  pub sentence: i64
+  pub track: i64
+  pub seconds: i64
+  pub fraction_pct: i64  ## 0..100
 
-struct SyncSpan
-  chapter: i64
-  sentence: i64
-  track: i64
-  start_sec: i64
-  end_sec: i64
+pub struct SyncSpan
+  pub chapter: i64
+  pub sentence: i64
+  pub track: i64
+  pub start_sec: i64
+  pub end_sec: i64
 
-struct CastMember
-  id: i64
-  name: String
-  description: String
-  voice: String
-  is_narrator: bool
+pub struct CastMember
+  pub id: i64
+  pub name: String
+  pub description: String
+  pub voice: String
+  pub is_narrator: bool
 
-struct WorkSummary
-  id: i64
-  title: String
-  author: String
-  series: String
-  series_index: i64
-  year: i64
-  has_ebook: bool
-  has_audiobook: bool
-  has_narration: bool
-  has_cast: bool
-  has_sync: bool
-  progress_pct: i64
-  cover_hue: i64
+pub struct WorkSummary
+  pub id: i64
+  pub title: String
+  pub author: String
+  pub series: String
+  pub series_index: i64
+  pub year: i64
+  pub has_ebook: bool
+  pub has_audiobook: bool
+  pub has_narration: bool
+  pub has_cast: bool
+  pub has_sync: bool
+  pub progress_pct: i64
+  pub cover_hue: i64
 
-struct WorkDetail
-  summary: WorkSummary
-  description: String
-  pages: i64
-  subjects: Array[String]
-  assets: Array[Asset]
-  position: Position
-  cast: Array[CastMember]
-  sync_spans: Array[SyncSpan]
+pub struct WorkDetail
+  pub summary: WorkSummary
+  pub description: String
+  pub pages: i64
+  pub subjects: Array[String]
+  pub assets: Array[Asset]
+  pub position: Position
+  pub cast: Array[CastMember]
+  pub sync_spans: Array[SyncSpan]
 
-struct JobItem
-  id: i64
-  kind: String       ## "sync" | "full_cast" | "transcribe" | "convert"
-  work_id: i64
-  work_title: String
-  status: String     ## "queued" | "running" | "done" | "failed"
-  progress_pct: i64
-  message: String
+pub struct JobItem
+  pub id: i64
+  pub kind: String       ## "sync" | "full_cast" | "transcribe" | "convert"
+  pub work_id: i64
+  pub work_title: String
+  pub status: String     ## "queued" | "running" | "done" | "failed"
+  pub progress_pct: i64
+  pub message: String
 
-struct DownloadItem
-  id: String
-  name: String
-  kind: String       ## "ebook" | "audiobook"
-  source: String
-  state: String      ## "downloading" | "imported" | "failed"
-  progress_pct: i64
-  size_bytes: i64
-  error_msg: String
+pub struct DownloadItem
+  pub id: String
+  pub name: String
+  pub kind: String       ## "ebook" | "audiobook"
+  pub source: String
+  pub state: String      ## "downloading" | "imported" | "failed"
+  pub progress_pct: i64
+  pub size_bytes: i64
+  pub error_msg: String
 
-struct SearchHit
-  id: String
-  title: String
-  author: String
-  kind: String       ## "ebook" | "audiobook"
-  source: String
-  format: String
-  size_bytes: i64
-  seeders: i64
-  info_url: String
-  picked: bool
+pub struct SearchHit
+  pub id: String
+  pub title: String
+  pub author: String
+  pub kind: String       ## "ebook" | "audiobook"
+  pub source: String
+  pub format: String
+  pub size_bytes: i64
+  pub seeders: i64
+  pub info_url: String
+  pub picked: bool
 
-struct PodcastEpisode
-  id: i64
-  show_id: i64
-  show_title: String
-  title: String
-  published: String
-  duration_secs: i64
-  progress_secs: i64
-  has_ad_scan: bool
-  ad_segments: i64
-  summary: String
+pub struct PodcastEpisode
+  pub id: i64
+  pub show_id: i64
+  pub show_title: String
+  pub title: String
+  pub published: String
+  pub duration_secs: i64
+  pub progress_secs: i64
+  pub has_ad_scan: bool
+  pub ad_segments: i64
+  pub summary: String
 
-struct PodcastShow
-  id: i64
-  title: String
-  author: String
-  category: String
-  feed_url: String
-  episode_count: i64
-  auto_ad_skip: bool
-  cover_hue: i64
+pub struct PodcastShow
+  pub id: i64
+  pub title: String
+  pub author: String
+  pub category: String
+  pub feed_url: String
+  pub episode_count: i64
+  pub auto_ad_skip: bool
+  pub cover_hue: i64
 
-struct BriefingSegment
-  index: i64
-  topic: String
-  headline: String
-  source: String
-  start_sec: i64
-  duration_secs: i64
-  speaker: String
+pub struct BriefingSegment
+  pub index: i64
+  pub topic: String
+  pub headline: String
+  pub source: String
+  pub start_sec: i64
+  pub duration_secs: i64
+  pub speaker: String
 
-struct DuetSettings
-  library_dirs: Array[String]
-  import_dir: String
-  inbox_dir: String
-  proxy_url: String
-  setup_done: bool
-  src_gutenberg: bool
-  src_standard_ebooks: bool
-  src_internet_archive: bool
-  src_librivox: bool
-  src_annas_archive: bool
-  src_libgen: bool
-  src_audiobookbay: bool
-  qbit_enabled: bool
-  qbit_url: String
-  vpn_enabled: bool
-  chat_endpoint: String
-  chat_model: String
-  tts_endpoint: String
-  reader_theme: String   ## "dark" | "light" | "sepia" | "gray"
-  reader_font_size: i64
-  reader_layout: String  ## "pages" | "scroll"
-  reader_follow_audio: bool
-  reader_page_curl: bool
-  eink_mode: bool
-  dark_ui: bool
+pub struct DuetSettings
+  pub library_dirs: Array[String]
+  pub import_dir: String
+  pub inbox_dir: String
+  pub proxy_url: String
+  pub setup_done: bool
+  pub src_gutenberg: bool
+  pub src_standard_ebooks: bool
+  pub src_internet_archive: bool
+  pub src_librivox: bool
+  pub src_annas_archive: bool
+  pub src_libgen: bool
+  pub src_audiobookbay: bool
+  pub qbit_enabled: bool
+  pub qbit_url: String
+  pub vpn_enabled: bool
+  pub chat_endpoint: String
+  pub chat_model: String
+  pub tts_endpoint: String
+  pub reader_theme: String   ## "dark" | "light" | "sepia" | "gray"
+  pub reader_font_size: i64
+  pub reader_layout: String  ## "pages" | "scroll"
+  pub reader_follow_audio: bool
+  pub reader_page_curl: bool
+  pub eink_mode: bool
+  pub dark_ui: bool
 
-def default_settings -> DuetSettings
+pub def default_settings -> DuetSettings
   DuetSettings {
     library_dirs: ["/home/ben/Books"],
     import_dir: "data/imports",
@@ -186,7 +186,7 @@ def default_settings -> DuetSettings
     dark_ui: false
   }
 
-def hue_of s:String -> i64
+pub def hue_of s:String -> i64
   ## Keep generated covers and avatars identical to the original Rust UI's
   ## wrapping u32 hash. This is visual identity, not a security hash.
   mut h: i64 = 7
@@ -196,16 +196,16 @@ def hue_of s:String -> i64
     i += 1
   h % 360
 
-def is_ascii_alnum b:i64 -> bool
+pub def is_ascii_alnum b:i64 -> bool
   (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122)
 
-def ascii_lower_byte b:i64 -> i64
+pub def ascii_lower_byte b:i64 -> i64
   if b >= 65 and b <= 90
     return b + 32
   b
 
 ## Normalizes titles/authors for matching editions across formats.
-def normalize s:String -> String
+pub def normalize s:String -> String
   mut out = ""
   mut prev_space = true
   mut i: i64 = 0
@@ -225,7 +225,7 @@ def normalize s:String -> String
     i += 1
   out.trim
 
-def strip_paren s:String -> String
+pub def strip_paren s:String -> String
   mut out = ""
   mut depth: i64 = 0
   mut i: i64 = 0
@@ -242,20 +242,20 @@ def strip_paren s:String -> String
     i += 1
   out
 
-def title_key s:String -> String
+pub def title_key s:String -> String
   text_port.normalize s
 
-def match_key title:String author:String -> String
+pub def match_key title:String author:String -> String
   tk = title_key title
   ak = normalize author
   if ak.is_empty
     return tk
   "$tk|$ak"
 
-def to_lower s:String -> String
+pub def to_lower s:String -> String
   string.to_ascii_lower s
 
-def to_upper s:String -> String
+pub def to_upper s:String -> String
   mut out = ""
   mut i: i64 = 0
   n = s.length
@@ -267,15 +267,15 @@ def to_upper s:String -> String
     i += 1
   out
 
-def is_abbrev w:String -> bool
+pub def is_abbrev w:String -> bool
   lw = to_lower w
   lw == "mr." or lw == "mrs." or lw == "ms." or lw == "dr." or lw == "prof." or lw == "sr." or lw == "jr." or lw == "st." or lw == "vs." or lw == "etc." or lw == "e.g." or lw == "i.e." or lw == "ch." or lw == "vol." or lw == "no." or lw == "pp."
 
 ## Deterministic sentence splitter delegated to ben-port v2 transpiled `text_port` (crates/common/src/text.rs).
-def split_sentences text:String -> Array[String]
+pub def split_sentences text:String -> Array[String]
   text_port.split_sentences (text.replace "\r\n" "\n")
 
-def _to_sync_index spans:Array[SyncSpan] -> reading_port.SyncIndex
+pub def _to_sync_index spans:Array[SyncSpan] -> reading_port.SyncIndex
   mut entries: Array[SyncEntry] = []
   for sp in spans
     entries.push (SyncEntry {
@@ -288,7 +288,7 @@ def _to_sync_index spans:Array[SyncSpan] -> reading_port.SyncIndex
   reading_port.sync_index_new entries
 
 ## Lookup in SyncIndex (delegated to ben-port v2 `reading_port`): finds sentence index for (track, sec).
-def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
+pub def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
   if spans.is_empty
     return 0
   idx = _to_sync_index spans
@@ -302,7 +302,7 @@ def sync_sentence_at spans:Array[SyncSpan] track:i64 sec:i64 -> i64
   best_sent
 
 ## Chapter-aware lookup in SyncIndex (delegated to ben-port v2 `reading_port`): finds sentence index for (chapter, sec).
-def sync_sentence_at_chapter spans:Array[SyncSpan] chapter:i64 sec:i64 -> i64
+pub def sync_sentence_at_chapter spans:Array[SyncSpan] chapter:i64 sec:i64 -> i64
   if spans.is_empty
     return 0
   idx = _to_sync_index spans
@@ -313,7 +313,7 @@ def sync_sentence_at_chapter spans:Array[SyncSpan] chapter:i64 sec:i64 -> i64
     return 0
   sync_sentence_at spans 0 sec
 
-def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> SyncSpan
+pub def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> SyncSpan
   for sp in spans
     if sp.chapter == chapter and sp.sentence == sentence
       return sp
@@ -321,7 +321,7 @@ def sync_time_for_sentence spans:Array[SyncSpan] chapter:i64 sentence:i64 -> Syn
     return spans[0]
   SyncSpan { chapter: chapter, sentence: sentence, track: 0, start_sec: 0, end_sec: 0 }
 
-def format_time secs:i64 -> String
+pub def format_time secs:i64 -> String
   mut s = secs
   if s < 0
     s = 0
@@ -339,7 +339,7 @@ def format_time secs:i64 -> String
     return "$hrs:$ms:$ss"
   "$mins:$ss"
 
-def size_label bytes:i64 -> String
+pub def size_label bytes:i64 -> String
   if bytes >= 1073741824
     gb = bytes / 1073741824
     dec = ((bytes % 1073741824) * 10) / 1073741824

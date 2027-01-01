@@ -5,66 +5,66 @@ import fs
 import process
 import string
 
-struct FeatureTest
-  suite: String
-  name: String
-  description: String
+pub struct FeatureTest
+  pub suite: String
+  pub name: String
+  pub description: String
 
-struct FeatureResult
-  status: String
-  message: String
+pub struct FeatureResult
+  pub status: String
+  pub message: String
 
-struct CmdRes
-  code: i64
-  out: String
+pub struct CmdRes
+  pub code: i64
+  pub out: String
 
-struct PpmInfo
-  ok: bool
-  err: String
-  width: i64
-  height: i64
-  maxval: i64
-  total_bytes: i64
-  non_bg_pixels: i64
-  min_luma: i64
-  max_luma: i64
+pub struct PpmInfo
+  pub ok: bool
+  pub err: String
+  pub width: i64
+  pub height: i64
+  pub maxval: i64
+  pub total_bytes: i64
+  pub non_bg_pixels: i64
+  pub min_luma: i64
+  pub max_luma: i64
 
-struct BinBuf
-  ok: bool
-  ptr: i64
-  len: i64
+pub struct BinBuf
+  pub ok: bool
+  pub ptr: i64
+  pub len: i64
 
-struct SuiteCtx
-  pdir: String
-  target_bin: String
-  bin_origin: String
-  built_main: bool
-  main_build_msg: String
-  built_common: bool
-  common_build_msg: String
-  ppm_path: String
-  no_db: bool
-  passed: i64
-  failed: i64
-  skipped: i64
-  cli_pass: i64
-  cli_fail: i64
-  ui_pass: i64
-  ui_fail: i64
-  web_pass: i64
-  web_fail: i64
+pub struct SuiteCtx
+  pub pdir: String
+  pub target_bin: String
+  pub bin_origin: String
+  pub built_main: bool
+  pub main_build_msg: String
+  pub built_common: bool
+  pub common_build_msg: String
+  pub ppm_path: String
+  pub no_db: bool
+  pub passed: i64
+  pub failed: i64
+  pub skipped: i64
+  pub cli_pass: i64
+  pub cli_fail: i64
+  pub ui_pass: i64
+  pub ui_fail: i64
+  pub web_pass: i64
+  pub web_fail: i64
 
-def PROJ_DIR -> String = "/home/ben/src/duet"
-def BEN_BIN -> String = "/home/ben/src/benos/out/ben"
-def PROGRESS_DB_BIN -> String = "/home/ben/src/benos/out/progress_db"
-def TMP_LOG -> String = "/tmp/duet_ben_feat_cmd.log"
-def PPM_OUT -> String = "/tmp/duet-ben_feat_benui.ppm"
+pub def PROJ_DIR -> String = "/home/ben/src/duet"
+pub def BEN_BIN -> String = "/home/ben/src/benos/out/ben"
+pub def PROGRESS_DB_BIN -> String = "/home/ben/src/benos/out/progress_db"
+pub def TMP_LOG -> String = "/tmp/duet_ben_feat_cmd.log"
+pub def PPM_OUT -> String = "/tmp/duet-ben_feat_benui.ppm"
 
-def shell_quote s:String -> String
+pub def shell_quote s:String -> String
   rep = s.replace "'" "'\"'\"'"
   "'$rep'"
 
-def run_capture cmd:String -> CmdRes
+pub def run_capture cmd:String -> CmdRes
   log_p = TMP_LOG
   rc_p = "${TMP_LOG}.rc"
   _ = fs.remove_file log_p
@@ -77,10 +77,10 @@ def run_capture cmd:String -> CmdRes
   out = (fs.read_text log_p) ?? ""
   CmdRes { code: code, out: out }
 
-def has_compiler_error s:String -> bool
+pub def has_compiler_error s:String -> bool
   (s.contains "error[") or (s.contains ": error:") or (s.contains ": fatal error:")
 
-def first_line s:String -> String
+pub def first_line s:String -> String
   lines = s.trim.split "\n"
   for ln in lines
     t = ln.trim
@@ -90,7 +90,7 @@ def first_line s:String -> String
       return t
   ""
 
-def first_error_line s:String -> String
+pub def first_error_line s:String -> String
   lines = s.split "\n"
   for ln in lines
     t = ln.trim
@@ -100,7 +100,7 @@ def first_error_line s:String -> String
       return t
   first_line s
 
-def check_ben_file file_path:String -> CmdRes
+pub def check_ben_file file_path:String -> CmdRes
   bbin = BEN_BIN
   cmd = "timeout 5s $bbin lang check ${shell_quote file_path}"
   res = run_capture cmd
@@ -111,7 +111,7 @@ def check_ben_file file_path:String -> CmdRes
     return CmdRes { code: c, out: res.out }
   CmdRes { code: 0, out: res.out }
 
-def check_ben_group files:Array[String] -> FeatureResult
+pub def check_ben_group files:Array[String] -> FeatureResult
   for rel in files
     full = "${PROJ_DIR}/$rel"
     res = check_ben_file full
@@ -119,7 +119,7 @@ def check_ben_group files:Array[String] -> FeatureResult
       return FeatureResult { status: "fail", message: "$rel failed ben lang check: ${first_error_line res.out}" }
   FeatureResult { status: "pass", message: "all ${files.length} module(s) passed ben lang check" }
 
-def native_build_ben file_path:String out_bin:String -> CmdRes
+pub def native_build_ben file_path:String out_bin:String -> CmdRes
   bbin = BEN_BIN
   cpp_path = "${out_bin}.cpp"
   _ = fs.remove_file cpp_path
@@ -138,7 +138,7 @@ def native_build_ben file_path:String out_bin:String -> CmdRes
     return CmdRes { code: gpp_res.code, out: "g++ failed: ${first_error_line gpp_res.out}" }
   CmdRes { code: 0, out: "built $out_bin" }
 
-def read_binary_file path:String -> BinBuf
+pub def read_binary_file path:String -> BinBuf
   mut ok = false
   mut ptr: i64 = 0
   mut len: i64 = 0
@@ -167,15 +167,15 @@ def read_binary_file path:String -> BinBuf
       _ = ffi.call1 fn_fclose fp
   BinBuf { ok: ok, ptr: ptr, len: len }
 
-def free_binary_buf buf:BinBuf -> ()
+pub def free_binary_buf buf:BinBuf -> ()
   if buf.ptr != 0
     unsafe
       ffi.free buf.ptr
 
-def is_ws_byte b:i64 -> bool
+pub def is_ws_byte b:i64 -> bool
   b == 32 or b == 9 or b == 10 or b == 13
 
-def parse_ppm_token ptr:i64 len:i64 start_pos:i64 -> Array[i64]
+pub def parse_ppm_token ptr:i64 len:i64 start_pos:i64 -> Array[i64]
   mut pos = start_pos
   while pos < len
     b = unsafe
@@ -206,7 +206,7 @@ def parse_ppm_token ptr:i64 len:i64 start_pos:i64 -> Array[i64]
     return [-1, pos]
   [val, pos]
 
-def inspect_ppm path:String -> PpmInfo
+pub def inspect_ppm path:String -> PpmInfo
   buf = read_binary_file path
   if not buf.ok
     return PpmInfo { ok: false, err: "cannot read PPM file $path", width: 0, height: 0, maxval: 0, total_bytes: 0, non_bg_pixels: 0, min_luma: 255, max_luma: 0 }
@@ -265,7 +265,7 @@ def inspect_ppm path:String -> PpmInfo
   free_binary_buf buf
   PpmInfo { ok: true, err: "", width: w, height: h, maxval: mv, total_bytes: buf.len, non_bg_pixels: non_bg, min_luma: min_l, max_luma: max_l }
 
-def test_core_common_types ctx:SuiteCtx -> FeatureResult
+pub def test_core_common_types ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/models.ben", "src/library.ben"]
   if chk.status != "pass"
     return chk
@@ -274,7 +274,7 @@ def test_core_common_types ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "src/models.ben + src/library.ben compiled & verified (${first_line r.out})" }
   FeatureResult { status: "fail", message: "core_common_types runtime check failed: ${first_line r.out}" }
 
-def test_server_entrypoint_build ctx:SuiteCtx -> FeatureResult
+pub def test_server_entrypoint_build ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/cli.ben", "src/server.ben", "src/db.ben", "src/web_bundle.ben"]
   if chk.status != "pass"
     return chk
@@ -282,12 +282,12 @@ def test_server_entrypoint_build ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "src/server.ben + src/cli.ben + src/main.ben compiled natively" }
   FeatureResult { status: "fail", message: ctx.main_build_msg }
 
-def test_benui_entrypoint_build ctx:SuiteCtx -> FeatureResult
+pub def test_benui_entrypoint_build ctx:SuiteCtx -> FeatureResult
   if ctx.built_main
     return FeatureResult { status: "pass", message: "src/main.ben compiled via emit-cpp + g++" }
   FeatureResult { status: "fail", message: ctx.main_build_msg }
 
-def test_cli_help_flag ctx:SuiteCtx -> FeatureResult
+pub def test_cli_help_flag ctx:SuiteCtx -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   r = run_capture "timeout 2s ${shell_quote ctx.target_bin} --help"
@@ -295,7 +295,7 @@ def test_cli_help_flag ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "(${ctx.bin_origin}) --help printed Duet CLI usage" }
   FeatureResult { status: "fail", message: "(${ctx.bin_origin}) --help exit=${r.code} (ignores flag and enters GUI loop)" }
 
-def test_cli_version_flag ctx:SuiteCtx -> FeatureResult
+pub def test_cli_version_flag ctx:SuiteCtx -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   r = run_capture "timeout 2s ${shell_quote ctx.target_bin} --version"
@@ -303,7 +303,7 @@ def test_cli_version_flag ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "(${ctx.bin_origin}) --version printed ${first_line r.out}" }
   FeatureResult { status: "fail", message: "(${ctx.bin_origin}) --version exit=${r.code} (ignores flag and enters GUI loop)" }
 
-def test_cli_listen_data_web ctx:SuiteCtx -> FeatureResult
+pub def test_cli_listen_data_web ctx:SuiteCtx -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   sh = "rm -rf /tmp/duet_feat_data /tmp/duet_feat_web /tmp/duet_feat_srv.log; ${shell_quote ctx.target_bin} --listen 127.0.0.1:18486 --data-dir /tmp/duet_feat_data --web-dir /tmp/duet_feat_web > /tmp/duet_feat_srv.log 2>&1 & pid=\$!; ver=''; for _i in 1 2 3 4 5 6 7 8 9 10; do ver=\$(curl -sf http://127.0.0.1:18486/api/version || true); [ -n \"\$ver\" ] && break; sleep 0.2; done; lib=\$(curl -sf http://127.0.0.1:18486/api/library || true); kill \$pid 2>/dev/null || true; wait \$pid 2>/dev/null || true; cat /tmp/duet_feat_srv.log; echo \"VER=\$ver\"; echo \"LIB=\$lib\""
@@ -312,7 +312,7 @@ def test_cli_listen_data_web ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "server bound 127.0.0.1:18486 and served /api/version + /api/library JSON" }
   FeatureResult { status: "fail", message: "(${ctx.bin_origin}) --listen/--data-dir/--web-dir failed: ${first_line r.out}" }
 
-def test_cli_unknown_flag_error ctx:SuiteCtx -> FeatureResult
+pub def test_cli_unknown_flag_error ctx:SuiteCtx -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   r = run_capture "timeout 2s ${shell_quote ctx.target_bin} --bogus-unknown-flag"
@@ -320,7 +320,7 @@ def test_cli_unknown_flag_error ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "unknown flag rejected with exit=${r.code}" }
   FeatureResult { status: "fail", message: "(${ctx.bin_origin}) does not parse/reject unknown CLI flags (exit=${r.code})" }
 
-def test_benui_headless_render ctx:SuiteCtx -> FeatureResult
+pub def test_benui_headless_render ctx:SuiteCtx -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   _ = fs.remove_file ctx.ppm_path
@@ -334,7 +334,7 @@ def test_benui_headless_render ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "fail", message: "blank PPM (${info.width}x${info.height} non_bg=${info.non_bg_pixels})" }
   FeatureResult { status: "pass", message: "(${ctx.bin_origin}) rendered P6 ${info.width}x${info.height} non_bg=${info.non_bg_pixels} luma=[${info.min_luma},${info.max_luma}]" }
 
-def test_benui_domain_parity ctx:SuiteCtx -> FeatureResult
+pub def test_benui_domain_parity ctx:SuiteCtx -> FeatureResult
   m_txt = (fs.read_text "${ctx.pdir}/src/main.ben") ?? ""
   u_txt = (fs.read_text "${ctx.pdir}/src/ui_app.ben") ?? ""
   txt = "$m_txt\n$u_txt"
@@ -344,7 +344,7 @@ def test_benui_domain_parity ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "BenUI renders Duet ebook/audiobook library domain" }
   FeatureResult { status: "fail", message: "src/main.ben lacks Duet domain content" }
 
-def test_benui_surface_views ctx:SuiteCtx -> FeatureResult
+pub def test_benui_surface_views ctx:SuiteCtx -> FeatureResult
   m_txt = (fs.read_text "${ctx.pdir}/src/main.ben") ?? ""
   u_txt = (fs.read_text "${ctx.pdir}/src/ui_app.ben") ?? ""
   txt = "$m_txt\n$u_txt"
@@ -357,13 +357,13 @@ def test_benui_surface_views ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "BenUI implements Library/Reader/Discover/Podcasts/Briefing/Settings views" }
   FeatureResult { status: "fail", message: "src/ui_app.ben missing Duet views (Library=$has_lib Reader=$has_read Discover=$has_disc Podcasts=$has_pod Settings=$has_set)" }
 
-def test_web_dist_bundle ctx:SuiteCtx -> FeatureResult
+pub def test_web_dist_bundle ctx:SuiteCtx -> FeatureResult
   has_idx = (fs.path_exists "${ctx.pdir}/dist/index.html") or (fs.path_exists "${ctx.pdir}/out/web/index.html") or (fs.path_exists "${ctx.pdir}/crates/web/dist/index.html")
   if has_idx
     return FeatureResult { status: "pass", message: "built Web UI dist index.html present" }
   FeatureResult { status: "fail", message: "no built Web UI dist/WASM assets (crates/web/dist, dist/, out/web/ missing)" }
 
-def run_self_test ctx:SuiteCtx suite:String -> FeatureResult
+pub def run_self_test ctx:SuiteCtx suite:String -> FeatureResult
   if ctx.target_bin.is_empty
     return FeatureResult { status: "skip", message: "no binary available" }
   r = run_capture "timeout 4s ${shell_quote ctx.target_bin} --self-test ${shell_quote suite}"
@@ -371,13 +371,13 @@ def run_self_test ctx:SuiteCtx suite:String -> FeatureResult
     return FeatureResult { status: "pass", message: first_line r.out }
   FeatureResult { status: "fail", message: "self-test '$suite' failed (exit=${r.code}): ${first_line r.out}" }
 
-def test_web_spa_typecheck ctx:SuiteCtx -> FeatureResult
+pub def test_web_spa_typecheck ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/web_bundle.ben"]
   if chk.status != "pass"
     return chk
   run_self_test ctx "web_spa_bundle"
 
-def test_web_route_handlers ctx:SuiteCtx -> FeatureResult
+pub def test_web_route_handlers ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/server.ben"]
   if chk.status != "pass"
     return chk
@@ -387,7 +387,7 @@ def test_web_route_handlers ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "HTTP router serves /, /styles.css, /api/*, and SPA fallback" }
   FeatureResult { status: "fail", message: "web_route_handlers live HTTP check failed: ${first_line r.out}" }
 
-def test_api_library_works ctx:SuiteCtx -> FeatureResult
+pub def test_api_library_works ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/library.ben", "src/db.ben"]
   if chk.status != "pass"
     return chk
@@ -397,7 +397,7 @@ def test_api_library_works ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "/api/works/1, /cover SVG, and POST /api/library/scan verified" }
   FeatureResult { status: "fail", message: "api_library_works failed: ${first_line r.out}" }
 
-def test_api_reader_comics ctx:SuiteCtx -> FeatureResult
+pub def test_api_reader_comics ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/reader_api.ben"]
   if chk.status != "pass"
     return chk
@@ -407,21 +407,21 @@ def test_api_reader_comics ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: "/chapters/0, /comic, and /api/define verified over live HTTP" }
   FeatureResult { status: "fail", message: "api_reader_comics failed: ${first_line r.out}" }
 
-def test_api_discover_downloads ctx:SuiteCtx -> FeatureResult
+pub def test_api_discover_downloads ctx:SuiteCtx -> FeatureResult
   sh = "rm -rf /tmp/duet_feat_api_dl; ${shell_quote ctx.target_bin} --listen 127.0.0.1:18490 --data-dir /tmp/duet_feat_api_dl --web-dir /tmp/duet_feat_api_dl/web > /dev/null 2>&1 & pid=\$!; for _i in 1 2 3 4 5 6 7 8 9 10; do curl -sf http://127.0.0.1:18490/api/version >/dev/null && break; sleep 0.15; done; ds=\$(curl -sf 'http://127.0.0.1:18490/api/discover?q=Monte' || true); dl=\$(curl -sf http://127.0.0.1:18490/api/downloads || true); mr=\$(curl -sf http://127.0.0.1:18490/api/mirrors || true); ib=\$(curl -sf http://127.0.0.1:18490/api/inbox || true); kill \$pid 2>/dev/null || true; wait \$pid 2>/dev/null || true; rm -rf /tmp/duet_feat_api_dl; echo \"DS=\$ds\"; echo \"DL=\$dl\"; echo \"MR=\$mr\"; echo \"IB=\$ib\""
   r = run_capture sh
   if (r.out.contains "Monte Cristo") and (r.out.contains "Standard Ebooks") and (r.out.contains "gutenberg") and (r.out.contains "import_dir")
     return FeatureResult { status: "pass", message: "/api/discover, /api/downloads, /api/mirrors & /api/inbox verified" }
   FeatureResult { status: "fail", message: "api_discover_downloads failed: ${first_line r.out}" }
 
-def test_api_ai_podcasts ctx:SuiteCtx -> FeatureResult
+pub def test_api_ai_podcasts ctx:SuiteCtx -> FeatureResult
   sh = "rm -rf /tmp/duet_feat_api_pod; ${shell_quote ctx.target_bin} --listen 127.0.0.1:18491 --data-dir /tmp/duet_feat_api_pod --web-dir /tmp/duet_feat_api_pod/web > /dev/null 2>&1 & pid=\$!; for _i in 1 2 3 4 5 6 7 8 9 10; do curl -sf http://127.0.0.1:18491/api/version >/dev/null && break; sleep 0.15; done; shw=\$(curl -sf http://127.0.0.1:18491/api/shows || true); ep=\$(curl -sf http://127.0.0.1:18491/api/episodes || true); br=\$(curl -sf http://127.0.0.1:18491/api/briefing || true); ak=\$(curl -sf -X POST -d '{\"work_id\":1,\"question\":\"Who is narrator?\"}' http://127.0.0.1:18491/api/assistant/ask || true); kill \$pid 2>/dev/null || true; wait \$pid 2>/dev/null || true; rm -rf /tmp/duet_feat_api_pod; echo \"SHW=\$shw\"; echo \"EP=\$ep\"; echo \"BR=\$br\"; echo \"AK=\$ak\""
   r = run_capture sh
   if (r.out.contains "In Our Time") and (r.out.contains "Alexandria") and (r.out.contains "Host Clara") and (r.out.contains "\"answer\":")
     return FeatureResult { status: "pass", message: "/api/shows, /api/episodes, /api/briefing & /api/assistant/ask verified" }
   FeatureResult { status: "fail", message: "api_ai_podcasts failed: ${first_line r.out}" }
 
-def test_core_client_http ctx:SuiteCtx -> FeatureResult
+pub def test_core_client_http ctx:SuiteCtx -> FeatureResult
   chk = check_ben_group ["src/client.ben", "src/self_test.ben"]
   if chk.status != "pass"
     return chk
@@ -431,7 +431,7 @@ def test_core_client_http ctx:SuiteCtx -> FeatureResult
     return FeatureResult { status: "pass", message: first_line r.out }
   FeatureResult { status: "fail", message: "core_client_http failed (exit=${r.code}): ${first_line r.out}" }
 
-def test_feature ctx:SuiteCtx ft:FeatureTest -> FeatureResult
+pub def test_feature ctx:SuiteCtx ft:FeatureTest -> FeatureResult
   if ft.name == "core_common_types"
     return test_core_common_types ctx
   elif ft.name == "server_entrypoint_build"
@@ -485,7 +485,7 @@ def test_feature ctx:SuiteCtx ft:FeatureTest -> FeatureResult
     return test_core_client_http ctx
   FeatureResult { status: "skip", message: "unknown feature test" }
 
-def build_feature_list -> Array[FeatureTest]
+pub def build_feature_list -> Array[FeatureTest]
   [
     FeatureTest { suite: "compile", name: "core_common_types", description: "Check and native-build duet-common shared types and show models" },
     FeatureTest { suite: "compile", name: "server_entrypoint_build", description: "Check and native-build duet-server entrypoint" },
@@ -513,7 +513,7 @@ def build_feature_list -> Array[FeatureTest]
     FeatureTest { suite: "core", name: "core_client_ios_ffi", description: "Duet HTTP client library and iOS Rust FFI bindings compile" }
   ]
 
-def record_case inout ctx:SuiteCtx ft:FeatureTest res:FeatureResult -> ()
+pub def record_case inout ctx:SuiteCtx ft:FeatureTest res:FeatureResult -> ()
   mut tag = "PASS"
   if res.status == "pass"
     ctx.passed += 1
@@ -541,21 +541,21 @@ def record_case inout ctx:SuiteCtx ft:FeatureTest res:FeatureResult -> ()
     cmd = "$pdb add-case duet-ben ${shell_quote ft.suite} ${shell_quote ft.name} ${shell_quote res.status} ${shell_quote res.message}"
     _ = process.run_sh cmd
 
-def suite_status p:i64 f:i64 -> String
+pub def suite_status p:i64 f:i64 -> String
   if p > 0 and f == 0
     return "pass"
   if p > 0
     return "partial"
   "fail"
 
-def add_gap cat:String sev:String desc:String no_db:bool -> ()
+pub def add_gap cat:String sev:String desc:String no_db:bool -> ()
   if no_db
     return ()
   pdb = PROGRESS_DB_BIN
   cmd = "$pdb add-gap duet-ben ${shell_quote cat} ${shell_quote sev} ${shell_quote desc}"
   _ = process.run_sh cmd
 
-def main_run args:Array[String] -> i64
+pub def main_run args:Array[String] -> i64
   mut no_db = false
   for a in args
     if a == "--no-db"

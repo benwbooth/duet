@@ -15,39 +15,39 @@ import ui_web_runtime
 import ui_web_scene
 import url
 
-struct Session
-  token: String
-  resource_key: String
-  app: ui_app.DuetApp
-  tree: ui.UiTree
-  resources: Array[String]
-  width: i64
-  height: i64
-  scroll: f64
-  touched: i64
+pub struct Session
+  pub token: String
+  pub resource_key: String
+  pub app: ui_app.DuetApp
+  pub tree: ui.UiTree
+  pub resources: Array[String]
+  pub width: i64
+  pub height: i64
+  pub scroll: f64
+  pub touched: i64
 
-struct Host
-  sessions: Array[Session]
+pub struct Host
+  pub sessions: Array[Session]
 
-def new -> Host
+pub def new -> Host
   Host sessions=[]
 
-def response status:i64 mime:String body:String cookie:String="" resource_key:String="" -> String
+pub def response status:i64 mime:String body:String cookie:String="" resource_key:String="" -> String
   reason = if status == 200 then "OK" else if status == 400 then "Bad Request" else if status == 403 then "Forbidden" else if status == 404 then "Not Found" else if status == 503 then "Service Unavailable" else "Internal Server Error"
   set_cookie = if cookie.is_empty then "" else "Set-Cookie: duet_ui=$cookie; Path=/benui/r/$resource_key/; HttpOnly; SameSite=Strict\r\n"
   "HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n${set_cookie}Connection: close\r\n\r\n$body"
 
-def error status:i64 message:String -> String
+pub def error status:i64 message:String -> String
   response status "application/json" (json.from_entries [("error", message.json.from_str)]).json.stringify
 
-def cookie_token cookies:String -> String
+pub def cookie_token cookies:String -> String
   for part in (cookies.split ";")
     value = part.trim
     if value.starts_with "duet_ui="
       return value[8:]
   ""
 
-def expire inout host:Host -> ()
+pub def expire inout host:Host -> ()
   now = time_unix_secs
   mut keep: Array[Session] = []
   for session in host.sessions
@@ -59,7 +59,7 @@ def expire inout host:Host -> ()
       keep.push session
   host.sessions = keep
 
-def session_index host:Host token:String -> i64
+pub def session_index host:Host token:String -> i64
   if token.length != 64
     return -1
   mut i = 0
@@ -69,7 +69,7 @@ def session_index host:Host token:String -> i64
     i += 1
   -1
 
-def register_resource inout session:Session source:String -> i64
+pub def register_resource inout session:Session source:String -> i64
   mut i = 0
   while i < session.resources.length
     if session.resources[i] == source
@@ -78,7 +78,8 @@ def register_resource inout session:Session source:String -> i64
   session.resources.push source
   session.resources.length - 1
 
-def scene inout session:Session -> Result[json.Json, String]
+pub def scene inout session:Session -> Result[json.Json, String]
+  _ = session.app.ui_app.poll_service
   session.tree = session.app.ui_app.render session.width session.height (trunc_i64 session.scroll)
   ## Only image paths actually supplied by the canonical tree become resources.
   mut portable = session.tree
@@ -106,14 +107,14 @@ def scene inout session:Session -> Result[json.Json, String]
     media.set "source" "".json.from_str
   Ok (json.from_entries [("nextFrameMs", session.app.ui_app.frame_delay.json.from_i64), ("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
 
-def scene_response inout session:Session cookie:String="" -> String
+pub def scene_response inout session:Session cookie:String="" -> String
   session.touched = time_unix_secs
   data = scene session
   if data.is_err
     return error 500 "The shared UI could not be exported."
   response 200 "application/json" data.unwrap.json.stringify cookie session.resource_key
 
-def valid_action session:Session id:i64 action:String -> bool
+pub def valid_action session:Session id:i64 action:String -> bool
   if action.is_empty or (action.starts_with "window:")
     return false
   for node in session.tree.nodes
@@ -121,7 +122,7 @@ def valid_action session:Session id:i64 action:String -> bool
       return action == node.action or action == node.double_action or action == node.right_action
   false
 
-def set_input inout app:ui_app.DuetApp action:String text:String -> bool
+pub def set_input inout app:ui_app.DuetApp action:String text:String -> bool
   if text.length > 16384
     return false
   if action.starts_with "focus:"
@@ -142,7 +143,7 @@ def set_input inout app:ui_app.DuetApp action:String text:String -> bool
     _ => return false
   true
 
-def event inout session:Session data:json.Json -> bool
+pub def event inout session:Session data:json.Json -> bool
   kind = (data.get "kind").to_str
   if kind == "frame"
     return true
@@ -229,7 +230,7 @@ def event inout session:Session data:json.Json -> bool
         return true
   false
 
-def handle inout host:Host method:String path:String body:String cookies:String origin:String authority:String request_marker:String data_dir:String session_token:String="" -> String
+pub def handle inout host:Host method:String path:String body:String cookies:String origin:String authority:String request_marker:String data_dir:String session_token:String="" -> String
   if path == "/" or (["/settings", "/discover", "/shows", "/podcasts", "/podcast", "/briefing", "/jobs", "/setup"].contains path) or (path.starts_with "/read/") or (path.starts_with "/book/") or (path.starts_with "/work/")
     return response 200 "text/html; charset=utf-8" @embed_str("web_ui.html")
   if path == "/benui/client.mjs"
@@ -313,7 +314,7 @@ def handle inout host:Host method:String path:String body:String cookies:String 
     return result
   error 404 "Resource not found."
 
-def resource_path host:Host path:String cookies:String -> String
+pub def resource_path host:Host path:String cookies:String -> String
   if not (path.starts_with "/benui/r/")
     return ""
   index = session_index host (cookie_token cookies)
@@ -330,7 +331,7 @@ def resource_path host:Host path:String cookies:String -> String
     return ""
   session.resources[resource]
 
-def request_header raw:String name:String -> String
+pub def request_header raw:String name:String -> String
   head = (raw.split "\r\n\r\n")[0]
   for line in (head.split "\r\n")
     colon = line.index_of ":"
@@ -338,7 +339,7 @@ def request_header raw:String name:String -> String
       return line[colon + 1:].trim
   ""
 
-def read_request fd:i64 -> String
+pub def read_request fd:i64 -> String
   mut raw = net.net_read fd 65536
   sep = raw.index_of "\r\n\r\n"
   if sep < 0
@@ -353,7 +354,7 @@ def read_request fd:i64 -> String
     raw += chunk
   raw
 
-def stream fd:i64 source:String range:String -> bool
+pub def stream fd:i64 source:String range:String -> bool
   opened = fs.open source
   if opened.is_err
     return false
@@ -404,7 +405,7 @@ def stream fd:i64 source:String range:String -> bool
   file.close
   true
 
-def serve inout host:Host fd:i64 raw:String data_dir:String -> bool
+pub def serve inout host:Host fd:i64 raw:String data_dir:String -> bool
   first = ((raw.split "\r\n")[0]).split " "
   if first.length < 2
     return false

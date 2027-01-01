@@ -9,20 +9,20 @@ from models import Asset, CastMember, SyncSpan, WorkDetail
 import resegment_port
 import string
 
-struct DictEntry
-  word: String
-  pos: String
-  definition: String
-  etymology: String
+pub struct DictEntry
+  pub word: String
+  pub pos: String
+  pub definition: String
+  pub etymology: String
 
-struct ComicInfo
-  is_comic: bool
-  format: String
-  pages: i64
-  rtl: bool
-  spread: bool
+pub struct ComicInfo
+  pub is_comic: bool
+  pub format: String
+  pub pages: i64
+  pub rtl: bool
+  pub spread: bool
 
-def _strip_punct w:String -> String
+pub def _strip_punct w:String -> String
   mut s = models.to_lower w.trim
   mut start: i64 = 0
   mut end = s.length
@@ -38,7 +38,7 @@ def _strip_punct w:String -> String
     end -= 1
   s[start:end]
 
-def _lookup_exact w:String -> DictEntry
+pub def _lookup_exact w:String -> DictEntry
   if w == "ishmael"
     return DictEntry { word: "ishmael", pos: "proper noun", definition: "The wandering narrator of Herman Melville's Moby-Dick; biblical outcast figure.", etymology: "Hebrew Yishma'el ('God will hear')." }
   elif w == "spleen"
@@ -75,7 +75,7 @@ def _lookup_exact w:String -> DictEntry
     return DictEntry { word: "homecoming", pos: "noun", definition: "An arrival or return home after a long absence or voyage.", etymology: "Old English ham ('home') + cuman ('to come')." }
   DictEntry { word: w, pos: "", definition: "", etymology: "" }
 
-def define_word raw_word:String -> DictEntry
+pub def define_word raw_word:String -> DictEntry
   w = _strip_punct raw_word
   if w.is_empty
     return DictEntry { word: "", pos: "unknown", definition: "Provide a word to look up its literary definition.", etymology: "" }
@@ -91,7 +91,7 @@ def define_word raw_word:String -> DictEntry
     etymology: "English literary corpus"
   }
 
-def dict_entry_json e:DictEntry -> String
+pub def dict_entry_json e:DictEntry -> String
   json.obj [
     json.kv "word" e.word,
     json.kv "part_of_speech" e.pos,
@@ -99,7 +99,7 @@ def dict_entry_json e:DictEntry -> String
     json.kv "etymology" e.etymology
   ]
 
-def detect_comic_info work:WorkDetail -> ComicInfo
+pub def detect_comic_info work:WorkDetail -> ComicInfo
   for a in work.assets
     fmt = models.to_lower a.format
     if comic_port.is_comic_format fmt
@@ -114,10 +114,10 @@ def detect_comic_info work:WorkDetail -> ComicInfo
     pg2 = 12
   ComicInfo { is_comic: false, format: "epub", pages: pg2, rtl: false, spread: false }
 
-def renumber_sentences old_sents:Array[String] new_sents:Array[String] -> resegment_port.Renumber
+pub def renumber_sentences old_sents:Array[String] new_sents:Array[String] -> resegment_port.Renumber
   resegment_port.renumber old_sents new_sents
 
-def comic_info_json work:WorkDetail -> String
+pub def comic_info_json work:WorkDetail -> String
   ci = detect_comic_info work
   json.obj [
     json.kv_bool "is_comic" ci.is_comic,
@@ -127,7 +127,7 @@ def comic_info_json work:WorkDetail -> String
     json.kv_bool "double_page_spread" ci.spread
   ]
 
-def chapter_layout_json work:WorkDetail ch_idx:i64 -> String
+pub def chapter_layout_json work:WorkDetail ch_idx:i64 -> String
   chapters = library.chapter_titles_for work
   mut ci = ch_idx
   if ci < 0
@@ -159,7 +159,7 @@ def chapter_layout_json work:WorkDetail ch_idx:i64 -> String
   ]
 
 ## Deterministic proportional audio-text alignment over chapter sentences.
-def align_sentences_to_duration sents:Array[String] chapter:i64 track:i64 total_secs:i64 -> Array[SyncSpan]
+pub def align_sentences_to_duration sents:Array[String] chapter:i64 track:i64 total_secs:i64 -> Array[SyncSpan]
   mut out: Array[SyncSpan] = []
   if sents.is_empty
     return out
@@ -199,7 +199,7 @@ def align_sentences_to_duration sents:Array[String] chapter:i64 track:i64 total_
   out
 
 ## Resegments overly long sentences at clause boundaries (; or ,) while keeping deterministic sentence order.
-def resegment_text text:String max_chars:i64 -> Array[String]
+pub def resegment_text text:String max_chars:i64 -> Array[String]
   base = models.split_sentences text
   if max_chars <= 20
     return base
@@ -224,7 +224,7 @@ def resegment_text text:String max_chars:i64 -> Array[String]
   out
 
 ## Attributes dialogue vs narrative sentences to CastMembers for full-cast audio synthesis.
-def assign_cast_speakers sents:Array[String] cast:Array[CastMember] -> Array[String]
+pub def assign_cast_speakers sents:Array[String] cast:Array[CastMember] -> Array[String]
   mut narrator = "Narrator"
   mut char_names: Array[String] = []
   for c in cast

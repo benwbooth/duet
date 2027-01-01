@@ -2,26 +2,26 @@
 import ui
 import math
 
-struct DuetTheme
-  dark: bool
-  window_bg: Color
-  sidebar_bg: Color
-  toolbar_bg: Color
-  card_bg: Color
-  surface_2: Color
-  border: Color
-  fg: Color
-  fg_muted: Color
-  accent: Color
-  accent_soft: Color
-  accent_fg: Color
-  good: Color
-  good_soft: Color
-  now_bg: Color
-  ai_bg: Color
-  ai_fg: Color
+pub struct DuetTheme
+  pub dark: bool
+  pub window_bg: Color
+  pub sidebar_bg: Color
+  pub toolbar_bg: Color
+  pub card_bg: Color
+  pub surface_2: Color
+  pub border: Color
+  pub fg: Color
+  pub fg_muted: Color
+  pub accent: Color
+  pub accent_soft: Color
+  pub accent_fg: Color
+  pub good: Color
+  pub good_soft: Color
+  pub now_bg: Color
+  pub ai_bg: Color
+  pub ai_fg: Color
 
-def dark -> DuetTheme
+pub def dark -> DuetTheme
   DuetTheme {
     dark: true,
     window_bg: ui.rgb 21 18 15,
@@ -42,7 +42,7 @@ def dark -> DuetTheme
     ai_fg: ui.rgb 208 175 235
   }
 
-def light -> DuetTheme
+pub def light -> DuetTheme
   DuetTheme {
     dark: false,
     window_bg: ui.rgb 247 242 234,
@@ -63,12 +63,12 @@ def light -> DuetTheme
     ai_fg: ui.rgb 112 66 156
   }
 
-def for_mode is_dark:bool -> DuetTheme
+pub def for_mode is_dark:bool -> DuetTheme
   if is_dark
     return dark
   light
 
-def ui_theme_for is_dark:bool -> Theme
+pub def ui_theme_for is_dark:bool -> Theme
   if is_dark
     mut th = ui.hearth_dark
     th.bg = ui.rgb 21 18 15
@@ -90,17 +90,17 @@ def ui_theme_for is_dark:bool -> Theme
   lth
 
 ## Generates rich book-cloth cover colors from title hue (matching Duet's `.cover.placeholder`).
-def cover_bg hue:i64 -> Color
+pub def cover_bg hue:i64 -> Color
   hue.cloth_color 38 40
 
-def cover_end hue:i64 -> Color
+pub def cover_end hue:i64 -> Color
   (hue + 30).cloth_color 42 24
 
-def cover_text hue:i64 -> Color
+pub def cover_text hue:i64 -> Color
   hue.cloth_color 60 92
 
 ## CSS HSL conversion for the original book-cloth gradients, in sRGB channels.
-def cloth_color hue:i64 saturation:i64 lightness:i64 -> Color
+pub def cloth_color hue:i64 saturation:i64 lightness:i64 -> Color
   h = (((hue % 360) + 360) % 360) as f64 / 60.0
   s = saturation as f64 / 100.0
   l = lightness as f64 / 100.0
@@ -110,7 +110,7 @@ def cloth_color hue:i64 saturation:i64 lightness:i64 -> Color
   channels = if h < 1.0 then (c, x, 0.0) else if h < 2.0 then (x, c, 0.0) else if h < 3.0 then (0.0, c, x) else if h < 4.0 then (0.0, x, c) else if h < 5.0 then (x, 0.0, c) else (c, 0.0, x)
   ui.rgb (trunc_i64 ((channels.0 + m) * 255.0 + 0.5)) (trunc_i64 ((channels.1 + m) * 255.0 + 0.5)) (trunc_i64 ((channels.2 + m) * 255.0 + 0.5))
 
-def cover_spine hue:i64 -> Color
+pub def cover_spine hue:i64 -> Color
   c = cover_bg hue
   mut r = c.r - 22
   mut g = c.g - 22

@@ -6,15 +6,15 @@ import media
 import process
 import string
 
-struct AudioEngine
-  active: bool
-  backend: String      ## "libmpv" | "none"
-  current_path: String
-  pid_file: String
-  mpv_lib: i64
-  mpv_ctx: i64
+pub struct AudioEngine
+  pub active: bool
+  pub backend: String      ## "libmpv" | "none"
+  pub current_path: String
+  pub pid_file: String
+  pub mpv_lib: i64
+  pub mpv_ctx: i64
 
-def engine_new -> AudioEngine
+pub def engine_new -> AudioEngine
   AudioEngine {
     active: false,
     backend: "none",
@@ -24,13 +24,13 @@ def engine_new -> AudioEngine
     mpv_ctx: 0
   }
 
-def _sext32 v:i64 -> i64
+pub def _sext32 v:i64 -> i64
   u = v & 4294967295
   if u >= 2147483648
     return u - 4294967296
   u
 
-def _alloc_cstr s:String -> i64
+pub def _alloc_cstr s:String -> i64
   mut ptr: i64 = 0
   unsafe
     ptr = ffi.alloc (s.length + 1)
@@ -42,7 +42,7 @@ def _alloc_cstr s:String -> i64
       ffi.write_u8 ptr s.length 0
   ptr
 
-def _open_libmpv -> i64
+pub def _open_libmpv -> i64
   info = media.mpv_probe
   if info.available and info.handle != 0
     return info.handle
@@ -54,7 +54,7 @@ def _open_libmpv -> i64
       h = ffi.dlopen "libmpv.so"
     h
 
-def _mpv_cmd_async lib:i64 ctx:i64 args:Array[String] -> i64
+pub def _mpv_cmd_async lib:i64 ctx:i64 args:Array[String] -> i64
   if lib == 0 or ctx == 0 or args.is_empty
     return -1
   mut rc: i64 = -1
@@ -81,7 +81,7 @@ def _mpv_cmd_async lib:i64 ctx:i64 args:Array[String] -> i64
     ffi.free argv
   rc
 
-def _format_speed rate_x100:i64 -> String
+pub def _format_speed rate_x100:i64 -> String
   mut r = rate_x100
   if r < 25
     r = 25
@@ -93,7 +93,7 @@ def _format_speed rate_x100:i64 -> String
     return "${spd_i}.0${spd_d}"
   "${spd_i}.${spd_d}"
 
-def stop inout eng:AudioEngine -> ()
+pub def stop inout eng:AudioEngine -> ()
   if eng.mpv_ctx != 0 and eng.mpv_lib != 0
     _ = _mpv_cmd_async eng.mpv_lib eng.mpv_ctx ["stop"]
     unsafe
@@ -110,7 +110,7 @@ def stop inout eng:AudioEngine -> ()
   eng.active = false
   eng.current_path = ""
 
-def set_speed inout eng:AudioEngine rate_x100:i64 -> bool
+pub def set_speed inout eng:AudioEngine rate_x100:i64 -> bool
   if eng.mpv_ctx == 0 or eng.mpv_lib == 0
     return false
   spd = _format_speed rate_x100
@@ -122,7 +122,7 @@ def set_speed inout eng:AudioEngine rate_x100:i64 -> bool
       ok = (rc >= 0)
   ok
 
-def seek inout eng:AudioEngine secs:i64 -> bool
+pub def seek inout eng:AudioEngine secs:i64 -> bool
   if eng.mpv_ctx == 0 or eng.mpv_lib == 0
     return false
   mut s = secs
@@ -130,7 +130,7 @@ def seek inout eng:AudioEngine secs:i64 -> bool
     s = 0
   (_mpv_cmd_async eng.mpv_lib eng.mpv_ctx ["seek", "$s", "absolute"]) >= 0
 
-def play_file inout eng:AudioEngine path:String start_sec:i64=0 rate_x100:i64=100 -> bool
+pub def play_file inout eng:AudioEngine path:String start_sec:i64=0 rate_x100:i64=100 -> bool
   stop eng
   if path.is_empty or (path.starts_with "starter://") or (not (fs.path_exists path))
     return false

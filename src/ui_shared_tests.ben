@@ -13,14 +13,14 @@ import ui_app
 import ui_web_scene
 
 
-def image_count tree:ui.UiTree source:String -> i64
+pub def image_count tree:ui.UiTree source:String -> i64
   mut count: i64 = 0
   for node in tree.nodes
     if node.kind == "image" and node.text == source
       count += 1
   count
 
-def test_artwork -> ()
+pub def test_artwork -> ()
   source = "/fixture/cover.png"
   element = ui_app._cover_widget "A Book" "An Author" 123 120 180 "work:7" source
   tree = ui.build element 120 180
@@ -31,7 +31,7 @@ def test_artwork -> ()
   portable = (tree.ui_web_scene.export).unwrap
   assert_eq ((((portable.get "nodes").items[0]).get "text").to_str) source
 
-def test_fallback_cover -> ()
+pub def test_fallback_cover -> ()
   tree = ui.build (ui_app._cover_widget "A Book" "An Author" 123 120 180 "work:7") 120 180
   assert_eq (tree.image_count "") 0
   mut found = false
@@ -40,7 +40,7 @@ def test_fallback_cover -> ()
       found = true
   assert found
 
-def test_original_cover_palette -> ()
+pub def test_original_cover_palette -> ()
   assert_eq (models.hue_of "A Book") 63
   assert_eq (models.hue_of "Pride and Prejudice") 285
   assert_eq (models.hue_of "The Odyssey") 194
@@ -54,7 +54,7 @@ def test_original_cover_palette -> ()
   assert_eq gray.g 128
   assert_eq gray.b 128
 
-def test_prepared_artwork -> ()
+pub def test_prepared_artwork -> ()
   directory = Path "/tmp/duet-artwork-test-${libc.getpid}"
   assert (not directory.exists)
   _ = fs.mkdir_p directory.str
@@ -95,7 +95,7 @@ test "generated cover colors use the original Rust title identity"
 test "artwork is prepared from real database paths before a view is rendered"
   test_prepared_artwork
 
-def test_reader_navigation -> ()
+pub def test_reader_navigation -> ()
   directory = "/tmp/duet-reader-layout-${libc.getpid}"
   assert (not (Path directory).exists)
   mut app = ui_app.app_new directory

@@ -2,53 +2,53 @@
 import json
 import string
 
-struct CatalogEntry
-  category: String
-  name: String
-  kind: String
-  value: String
+pub struct CatalogEntry
+  pub category: String
+  pub name: String
+  pub kind: String
+  pub value: String
 
-struct PodcastSource
-  kind: String
-  value: String
-  enabled: bool
+pub struct PodcastSource
+  pub kind: String
+  pub value: String
+  pub enabled: bool
 
-struct PodcastHost
-  name: String
-  voice: String
-  engine: String
-  sample: String
+pub struct PodcastHost
+  pub name: String
+  pub voice: String
+  pub engine: String
+  pub sample: String
 
-struct PodcastSettings
-  sources: Array[PodcastSource]
-  interests: String
-  minutes: i64
-  hosts: Array[PodcastHost]
-  daily_at: String
-  webdriver_url: String
-  viewer_url: String
-  rsshub_url: String
-  watch_videos: bool
-  version: i64
+pub struct PodcastSettings
+  pub sources: Array[PodcastSource]
+  pub interests: String
+  pub minutes: i64
+  pub hosts: Array[PodcastHost]
+  pub daily_at: String
+  pub webdriver_url: String
+  pub viewer_url: String
+  pub rsshub_url: String
+  pub watch_videos: bool
+  pub version: i64
 
-def default_interests -> String
+pub def default_interests -> String
   "Deep dives, not headlines: tech, AI, retro video games and new games, movies, TV, books, sci-fi, fantasy and horror, what's in my X feed, and anything cool going on in the world. Keep world news and politics to a minimum: only something really big, and only once in a while."
 
-def default_host -> PodcastHost
+pub def default_host -> PodcastHost
   PodcastHost
     name: "Cole"
     voice: "A man in his forties with a deep, rich, resonant baritone voice and a General American accent: smooth, unhurried and warm, quietly confident and wry, like a late-night public radio host or a great audiobook narrator."
     engine: "qwen3-tts"
     sample: ""
 
-def second_host -> PodcastHost
+pub def second_host -> PodcastHost
   PodcastHost
     name: "Maya"
     voice: "A woman in her thirties with a warm, bright American voice and a crisp, conversational cadence: curious, quick-witted and natural."
     engine: "qwen3-tts"
     sample: ""
 
-def _cat category:String name:String kind:String value:String -> CatalogEntry
+pub def _cat category:String name:String kind:String value:String -> CatalogEntry
   CatalogEntry
     category: category
     name: name
@@ -56,7 +56,7 @@ def _cat category:String name:String kind:String value:String -> CatalogEntry
     value: value
 
 ## Full catalog of briefing sources (ported 1:1 from crates/common/src/podcast.rs:CATALOG).
-def catalog_entries -> Array[CatalogEntry]
+pub def catalog_entries -> Array[CatalogEntry]
   [
     _cat "Social" "X (your timeline)" "x" "home",
     _cat "Social" "Instagram (your feed)" "instagram" "home",
@@ -130,7 +130,7 @@ def catalog_entries -> Array[CatalogEntry]
     _cat "Science" "NASA" "feed" "https://www.nasa.gov/feed/"
   ]
 
-def default_on_names -> Array[String]
+pub def default_on_names -> Array[String]
   [
     "X (your timeline)", "Hacker News", "Lobsters", "Techmeme", "Slashdot",
     "Reddit r/worldnews", "BBC News (world)", "NPR", "The Guardian (international)",
@@ -141,13 +141,13 @@ def default_on_names -> Array[String]
     "Reddit r/printSF"
   ]
 
-def is_default_on name:String -> bool
+pub def is_default_on name:String -> bool
   for d in default_on_names
     if d == name
       return true
   false
 
-def default_podcast_settings -> PodcastSettings
+pub def default_podcast_settings -> PodcastSettings
   mut srcs: Array[PodcastSource] = []
   for e in catalog_entries
     if is_default_on e.name
@@ -164,7 +164,7 @@ def default_podcast_settings -> PodcastSettings
     watch_videos: true
     version: 3
 
-def source_url_for src:PodcastSource -> String
+pub def source_url_for src:PodcastSource -> String
   if src.kind == "feed"
     return src.value
   elif src.kind == "reddit"
@@ -175,7 +175,7 @@ def source_url_for src:PodcastSource -> String
     return "https://lobste.rs/${src.value}.rss"
   ""
 
-def catalog_json -> String
+pub def catalog_json -> String
   mut items: Array[String] = []
   for e in catalog_entries
     items.push (json.obj [

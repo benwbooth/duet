@@ -4,24 +4,24 @@ import fs
 import models
 import web
 
-def embedded_main_styles_css -> String
+pub def embedded_main_styles_css -> String
   @embed_str("../web_static/styles.css")
 
-def embedded_main_icon_svg -> String
+pub def embedded_main_icon_svg -> String
   @embed_str("../web_static/icon.svg")
 
-def embedded_main_manifest -> String
+pub def embedded_main_manifest -> String
   @embed_str("../web_static/manifest.webmanifest")
 
-def embedded_main_index_html -> String
+pub def embedded_main_index_html -> String
   @embed_str("../web_static/index.html")
 
-def generate_css -> String
+pub def generate_css -> String
   base = embedded_main_styles_css
   spa_shell = "\n/* Duet pure-BenLang SPA shell layout (Cream Paper Light default) */\n:root{--bg:#f7f2ea;--bg2:#efe7da;--surface:#fffcf7;--surface2:#f5eee3;--text:#2a231d;--muted:#7b6f63;--line:#e4d9c9;--accent:#9c5a2c;--accent-soft:#f2e0cc;--good:#3c7a52;--sidebar-w:216px;--nav-w:clamp(180px,var(--sidebar-w,216px),min(420px,45vw));}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif;display:flex;min-height:100vh}main.ben-window{margin-left:0;padding:0;max-width:none;width:100%;min-height:100vh}main.ben-window>.app{animation:none !important;transform:none !important}.app{display:flex;width:100%;min-height:100vh;min-width:0}.tabs{position:fixed;inset:0 auto 0 0;width:var(--nav-w);padding:0;overflow:hidden;background:var(--bg2);border-right:1px solid var(--line);z-index:20;transition:width 200ms cubic-bezier(0.215,0.61,0.355,1),border-color 200ms cubic-bezier(0.215,0.61,0.355,1),opacity 200ms cubic-bezier(0.215,0.61,0.355,1)}.tabs-inner{width:var(--nav-w);min-width:var(--nav-w);height:100%;padding:1.2rem .9rem;display:flex;flex-direction:column;gap:.3rem;overflow-y:auto;transform:translateX(0);transition:transform 200ms cubic-bezier(0.215,0.61,0.355,1)}.brand{display:flex;align-items:center;gap:.45rem;font:600 1.4rem Georgia,serif;margin:0 0 1.2rem .5rem}.brand img{width:28px;height:28px}.tabs button{background:none;border:0;color:var(--muted);text-align:left;padding:.55rem .8rem;border-radius:10px;cursor:pointer;font:inherit;box-shadow:none;justify-content:flex-start;min-height:36px}.tabs button.active,.tabs button:hover{background:var(--surface);color:var(--text);box-shadow:0 1px 2px rgba(60,40,20,.08)}.sidebar-resizer{position:fixed;top:0;bottom:0;left:calc(var(--nav-w) - 4px);width:8px;z-index:25;cursor:col-resize;touch-action:none;user-select:none;transition:left 200ms cubic-bezier(0.215,0.61,0.355,1),opacity 200ms cubic-bezier(0.215,0.61,0.355,1)}.sidebar-resizer::after{content:'';position:absolute;top:0;bottom:0;left:50%;transform:translateX(-50%);width:1px;background:var(--line);opacity:.7;transition:width 120ms ease,background-color 120ms ease,opacity 120ms ease}.sidebar-resizer:hover::after,.sidebar-resizer.dragging::after,html.sidebar-resizing .sidebar-resizer::after{width:2px;background:var(--accent);opacity:1}#duet-main{margin-left:var(--nav-w);flex:1;min-width:0;padding:2rem;max-width:1180px;transition:margin-left 200ms cubic-bezier(0.215,0.61,0.355,1)}.duet-head{display:flex;align-items:center;gap:.65rem;margin-bottom:.35rem}.sidebar-toggle{width:34px;height:34px;min-height:34px;padding:0;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--muted);display:inline-flex;align-items:center;justify-content:center;flex:none;box-shadow:0 1px 2px rgba(60,40,20,.08);cursor:pointer}.sidebar-toggle:hover{color:var(--text);border-color:var(--accent);background:var(--surface2)}.sidebar-toggle svg{width:16px;height:16px;display:block}html.sidebar-hidden .tabs{width:0;border-right-width:0;border-right-color:transparent;opacity:0;pointer-events:none}html.sidebar-hidden .tabs-inner{transform:translateX(-16px)}html.sidebar-hidden .sidebar-resizer{left:-4px;opacity:0;pointer-events:none}html.sidebar-hidden #duet-main{margin-left:0}html.sidebar-resizing .tabs,html.sidebar-resizing .tabs-inner,html.sidebar-resizing .sidebar-resizer,html.sidebar-resizing #duet-main,html.sidebar-init .tabs,html.sidebar-init .tabs-inner,html.sidebar-init .sidebar-resizer,html.sidebar-init #duet-main{transition:none !important}html.sidebar-resizing,html.sidebar-resizing *{cursor:col-resize !important;user-select:none !important}@media (prefers-reduced-motion:reduce){.tabs,.tabs-inner,.sidebar-resizer,#duet-main{transition:none !important}}@media (max-width:760px){.tabs{position:fixed;top:auto;left:0;right:0;bottom:0;width:100% !important;height:calc(58px + env(safe-area-inset-bottom));padding:0 4px env(safe-area-inset-bottom);border-right:0;border-top:1px solid var(--line);opacity:1 !important;pointer-events:auto !important;background:var(--bg2)}.tabs-inner{width:100% !important;min-width:0 !important;flex-direction:row;align-items:center;justify-content:space-between;padding:0 2px;gap:2px;overflow-x:auto;transform:none !important}.tabs .brand,.sidebar-resizer,.sidebar-toggle{display:none !important}.tabs button{padding:.4rem .45rem;font-size:.75rem;white-space:nowrap;text-align:center;justify-content:center;flex:none}#duet-main{margin-left:0 !important;width:100%;padding:1rem 1rem calc(80px + env(safe-area-inset-bottom))}}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:1.4rem}@media (max-width:760px){.grid{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:.9rem}}.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:.95rem;margin-bottom:.9rem}.cover{aspect-ratio:2/3;border-radius:8px;display:flex;align-items:center;justify-content:center;padding:.8rem;text-align:center;font:600 1rem Georgia,serif;margin-bottom:.6rem;background:linear-gradient(155deg,#4f6d3b,#2e4522);color:#f8f2e8;cursor:pointer}.pill{display:inline-block;font-size:.72rem;padding:.15rem .5rem;border-radius:99px;background:var(--accent-soft);color:var(--accent);margin-right:.25rem}.pill.sync{color:var(--good);background:#dcefe1}input,button.pri{border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text);padding:.5rem .9rem}button.pri{background:var(--accent);color:#fffaf3;border-color:transparent;font-weight:600;cursor:pointer}.sent{padding:.45rem .65rem;border-radius:8px;cursor:pointer}.sent.now{background:#ffe7a3}\n"
   "$base$spa_shell"
 
-def generate_index_html -> String
+pub def generate_index_html -> String
   mut app = web.web_app_new
   root = web.web_el app "div" ""
   web.web_attr app root "class" "app"
@@ -85,9 +85,11 @@ def generate_index_html -> String
   out = out.replace "</body>" "$js</body>"
   out
 
-def ensure_bundle web_dir:String -> ()
+pub def ensure_bundle web_dir:String -> ()
   _ = fs.mkdir_p web_dir
   if (fs.path_exists "${web_dir}/duet.ben.wasm") and (fs.path_exists "${web_dir}/benui.js") and (fs.path_exists "${web_dir}/index.html")
+    return ()
+  if (fs.path_exists "${web_dir}/duet_web_bg.wasm") or (fs.path_exists "${web_dir}/duet_web.js")
     return ()
   _ = fs.write_text "${web_dir}/index.html" (generate_index_html)
   _ = fs.write_text "${web_dir}/styles.css" (generate_css)

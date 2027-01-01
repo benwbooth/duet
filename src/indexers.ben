@@ -12,32 +12,32 @@ from models import DuetSettings, SearchHit
 import process
 import string
 
-struct RssEpisode
-  title: String
-  published: String
-  duration_secs: i64
-  summary: String
+pub struct RssEpisode
+  pub title: String
+  pub published: String
+  pub duration_secs: i64
+  pub summary: String
 
-struct RssFeed
-  ok: bool
-  title: String
-  author: String
-  category: String
-  episodes: Array[RssEpisode]
-  err: String
+pub struct RssFeed
+  pub ok: bool
+  pub title: String
+  pub author: String
+  pub category: String
+  pub episodes: Array[RssEpisode]
+  pub err: String
 
-struct LlmReply
-  ok: bool
-  text: String
-  err: String
+pub struct LlmReply
+  pub ok: bool
+  pub text: String
+  pub err: String
 
-def _sext32 v:i64 -> i64
+pub def _sext32 v:i64 -> i64
   u = v & 4294967295
   if u >= 2147483648
     return u - 4294967296
   u
 
-def _alloc_cstr s:String -> i64
+pub def _alloc_cstr s:String -> i64
   mut ptr: i64 = 0
   unsafe
     ptr = ffi.alloc (s.length + 1)
@@ -49,14 +49,14 @@ def _alloc_cstr s:String -> i64
       ffi.write_u8 ptr s.length 0
   ptr
 
-def _open_libcurl -> i64
+pub def _open_libcurl -> i64
   unsafe
     mut h = ffi.dlopen "libcurl.so.4"
     if h == 0
       h = ffi.dlopen "libcurl.so"
     h
 
-def _curl_proxy_request method:String url:String body:String headers:Array[String] proxy_url:String timeout_ms:i64 dst_path:String -> http_client.HttpResponse
+pub def _curl_proxy_request method:String url:String body:String headers:Array[String] proxy_url:String timeout_ms:i64 dst_path:String -> http_client.HttpResponse
   mut out_status: i64 = 0
   mut out_body = ""
   mut out_err = ""
@@ -171,12 +171,12 @@ def _curl_proxy_request method:String url:String body:String headers:Array[Strin
       ffi.free len_slot
   HttpResponse { status: out_status, body: out_body, error: out_err }
 
-def _libc_sym sym:String -> i64
+pub def _libc_sym sym:String -> i64
   unsafe
     h = ffi.dlopen "libc.so.6"
     ffi.dlsym h sym
 
-def file_size_bytes path:String -> i64
+pub def file_size_bytes path:String -> i64
   if path.is_empty or (not (fs.path_exists path))
     return 0
   ## Streams read the symlink target, so Content-Length must follow it too.
@@ -185,7 +185,7 @@ def file_size_bytes path:String -> i64
   raw = (fs.read_text path) ?? ""
   raw.length
 
-def url_encode s:String -> String
+pub def url_encode s:String -> String
   mut out = ""
   mut i: i64 = 0
   n = s.length
@@ -200,10 +200,10 @@ def url_encode s:String -> String
     i += 1
   out
 
-def _network_disabled -> bool
+pub def _network_disabled -> bool
   (env.get_env_or "DUET_OFFLINE" "") == "1"
 
-def http_get_url url:String proxy_url:String="" timeout_s:i64=5 -> String
+pub def http_get_url url:String proxy_url:String="" timeout_s:i64=5 -> String
   if url.trim.is_empty
     return ""
   if url.starts_with "file://"
@@ -226,7 +226,7 @@ def http_get_url url:String proxy_url:String="" timeout_s:i64=5 -> String
     return ""
   resp.body
 
-def http_post_json url:String body:String proxy_url:String="" timeout_s:i64=8 -> String
+pub def http_post_json url:String body:String proxy_url:String="" timeout_s:i64=8 -> String
   if _network_disabled or url.trim.is_empty
     return ""
   hdrs = ["Content-Type: application/json", "User-Agent: duet-ben/0.1"]
@@ -241,7 +241,7 @@ def http_post_json url:String body:String proxy_url:String="" timeout_s:i64=8 ->
     return ""
   resp.body
 
-def http_download_file url:String dst_path:String proxy_url:String="" timeout_s:i64=30 -> i64
+pub def http_download_file url:String dst_path:String proxy_url:String="" timeout_s:i64=30 -> i64
   if url.trim.is_empty or dst_path.trim.is_empty
     return -1
   if url.starts_with "file://"
@@ -270,7 +270,7 @@ def http_download_file url:String dst_path:String proxy_url:String="" timeout_s:
     return -1
   file_size_bytes dst_path
 
-def _xml_tag_value xml:String tag:String -> String
+pub def _xml_tag_value xml:String tag:String -> String
   open_t = "<$tag>"
   close_t = "</$tag>"
   mut s_idx = xml.index_of open_t
@@ -300,7 +300,7 @@ def _xml_tag_value xml:String tag:String -> String
   val = val.replace "&#39;" "'"
   val
 
-def _torznab_attr xml:String name:String -> String
+pub def _torznab_attr xml:String name:String -> String
   needle = "name=\"$name\" value=\""
   idx = xml.index_of needle
   if idx < 0
@@ -312,7 +312,7 @@ def _torznab_attr xml:String name:String -> String
   rest[0:q].trim
 
 ## Parses Torznab/RSS <item> elements into normalized Duet SearchHits.
-def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit]
+pub def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit]
   mut out: Array[SearchHit] = []
   chunks = xml.split "<item>"
   mut idx: i64 = 1
@@ -353,7 +353,7 @@ def parse_torznab_rss xml:String source_name:String="Torznab" -> Array[SearchHit
     idx += 1
   out
 
-def _parse_duration_str raw:String -> i64
+pub def _parse_duration_str raw:String -> i64
   t = raw.trim
   if t.is_empty
     return 1800
@@ -369,7 +369,7 @@ def _parse_duration_str raw:String -> i64
   1800
 
 ## Parses a real podcast RSS/Atom feed XML into show metadata + episodes.
-def parse_rss_feed xml:String -> RssFeed
+pub def parse_rss_feed xml:String -> RssFeed
   if xml.trim.is_empty
     return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "empty RSS payload" }
   mut head = xml
@@ -416,14 +416,14 @@ def parse_rss_feed xml:String -> RssFeed
     idx += 1
   RssFeed { ok: true, title: title, author: author, category: category, episodes: eps, err: "" }
 
-def fetch_rss_feed url:String proxy_url:String="" -> RssFeed
+pub def fetch_rss_feed url:String proxy_url:String="" -> RssFeed
   raw = http_get_url url proxy_url 8
   if raw.is_empty
     return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "could not fetch $url" }
   parse_rss_feed raw
 
 ## Live Project Gutenberg search via Gutendex JSON API.
-def search_gutenberg_live query:String proxy_url:String="" -> Array[SearchHit]
+pub def search_gutenberg_live query:String proxy_url:String="" -> Array[SearchHit]
   mut out: Array[SearchHit] = []
   url = "https://gutendex.com/books/?search=${url_encode query}"
   raw = http_get_url url proxy_url 4
@@ -457,7 +457,7 @@ def search_gutenberg_live query:String proxy_url:String="" -> Array[SearchHit]
   out
 
 ## Live LibriVox audiobook search via LibriVox JSON API.
-def search_librivox_live query:String proxy_url:String="" -> Array[SearchHit]
+pub def search_librivox_live query:String proxy_url:String="" -> Array[SearchHit]
   mut out: Array[SearchHit] = []
   url = "https://librivox.org/api/feed/audiobooks/?title=^${url_encode query}&format=json&limit=5"
   raw = http_get_url url proxy_url 4
@@ -491,7 +491,7 @@ def search_librivox_live query:String proxy_url:String="" -> Array[SearchHit]
   out
 
 ## Live Internet Archive text search via Advanced Search JSON API.
-def search_ia_live query:String proxy_url:String="" -> Array[SearchHit]
+pub def search_ia_live query:String proxy_url:String="" -> Array[SearchHit]
   mut out: Array[SearchHit] = []
   url = "https://archive.org/advancedsearch.php?q=${url_encode query}+AND+mediatype:texts&fl%5B%5D=identifier,title,creator&rows=5&output=json"
   raw = http_get_url url proxy_url 4
@@ -521,7 +521,7 @@ def search_ia_live query:String proxy_url:String="" -> Array[SearchHit]
   out
 
 ## Live Standard Ebooks search via Atom OPDS feed.
-def search_standard_ebooks_live query:String proxy_url:String="" -> Array[SearchHit]
+pub def search_standard_ebooks_live query:String proxy_url:String="" -> Array[SearchHit]
   mut out: Array[SearchHit] = []
   url = "https://standardebooks.org/feeds/opds/all?query=${url_encode query}"
   raw = http_get_url url proxy_url 4
@@ -562,7 +562,7 @@ def search_standard_ebooks_live query:String proxy_url:String="" -> Array[Search
   out
 
 ## Real OpenAI-compatible chat completion call to settings.chat_endpoint.
-def ask_llm_chat endpoint:String model:String sys_prompt:String user_prompt:String proxy_url:String="" -> LlmReply
+pub def ask_llm_chat endpoint:String model:String sys_prompt:String user_prompt:String proxy_url:String="" -> LlmReply
   if endpoint.trim.is_empty
     return LlmReply { ok: false, text: "", err: "chat_endpoint not configured" }
   sys_msg = json.obj [json.kv "role" "system", json.kv "content" sys_prompt]
@@ -580,25 +580,25 @@ def ask_llm_chat endpoint:String model:String sys_prompt:String user_prompt:Stri
     return LlmReply { ok: false, text: "", err: "no assistant content returned" }
   LlmReply { ok: true, text: content, err: "" }
 
-def validate_proxy_url raw:String -> bool
+pub def validate_proxy_url raw:String -> bool
   t = models.to_lower raw.trim
   if t.is_empty
     return true
   (t.starts_with "http://") or (t.starts_with "https://") or (t.starts_with "socks5://")
 
-static mut G_VPN_STATE: String = "idle"
-static mut G_VPN_OLD_IP: String = ""
-static mut G_VPN_NEW_IP: String = ""
-static mut G_VPN_MESSAGE: String = ""
-static mut G_VPN_RENEW_COUNT: i64 = 0
+pub static mut G_VPN_STATE: String = "idle"
+pub static mut G_VPN_OLD_IP: String = ""
+pub static mut G_VPN_NEW_IP: String = ""
+pub static mut G_VPN_MESSAGE: String = ""
+pub static mut G_VPN_RENEW_COUNT: i64 = 0
 
-def _detect_vpn_iface -> String
+pub def _detect_vpn_iface -> String
   for name in ["wg0", "tun0", "mullvad0", "proton0", "tailscale0"]
     if fs.path_exists "/sys/class/net/$name"
       return name
   ""
 
-def _expand_home raw:String -> String
+pub def _expand_home raw:String -> String
   t = raw.trim
   if t.starts_with "~/"
     h = env.get_env_or "HOME" ""
@@ -606,7 +606,7 @@ def _expand_home raw:String -> String
       return "${h}/${t[2:]}"
   t
 
-def _format_vpn_json vpn_enabled:bool proxy_url:String iface:String exit_ip:String -> String
+pub def _format_vpn_json vpn_enabled:bool proxy_url:String iface:String exit_ip:String -> String
   mut mode = "direct"
   if not iface.is_empty
     mode = "vpn_active"
@@ -630,14 +630,14 @@ def _format_vpn_json vpn_enabled:bool proxy_url:String iface:String exit_ip:Stri
     json.kv "mode" mode
   ]
 
-def vpn_status_json vpn_enabled:bool proxy_url:String -> String
+pub def vpn_status_json vpn_enabled:bool proxy_url:String -> String
   iface = _detect_vpn_iface
   mut exit_ip = ""
   if not _network_disabled
     exit_ip = (http_get_url "https://api.ipify.org" proxy_url 3).trim
   _format_vpn_json vpn_enabled proxy_url iface exit_ip
 
-def vpn_renew_json vpn_enabled:bool proxy_url:String compose_dir_in:String="" container_in:String="" dependents_in:String="" -> String
+pub def vpn_renew_json vpn_enabled:bool proxy_url:String compose_dir_in:String="" container_in:String="" dependents_in:String="" -> String
   iface = _detect_vpn_iface
   mut old_ip = ""
   if not _network_disabled
@@ -737,10 +737,10 @@ def vpn_renew_json vpn_enabled:bool proxy_url:String compose_dir_in:String="" co
   G_VPN_MESSAGE = "VPN renewal isn't configured — set compose_dir / DUET_VPN_COMPOSE_DIR or connect a VPN interface."
   _format_vpn_json vpn_enabled proxy_url iface old_ip
 
-def qbit_add_payload torrent_url:String save_path:String category:String="duet" -> String
+pub def qbit_add_payload torrent_url:String save_path:String category:String="duet" -> String
   "urls=${torrent_url}&savepath=${save_path}&category=${category}"
 
-def is_valid_qbit_version ver:String -> bool
+pub def is_valid_qbit_version ver:String -> bool
   v = ver.trim
   if v.is_empty or v.length >= 32
     return false
@@ -766,7 +766,7 @@ def is_valid_qbit_version ver:String -> bool
     i += 1
   has_dot
 
-def qbit_status_json enabled:bool qbit_url:String -> String
+pub def qbit_status_json enabled:bool qbit_url:String -> String
   mut ok_url = false
   u = models.to_lower qbit_url.trim
   if (u.starts_with "http://") or (u.starts_with "https://")
@@ -795,7 +795,7 @@ def qbit_status_json enabled:bool qbit_url:String -> String
     json.kv "status" st
   ]
 
-def annas_search_url base_url:String query:String -> String
+pub def annas_search_url base_url:String query:String -> String
   ordered_m = mirrors_port.ordered base_url mirrors_port.ANNAS_ARCHIVE
   mut base = "https://annas-archive.org"
   if not ordered_m.is_empty
@@ -804,13 +804,13 @@ def annas_search_url base_url:String query:String -> String
   q = string.replace qt " " "+"
   "${base}/search?q=$q"
 
-def _json_str_arr items:Array[String] -> String
+pub def _json_str_arr items:Array[String] -> String
   mut q: Array[String] = []
   for it in items
     q.push (json.quote it)
   json.arr q
 
-def mirrors_status_json s:DuetSettings -> String
+pub def mirrors_status_json s:DuetSettings -> String
   json.obj [
     json.kv_bool "gutenberg" s.src_gutenberg,
     json.kv_bool "standard_ebooks" s.src_standard_ebooks,

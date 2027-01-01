@@ -5,25 +5,25 @@ import models
 import string
 
 ## Sentences per direction request (ported from cast.rs:CHUNK).
-def CAST_CHUNK -> i64
+pub def CAST_CHUNK -> i64
   30
 
-struct IllusScene
-  sentence: i64
-  caption: String
-  scene: String
-  characters: Array[String]
-  places: Array[String]
-  seed: i64
-  take: i64
+pub struct IllusScene
+  pub sentence: i64
+  pub caption: String
+  pub scene: String
+  pub characters: Array[String]
+  pub places: Array[String]
+  pub seed: i64
+  pub take: i64
 
-struct IllusStyle
-  style: String
-  characters: Array[String]
-  places: Array[String]
+pub struct IllusStyle
+  pub style: String
+  pub characters: Array[String]
+  pub places: Array[String]
 
 ## Alternate camera angles when redrawing an illustration (ported from illustrate.rs:ANGLES).
-def redraw_angles -> Array[String]
+pub def redraw_angles -> Array[String]
   [
     "Seen from a different angle, a wider view.",
     "A closer view, from low down.",
@@ -33,13 +33,13 @@ def redraw_angles -> Array[String]
     "Seen from behind and to one side."
   ]
 
-def angle_for_take take:i64 -> String
+pub def angle_for_take take:i64 -> String
   angs = redraw_angles
   if take <= 0
     return angs[0]
   angs[take % angs.length]
 
-def slug name:String -> String
+pub def slug name:String -> String
   low = models.to_lower name
   mut out = ""
   mut prev_dash = true
@@ -59,16 +59,16 @@ def slug name:String -> String
     out = out[0:(out.length - 1)]
   out
 
-struct CastSessionState
-  asset_id: i64
-  what: String
-  done: i64
-  total: i64
-  started_ms: i64
+pub struct CastSessionState
+  pub asset_id: i64
+  pub what: String
+  pub done: i64
+  pub total: i64
+  pub started_ms: i64
 
-static mut G_CAST_SESSIONS: Array[CastSessionState] = []
+pub static mut G_CAST_SESSIONS: Array[CastSessionState] = []
 
-def set_cast_status asset_id:i64 what:String done:i64 total:i64 -> ()
+pub def set_cast_status asset_id:i64 what:String done:i64 total:i64 -> ()
   now_ms = os_monotonic_ms
   mut i: i64 = 0
   while i < G_CAST_SESSIONS.length
@@ -90,14 +90,14 @@ def set_cast_status asset_id:i64 what:String done:i64 total:i64 -> ()
     started_ms: now_ms
   })
 
-def clear_cast_status asset_id:i64 -> ()
+pub def clear_cast_status asset_id:i64 -> ()
   mut kept: Array[CastSessionState] = []
   for st in G_CAST_SESSIONS
     if st.asset_id != asset_id
       kept.push st
   G_CAST_SESSIONS = kept
 
-def get_cast_status asset_id:i64 -> (bool, String, i64, i64, i64)
+pub def get_cast_status asset_id:i64 -> (bool, String, i64, i64, i64)
   for st in G_CAST_SESSIONS
     if st.asset_id == asset_id
       elapsed_ms = os_monotonic_ms - st.started_ms
@@ -105,7 +105,7 @@ def get_cast_status asset_id:i64 -> (bool, String, i64, i64, i64)
       return (true, st.what, st.done, st.total, secs)
   (false, "", 0, 0, 0)
 
-def cast_status_json asset_id:i64 active:bool what:String done:i64 total:i64 secs:i64=0 -> String
+pub def cast_status_json asset_id:i64 active:bool what:String done:i64 total:i64 secs:i64=0 -> String
   if not active
     return "null"
   json.obj [
@@ -116,7 +116,7 @@ def cast_status_json asset_id:i64 active:bool what:String done:i64 total:i64 sec
     json.kv_int "secs" secs
   ]
 
-def illus_style_json style:String characters_json:String="{}" places_json:String="{}" -> String
+pub def illus_style_json style:String characters_json:String="{}" places_json:String="{}" -> String
   ch = if characters_json.trim.is_empty then "{}" else characters_json.trim
   pl = if places_json.trim.is_empty then "{}" else places_json.trim
   json.obj [
@@ -125,7 +125,7 @@ def illus_style_json style:String characters_json:String="{}" places_json:String
     "${json.quote "places"}:$pl"
   ]
 
-def default_illus_style_json -> String
+pub def default_illus_style_json -> String
   illus_style_json "Warm ink-and-watercolor bookplate illustration on cream archival paper" "{}" "{}"
 
 test "cast slug and redraw angles"

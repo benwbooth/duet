@@ -6,39 +6,40 @@ import editions_port
 import ffi
 import fs
 import indexers
+import json
 import models
 from models import Asset, BriefingSegment, CastMember, DuetSettings, SearchHit, WorkDetail
 import reading_port
 import sqlite
 import string
 
-struct ScanReport
-  works: i64
-  ebooks: i64
-  audiobooks: i64
-  scanned_files: i64
+pub struct ScanReport
+  pub works: i64
+  pub ebooks: i64
+  pub audiobooks: i64
+  pub scanned_files: i64
 
-def _sext32 v:i64 -> i64
+pub def _sext32 v:i64 -> i64
   u = v & 4294967295
   if u >= 2147483648
     return u - 4294967296
   u
 
-def _open_libarchive -> i64
+pub def _open_libarchive -> i64
   unsafe
     mut h = ffi.dlopen "libarchive.so.13"
     if h == 0
       h = ffi.dlopen "libarchive.so"
     h
 
-def _open_libpoppler -> i64
+pub def _open_libpoppler -> i64
   unsafe
     mut h = ffi.dlopen "libpoppler-glib.so.8"
     if h == 0
       h = ffi.dlopen "libpoppler-glib.so"
     h
 
-def _file_uri path:String -> String
+pub def _file_uri path:String -> String
   mut abs = path
   if not (abs.starts_with "/")
     unsafe
@@ -57,13 +58,13 @@ def _file_uri path:String -> String
   enc = enc.replace "?" "%3F"
   "file://$enc"
 
-def _ext path:String -> String
+pub def _ext path:String -> String
   parts = path.split "."
   if parts.length < 2
     return ""
   models.to_lower parts[parts.length - 1]
 
-def _stem path:String -> String
+pub def _stem path:String -> String
   base = fs.basename path
   mut i = base.length - 1
   while i >= 0
@@ -72,22 +73,22 @@ def _stem path:String -> String
     i -= 1
   base
 
-def _is_ebook_ext ext:String -> bool
+pub def _is_ebook_ext ext:String -> bool
   (reading_port.readable ext) or ext == "pdf" or ext == "cbz" or ext == "cbr" or ext == "cb7" or ext == "cbt" or (book_port.is_convertible ext)
 
-def edition_download_key kind:String title:String url:String -> String
+pub def edition_download_key kind:String title:String url:String -> String
   mh = editions_port.magnet_hash url
   if not mh.is_empty
     return editions_port.torrent_key mh
   editions_port.direct_key kind title
 
-def _is_audio_ext ext:String -> bool
+pub def _is_audio_ext ext:String -> bool
   ext == "m4b" or ext == "mp3" or ext == "m4a" or ext == "flac" or ext == "ogg" or ext == "opus" or ext == "wav"
 
-def _is_img_ext ext:String -> bool
+pub def _is_img_ext ext:String -> bool
   ext == "jpg" or ext == "jpeg" or ext == "png" or ext == "webp" or ext == "gif"
 
-def _infer_title_author stem:String -> Array[String]
+pub def _infer_title_author stem:String -> Array[String]
   if stem.contains " - "
     parts = stem.split " - "
     if parts.length >= 2
@@ -95,7 +96,7 @@ def _infer_title_author stem:String -> Array[String]
   [stem.replace "_" " ", ""]
 
 ## Reads exact duration for WAV/FLAC headers in pure BenLang, falling back to 128kbps byte-size estimate.
-def audio_duration_secs path:String size_bytes:i64 -> i64
+pub def audio_duration_secs path:String size_bytes:i64 -> i64
   if (not path.is_empty) and (fs.path_exists path)
     ext = _ext path
     if ext == "wav" or ext == "flac"
@@ -144,7 +145,7 @@ def audio_duration_secs path:String size_bytes:i64 -> i64
     est = 1
   est
 
-def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
+pub def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
   if depth > 4 or (not (fs.path_exists dir))
     return ()
   entries = fs.list_dir dir
@@ -202,7 +203,7 @@ def _scan_dir_rec dbh:sqlite.Db dir:String inout rep:ScanReport depth:i64 -> ()
         rep.audiobooks += 1
         rep.scanned_files += 1
 
-def scan_folders dbh:sqlite.Db dirs:Array[String] -> ScanReport
+pub def scan_folders dbh:sqlite.Db dirs:Array[String] -> ScanReport
   mut rep = ScanReport { works: 0, ebooks: 0, audiobooks: 0, scanned_files: 0 }
   for d in dirs
     t = d.trim
@@ -213,7 +214,7 @@ def scan_folders dbh:sqlite.Db dirs:Array[String] -> ScanReport
   rep
 
 ## Strips HTML/XHTML markup to clean readable text for EPUB & HTML ebooks.
-def strip_html_tags raw:String -> String
+pub def strip_html_tags raw:String -> String
   mut s = raw.replace "</p>" "\n\n"
   s = s.replace "<br/>" "\n"
   s = s.replace "<br>" "\n"
@@ -256,7 +257,7 @@ def strip_html_tags raw:String -> String
   out.trim
 
 ## Native libarchive.so.13 FFI ZIP/EPUB/CBZ entry listing (zero external `unzip` binary).
-def _zip_list_entries zip_path:String -> Array[String]
+pub def _zip_list_entries zip_path:String -> Array[String]
   mut out: Array[String] = []
   if not (fs.path_exists zip_path)
     return out
@@ -304,7 +305,7 @@ def _zip_list_entries zip_path:String -> Array[String]
   out
 
 ## Native libarchive.so.13 FFI entry extraction to a binary file on disk (zero external `unzip` binary).
-def zip_extract_entry_to_file zip_path:String entry:String dst_path:String -> bool
+pub def zip_extract_entry_to_file zip_path:String entry:String dst_path:String -> bool
   if (not (fs.path_exists zip_path)) or entry.is_empty or dst_path.is_empty
     return false
   mut found = false
@@ -371,7 +372,7 @@ def zip_extract_entry_to_file zip_path:String entry:String dst_path:String -> bo
   found
 
 ## Native libarchive.so.13 FFI text entry reader (zero external `unzip` binary).
-def _zip_read_entry zip_path:String entry:String -> String
+pub def _zip_read_entry zip_path:String entry:String -> String
   if (not (fs.path_exists zip_path)) or entry.is_empty
     return ""
   mut out = ""
@@ -451,7 +452,105 @@ def _zip_read_entry zip_path:String entry:String -> String
     _ = ffi.call1 fn_free a
   out
 
-def epub_chapter_entries epub_path:String -> Array[String]
+pub def _xml_attr tag:String key:String -> String
+  k1 = "${key}=\""
+  i1 = tag.index_of k1
+  if i1 >= 0
+    rest = tag[i1 + k1.length:]
+    e1 = rest.index_of "\""
+    if e1 >= 0
+      return rest[0:e1]
+  k2 = "${key}='"
+  i2 = tag.index_of k2
+  if i2 >= 0
+    rest = tag[i2 + k2.length:]
+    e2 = rest.index_of "'"
+    if e2 >= 0
+      return rest[0:e2]
+  ""
+
+pub def _parent_dir path:String -> String
+  mut i = path.length - 1
+  while i >= 0
+    if path[i:i + 1] == "/"
+      return path[0:i]
+    i -= 1
+  ""
+
+pub def _resolve_rel base_file:String href:String -> String
+  mut clean_href = href
+  hidx = clean_href.index_of "#"
+  if hidx >= 0
+    clean_href = clean_href[0:hidx]
+  if clean_href.starts_with "/"
+    clean_href = clean_href[1:]
+  bdir = _parent_dir base_file
+  mut raw = clean_href
+  if not bdir.is_empty
+    raw = "${bdir}/${clean_href}"
+  mut stack: Array[String] = []
+  for seg in (raw.split "/")
+    if seg.is_empty or seg == "."
+      continue
+    elif seg == ".."
+      if not stack.is_empty
+        _ = stack.pop
+    else
+      stack.push seg
+  stack.join "/"
+
+pub def epub_spine_entries epub_path:String -> Array[String]
+  mut out: Array[String] = []
+  cxml = _zip_read_entry epub_path "META-INF/container.xml"
+  mut opf_path = ""
+  if not cxml.is_empty
+    opf_path = _xml_attr cxml "full-path"
+  if opf_path.is_empty
+    for e in (_zip_list_entries epub_path)
+      if (models.to_lower e).ends_with ".opf"
+        opf_path = e
+        break
+  if not opf_path.is_empty
+    opf = _zip_read_entry epub_path opf_path
+    if not opf.is_empty
+      mut m_ids: Array[String] = []
+      mut m_hrefs: Array[String] = []
+      mut sp_ids: Array[String] = []
+      mut pos: i64 = 0
+      n = opf.length
+      while pos < n
+        lt = opf[pos:].index_of "<"
+        if lt < 0
+          break
+        ts = pos + lt
+        gt = opf[ts:].index_of ">"
+        if gt < 0
+          break
+        tag = opf[ts:ts + gt + 1]
+        pos = ts + gt + 1
+        tl = models.to_lower tag
+        if (tl.starts_with "<item ") or (tl.starts_with "<item\t") or (tl.starts_with "<item\n")
+          iid = _xml_attr tag "id"
+          ihref = _xml_attr tag "href"
+          if (not iid.is_empty) and (not ihref.is_empty)
+            m_ids.push iid
+            m_hrefs.push ihref
+        elif (tl.starts_with "<itemref ") or (tl.starts_with "<itemref\t") or (tl.starts_with "<itemref\n")
+          idref = _xml_attr tag "idref"
+          if not idref.is_empty
+            sp_ids.push idref
+      for idref in sp_ids
+        mut mi: i64 = 0
+        while mi < m_ids.length
+          if m_ids[mi] == idref
+            out.push (_resolve_rel opf_path m_hrefs[mi])
+            break
+          mi += 1
+  if not out.is_empty
+    return out
+  epub_chapter_entries epub_path
+
+pub def epub_chapter_entries epub_path:String -> Array[String]
   all = _zip_list_entries epub_path
   mut out: Array[String] = []
   for e in all
@@ -466,7 +565,196 @@ def epub_chapter_entries epub_path:String -> Array[String]
         out.push e
   out
 
-def cbz_page_entries cbz_path:String -> Array[String]
+pub def _html_escape s:String -> String
+  mut out = s.replace "&" "&amp;"
+  out = out.replace "<" "&lt;"
+  out = out.replace ">" "&gt;"
+  out
+
+pub def _extract_body_html raw:String -> String
+  low = models.to_lower raw
+  bstart = low.index_of "<body"
+  mut inner = raw
+  if bstart >= 0
+    after_open = raw[bstart:]
+    gt = after_open.index_of ">"
+    if gt >= 0
+      inner = after_open[gt + 1:]
+      low2 = models.to_lower inner
+      bend = low2.index_of "</body>"
+      if bend >= 0
+        inner = inner[0:bend]
+  inner
+
+pub def _rewrite_tag_src tag:String asset_id:i64 base_file:String -> String
+  tl = models.to_lower tag
+  if (not (tl.starts_with "<img")) and (not (tl.starts_with "<image"))
+    return tag
+  mut out = tag
+  for attr_name in ["src", "xlink:href", "href"]
+    val = _xml_attr out attr_name
+    if (not val.is_empty) and (not (val.starts_with "http:")) and (not (val.starts_with "https:")) and (not (val.starts_with "data:")) and (not (val.starts_with "/api/"))
+      resolved = _resolve_rel base_file val
+      new_url = "/api/assets/${asset_id}/res/${resolved}"
+      out = out.replace "${attr_name}=\"${val}\"" "${attr_name}=\"${new_url}\""
+      out = out.replace "${attr_name}='${val}'" "${attr_name}='${new_url}'"
+  out
+
+pub def _wrap_html_sentences body_html:String asset_id:i64 base_file:String -> (String, i64)
+  mut out = ""
+  mut sent_idx: i64 = 0
+  mut in_skip = false
+  mut in_svg = false
+  mut pos: i64 = 0
+  n = body_html.length
+  while pos < n
+    lt = body_html[pos:].index_of "<"
+    if lt < 0
+      txt = body_html[pos:]
+      if (not in_skip) and (not in_svg) and (not txt.trim.is_empty)
+        for s in (models.split_sentences txt)
+          out += "<span class=\"s\" data-s=\"$sent_idx\">$s</span> "
+          sent_idx += 1
+      elif not in_skip
+        out += txt
+      break
+    if lt > 0
+      txt = body_html[pos:pos + lt]
+      if (not in_skip) and (not in_svg) and (not txt.trim.is_empty)
+        for s in (models.split_sentences txt)
+          out += "<span class=\"s\" data-s=\"$sent_idx\">$s</span> "
+          sent_idx += 1
+      elif not in_skip
+        out += txt
+    ts = pos + lt
+    gt = body_html[ts:].index_of ">"
+    if gt < 0
+      break
+    tag = body_html[ts:ts + gt + 1]
+    pos = ts + gt + 1
+    tl = models.to_lower tag
+    if (tl.starts_with "<script") or (tl.starts_with "<style") or (tl.starts_with "<title")
+      in_skip = true
+    elif (tl.starts_with "</script") or (tl.starts_with "</style") or (tl.starts_with "</title")
+      in_skip = false
+    elif not in_skip
+      if tl.starts_with "<svg"
+        in_svg = true
+      elif tl.starts_with "</svg"
+        in_svg = false
+      out += _rewrite_tag_src tag asset_id base_file
+  (out, sent_idx)
+
+pub def _pretty_chapter_label entry:String idx:i64 -> String
+  st = (_stem entry).replace "-" " "
+  st2 = st.replace "_" " "
+  if st2.trim.is_empty
+    return "Chapter ${idx + 1}"
+  st2.trim
+
+pub def asset_book_layout_json asset:models.Asset work:models.WorkDetail -> String
+  fmt = models.to_lower asset.format
+  if fmt == "transcript"
+    lp = "${asset.path}/layout.json"
+    if fs.path_exists lp
+      raw = ((fs.read_text lp) ?? "").trim
+      if not raw.is_empty
+        return raw
+    return "{\"mode\":\"chapters\",\"chapters\":0,\"toc\":[],\"pages\":0}"
+  if fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"
+    pgs = cbz_page_entries asset.path
+    return json.obj [
+      json.kv "mode" "images",
+      json.kv_int "chapters" 1,
+      "\"toc\":[]",
+      json.kv_int "pages" pgs.length
+    ]
+  if fmt == "epub" and (not (asset.path.starts_with "starter://")) and (fs.path_exists asset.path)
+    spine = epub_spine_entries asset.path
+    mut toc_items: Array[String] = []
+    mut ci: i64 = 0
+    for e in spine
+      toc_items.push (json.obj [
+        json.kv "title" (_pretty_chapter_label e ci),
+        json.kv_int "chapter" ci,
+        json.kv_int "depth" 0
+      ])
+      ci += 1
+    return json.obj [
+      json.kv "mode" "chapters",
+      json.kv_int "chapters" spine.length,
+      "\"toc\":${json.arr toc_items}",
+      json.kv_int "pages" 0
+    ]
+  chs = chapter_titles_for work
+  mut toc_items: Array[String] = []
+  mut ci: i64 = 0
+  for ct in chs
+    toc_items.push (json.obj [
+      json.kv "title" ct,
+      json.kv_int "chapter" ci,
+      json.kv_int "depth" 0
+    ])
+    ci += 1
+  json.obj [
+    json.kv "mode" "chapters",
+    json.kv_int "chapters" chs.length,
+    "\"toc\":${json.arr toc_items}",
+    json.kv_int "pages" 0
+  ]
+
+pub def asset_chapter_api_json asset:models.Asset work:models.WorkDetail ch_idx:i64 -> String
+  fmt = models.to_lower asset.format
+  if fmt == "transcript"
+    hp = "${asset.path}/${ch_idx}.html"
+    if fs.path_exists hp
+      raw = (fs.read_text hp) ?? ""
+      ## Count existing data-s spans
+      parts = raw.split "data-s=\""
+      cnt = if parts.length > 1 then parts.length - 1 else 0
+      return json.obj [
+        json.kv_int "index" ch_idx,
+        json.kv "html" raw,
+        json.kv_int "sentences" cnt
+      ]
+    return json.obj [
+      json.kv_int "index" ch_idx,
+      json.kv "html" "<p>This part has not been transcribed yet.</p>",
+      json.kv_int "sentences" 0
+    ]
+  if fmt == "epub" and (not (asset.path.starts_with "starter://")) and (fs.path_exists asset.path)
+    spine = epub_spine_entries asset.path
+    if not spine.is_empty
+      mut ci = ch_idx
+      if ci < 0
+        ci = 0
+      if ci >= spine.length
+        ci = spine.length - 1
+      entry = spine[ci]
+      raw_xhtml = _zip_read_entry asset.path entry
+      if not raw_xhtml.is_empty
+        body = _extract_body_html raw_xhtml
+        res = _wrap_html_sentences body asset.id entry
+        return json.obj [
+          json.kv_int "index" ci,
+          json.kv "html" res.0,
+          json.kv_int "sentences" res.1
+        ]
+  txt = chapter_text_for work ch_idx
+  sents = models.split_sentences txt
+  mut html = "<p>"
+  mut si: i64 = 0
+  for s in sents
+    html += "<span class=\"s\" data-s=\"$si\">${_html_escape s}</span> "
+    si += 1
+  html += "</p>"
+  json.obj [
+    json.kv_int "index" ch_idx,
+    json.kv "html" html,
+    json.kv_int "sentences" sents.length
+  ]
+
+pub def cbz_page_entries cbz_path:String -> Array[String]
   all = _zip_list_entries cbz_path
   mut out: Array[String] = []
   for e in all
@@ -475,7 +763,7 @@ def cbz_page_entries cbz_path:String -> Array[String]
   out
 
 ## Splits plain text / markdown into chapters by heading markers or ~3500-char chunks.
-def _split_text_chapters raw:String -> Array[String]
+pub def _split_text_chapters raw:String -> Array[String]
   mut chapters: Array[String] = []
   mut cur = ""
   lines = raw.split "\n"
@@ -498,7 +786,7 @@ def _split_text_chapters raw:String -> Array[String]
   chapters
 
 ## Extracts readable text from a PDF via native libpoppler-glib.so.8 FFI (with pure-BenLang PDF string literal fallback).
-def _extract_pdf_text pdf_path:String -> String
+pub def _extract_pdf_text pdf_path:String -> String
   if not (fs.path_exists pdf_path)
     return ""
   mut poppler_out = ""
@@ -561,13 +849,13 @@ def _extract_pdf_text pdf_path:String -> String
     i += 1
   out.trim
 
-def _real_ebook_asset work:models.WorkDetail -> models.Asset
+pub def _real_ebook_asset work:models.WorkDetail -> models.Asset
   for a in work.assets
     if a.kind == "ebook" and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path)
       return a
   Asset { id: 0, work_id: 0, kind: "", format: "", path: "", size_bytes: 0, duration_secs: 0, origin: "", tracks: [] }
 
-def chapter_titles_for work:models.WorkDetail -> Array[String]
+pub def chapter_titles_for work:models.WorkDetail -> Array[String]
   ra = _real_ebook_asset work
   if not ra.path.is_empty
     fmt = models.to_lower ra.format
@@ -629,7 +917,7 @@ def chapter_titles_for work:models.WorkDetail -> Array[String]
     return ["Book I · Athena Visits Telemachus", "Book V · Calypso's Island", "Book IX · The Cyclops"]
   ["Chapter 1 · Opening", "Chapter 2 · Continuation"]
 
-def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
+pub def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
   ra = _real_ebook_asset work
   if not ra.path.is_empty
     fmt = models.to_lower ra.format
@@ -696,7 +984,7 @@ def chapter_text_for work:models.WorkDetail chapter_idx:i64 -> String
 
 ## Queries live HTTP sources (Gutenberg/Standard Ebooks/IA/LibriVox) when query is non-empty,
 ## with full public-domain + LibGen fallback catalog when offline or browsing with empty query.
-def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
+pub def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
   q = query.trim
   ql = models.to_lower q
   mut out: Array[SearchHit] = []
@@ -753,7 +1041,7 @@ def discover_catalog query:String s:DuetSettings -> Array[SearchHit]
         out.push hit
   out
 
-def _safe_filename s:String -> String
+pub def _safe_filename s:String -> String
   mut out = ""
   mut i: i64 = 0
   n = s.length
@@ -769,7 +1057,7 @@ def _safe_filename s:String -> String
   out
 
 ## Real file download + automatic library import into SQLite.
-def download_and_import dbh:sqlite.Db s:DuetSettings hit:SearchHit -> String
+pub def download_and_import dbh:sqlite.Db s:DuetSettings hit:SearchHit -> String
   mut imp_dir = s.import_dir.trim
   if imp_dir.is_empty
     imp_dir = "data/imports"
@@ -792,7 +1080,7 @@ def download_and_import dbh:sqlite.Db s:DuetSettings hit:SearchHit -> String
   "Download failed for ${hit.title} (source unreachable or offline)"
 
 ## Real RSS podcast subscription: fetches & parses feed XML, persists show + real episodes.
-def subscribe_rss_feed dbh:sqlite.Db feed_url:String proxy_url:String="" -> String
+pub def subscribe_rss_feed dbh:sqlite.Db feed_url:String proxy_url:String="" -> String
   feed = indexers.fetch_rss_feed feed_url proxy_url
   if not feed.ok
     return "RSS fetch failed: ${feed.err}"
@@ -804,7 +1092,7 @@ def subscribe_rss_feed dbh:sqlite.Db feed_url:String proxy_url:String="" -> Stri
   "Subscribed to ${feed.title} ($added episodes)"
 
 ## Extracts real dialogue/named characters from chapter text (and optional LLM) for Full Cast.
-def extract_cast_from_work dbh:sqlite.Db s:DuetSettings work:WorkDetail -> i64
+pub def extract_cast_from_work dbh:sqlite.Db s:DuetSettings work:WorkDetail -> i64
   wid = work.summary.id
   txt = chapter_text_for work 0
   mut names: Array[String] = []
@@ -854,7 +1142,7 @@ def extract_cast_from_work dbh:sqlite.Db s:DuetSettings work:WorkDetail -> i64
       ci += 1
   added
 
-def daily_briefing_segments -> Array[BriefingSegment]
+pub def daily_briefing_segments -> Array[BriefingSegment]
   [
     BriefingSegment { index: 0, topic: "AI & Compilers", headline: "Local open-weights TTS reaches expressive multi-speaker dialogue", source: "Simon Willison", start_sec: 0, duration_secs: 245, speaker: "Host Clara" },
     BriefingSegment { index: 1, topic: "Literature", headline: "Standard Ebooks passes 1,000 meticulously typeset public-domain editions", source: "Standard Ebooks", start_sec: 245, duration_secs: 190, speaker: "Host Julian" },
@@ -862,14 +1150,14 @@ def daily_briefing_segments -> Array[BriefingSegment]
     BriefingSegment { index: 3, topic: "History", headline: "New multispectral scans reveal lost commentary on Herculaneum papyri", source: "Reactor", start_sec: 715, duration_secs: 215, speaker: "Host Julian" }
   ]
 
-def load_briefing_segments dbh:sqlite.Db -> Array[BriefingSegment]
+pub def load_briefing_segments dbh:sqlite.Db -> Array[BriefingSegment]
   stored = db.list_briefing_segments dbh
   if not stored.is_empty
     return stored
   daily_briefing_segments
 
 ## Generates a real Daily Briefing from current subscribed podcast episodes in SQLite (and persists it).
-def generate_daily_briefing dbh:sqlite.Db s:DuetSettings -> Array[BriefingSegment]
+pub def generate_daily_briefing dbh:sqlite.Db s:DuetSettings -> Array[BriefingSegment]
   eps = db.list_episodes dbh
   mut segs: Array[BriefingSegment] = []
   mut cur_sec: i64 = 0

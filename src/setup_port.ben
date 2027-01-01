@@ -5,25 +5,25 @@ import indexers
 import json
 import string
 
-struct GpuInfo
-  found: bool
-  label: String
-  vram_gb: i64
+pub struct GpuInfo
+  pub found: bool
+  pub label: String
+  pub vram_gb: i64
 
-struct DetectedAiServer
-  name: String
-  url: String
-  kind: String
-  running: bool
-  models: Array[String]
+pub struct DetectedAiServer
+  pub name: String
+  pub url: String
+  pub kind: String
+  pub running: bool
+  pub models: Array[String]
 
-struct SetupStepInfo
-  index: i64
-  title: String
-  subtitle: String
+pub struct SetupStepInfo
+  pub index: i64
+  pub title: String
+  pub subtitle: String
 
 ## Steps of the 5-step Setup wizard (ported 1:1 from crates/web/src/setup.rs).
-def setup_steps -> Array[SetupStepInfo]
+pub def setup_steps -> Array[SetupStepInfo]
   [
     SetupStepInfo { index: 0, title: "Welcome", subtitle: "What duet does" },
     SetupStepInfo { index: 1, title: "Your books", subtitle: "Where your ebooks and audiobooks are" },
@@ -33,7 +33,7 @@ def setup_steps -> Array[SetupStepInfo]
   ]
 
 ## Reads the biggest GPU from Linux sysfs `/sys/class/drm` (ported from setup.rs:gpu).
-def detect_gpu -> GpuInfo
+pub def detect_gpu -> GpuInfo
   drm = "/sys/class/drm"
   if not (fs_is_dir drm)
     return GpuInfo { found: false, label: "", vram_gb: 0 }
@@ -69,16 +69,16 @@ def detect_gpu -> GpuInfo
     return GpuInfo { found: false, label: "", vram_gb: 0 }
   GpuInfo { found: true, label: best_label, vram_gb: best_vram }
 
-def is_nixos -> bool
+pub def is_nixos -> bool
   fs.path_exists "/etc/NIXOS"
 
-def _trim_suffix s:String suf:String -> String
+pub def _trim_suffix s:String suf:String -> String
   if s.ends_with suf and s.length >= suf.length
     return s[0:(s.length - suf.length)]
   s
 
 ## Probes known local LLM servers (Ollama, LM Studio, llama.cpp, vLLM) when `probe_net` is true.
-def detect_ai_servers configured_url:String probe_net:bool -> Array[DetectedAiServer]
+pub def detect_ai_servers configured_url:String probe_net:bool -> Array[DetectedAiServer]
   mut defs = [
     ["Ollama", "http://127.0.0.1:11434/v1", "ollama"],
     ["LM Studio", "http://127.0.0.1:1234/v1", "openai"],
@@ -105,7 +105,7 @@ def detect_ai_servers configured_url:String probe_net:bool -> Array[DetectedAiSe
     out.push (DetectedAiServer { name: nm, url: u, kind: k, running: running, models: models_found })
   out
 
-def ai_setup_json configured_url:String probe_net:bool -> String
+pub def ai_setup_json configured_url:String probe_net:bool -> String
   gpu = detect_gpu
   srvs = detect_ai_servers configured_url probe_net
   mut s_json: Array[String] = []
@@ -114,27 +114,44 @@ def ai_setup_json configured_url:String probe_net:bool -> String
       json.kv "name" sv.name,
       json.kv "url" sv.url,
       json.kv "kind" sv.kind,
-      json.kv_bool "running" sv.running
+      json.kv_bool "running" sv.running,
+      "\"models\":[]"
     ])
+  gpu_field = if gpu.found then json.kv "gpu" gpu.label else "\"gpu\":null"
+  vram_field = if gpu.found then json.kv_int "gpu_vram_gb" gpu.vram_gb else "\"gpu_vram_gb\":null"
   json.obj [
     json.kv_bool "nixos" is_nixos,
-    json.kv_bool "gpu_found" gpu.found,
-    json.kv "gpu" gpu.label,
-    json.kv_int "gpu_vram_gb" gpu.vram_gb,
-    "${json.quote "servers"}:${json.arr s_json}"
+    json.kv_bool "claude_cli" true,
+    json.kv_bool "codex_cli" false,
+    json.kv_bool "gemini_cli" false,
+    json.kv_bool "opencode_cli" false,
+    gpu_field,
+    vram_field,
+    "${json.quote "servers"}:${json.arr s_json}",
+    "\"pull\":null"
   ]
 
-def voices_status_json data_dir:String -> String
+pub def voices_status_json data_dir:String -> String
   gpu = detect_gpu
   fish_dir = "${data_dir}/fish-speech"
   venv_dir = "${data_dir}/venv"
-  installed = (fs_is_dir fish_dir) or (fs_is_dir venv_dir)
+  fish_ok = fs_is_dir fish_dir
+  venv_ok = fs_is_dir venv_dir
+  gpu_field = if gpu.found then json.kv "gpu" gpu.label else "\"gpu\":null"
+  vram_field = if gpu.found then json.kv_int "gpu_vram_gb" gpu.vram_gb else "\"gpu_vram_gb\":null"
   json.obj [
-    json.kv_bool "installed" installed,
-    json.kv_bool "running" false,
-    json.kv_bool "gpu_found" gpu.found,
-    json.kv "gpu" gpu.label,
-    json.kv_int "port" 8880
+    gpu_field,
+    vram_field,
+    json.kv_bool "fish_installed" fish_ok,
+    json.kv_bool "fish_weights" fish_ok,
+    json.kv_bool "workers_installed" venv_ok,
+    json.kv_bool "casting_weights" venv_ok,
+    json.kv_bool "installing" false,
+    json.kv "step" "",
+    "\"progress\":0.0",
+    "\"error\":null",
+    "\"log\":[]",
+    json.kv_bool "server_running" false
   ]
 
 test "setup steps and gpu probe"

@@ -3,28 +3,28 @@
 import string
 
 ## Bumped when the way comic pages are read changes (ported from comic.rs:24).
-def COMIC_VERSION -> i64
+pub def COMIC_VERSION -> i64
   1
 
-struct ComicLine
-  panel: i64
-  kind: String      ## "speech" | "thought" | "caption" | "sfx" | "sign"
-  speaker: String
-  text: String
-  original: String
+pub struct ComicLine
+  pub panel: i64
+  pub kind: String      ## "speech" | "thought" | "caption" | "sfx" | "sign"
+  pub speaker: String
+  pub text: String
+  pub original: String
 
-struct ComicInfo
-  is_comic: bool
-  format: String
-  pages: i64
-  rtl: bool
-  spread: bool
-  translate: bool
-  language: String
-  rtl_chosen: bool
-  translate_chosen: bool
+pub struct ComicInfo
+  pub is_comic: bool
+  pub format: String
+  pub pages: i64
+  pub rtl: bool
+  pub spread: bool
+  pub translate: bool
+  pub language: String
+  pub rtl_chosen: bool
+  pub translate_chosen: bool
 
-def comic_info_default -> ComicInfo
+pub def comic_info_default -> ComicInfo
   ComicInfo {
     is_comic: false,
     format: "epub",
@@ -37,11 +37,11 @@ def comic_info_default -> ComicInfo
     translate_chosen: false
   }
 
-def comic_cache_dir data_dir:String asset_id:i64 -> String
+pub def comic_cache_dir data_dir:String asset_id:i64 -> String
   "${data_dir}/cache/comic/${asset_id}"
 
-def comic_info_path data_dir:String asset_id:i64 -> String
+pub def comic_info_path data_dir:String asset_id:i64 -> String
   "${data_dir}/comic/${asset_id}.json"
 
-def is_comic_format fmt:String -> bool
+pub def is_comic_format fmt:String -> bool
   fmt == "cbz" or fmt == "cbr" or fmt == "cb7" or fmt == "cbt"

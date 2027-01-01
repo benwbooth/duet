@@ -4,7 +4,7 @@ import fs
 import libc
 import sqlite
 
-def le inout bytes:Array[u8] value:i64 width:i64 -> ()
+pub def le inout bytes:Array[u8] value:i64 width:i64 -> ()
   mut i = 0
   while i < width
     bytes.push (((value >> (i * 8)) & 255) as u8)

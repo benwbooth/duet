@@ -18,26 +18,40 @@ import reader_api
 import setup_port
 import sqlite
 import string
+import url
 import web_bundle
 import web_ui
 
-struct SrvHttpReq
-  method: String
-  path: String
-  body: String
+pub static mut G_DATA_DIR: String = ""
 
-struct SrvHttpResp
-  status: i64
-  content_type: String
-  body: String
+pub struct SrvHttpReq
+  pub method: String
+  pub path: String
+  pub body: String
 
-def _http_reason status:i64 -> String
+pub struct SrvHttpResp
+  pub status: i64
+  pub content_type: String
+  pub body: String
+
+pub def _data_dir_or fallback:String -> String
+  if not G_DATA_DIR.is_empty
+    return G_DATA_DIR
+  fallback
+
+pub def _http_reason status:i64 -> String
   if status == 200
     return "OK"
   if status == 201
     return "Created"
+  if status == 202
+    return "Accepted"
   if status == 204
     return "No Content"
+  if status == 206
+    return "Partial Content"
+  if status == 302
+    return "Found"
   if status == 400
     return "Bad Request"
   if status == 401
@@ -48,18 +62,20 @@ def _http_reason status:i64 -> String
     return "Internal Server Error"
   "OK"
 
-def _http_json status:i64 body:String -> SrvHttpResp
+pub def _http_json status:i64 body:String -> SrvHttpResp
   SrvHttpResp { status: status, content_type: "application/json; charset=utf-8", body: body }
 
-def _http_html status:i64 body:String -> SrvHttpResp
+pub def _http_html status:i64 body:String -> SrvHttpResp
   SrvHttpResp { status: status, content_type: "text/html; charset=utf-8", body: body }
 
-def _http_format_response resp:SrvHttpResp -> String
+pub def _http_format_response resp:SrvHttpResp -> String
   reason = _http_reason resp.status
   blen = resp.body.length
-  "HTTP/1.1 ${resp.status} $reason\r\nContent-Type: ${resp.content_type}\r\nContent-Length: $blen\r\nConnection: close\r\n\r\n${resp.body}"
+  if resp.status == 204
+    return "HTTP/1.1 204 No Content\r\nContent-Type: ${resp.content_type}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+  "HTTP/1.1 ${resp.status} $reason\r\nContent-Type: ${resp.content_type}\r\nContent-Length: $blen\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n${resp.body}"
 
-def _http_parse_request raw:String -> SrvHttpReq
+pub def _http_parse_request raw:String -> SrvHttpReq
   parts = raw.split "\r\n\r\n"
   head = parts[0]
   mut body = ""
@@ -76,9 +92,80 @@ def _http_parse_request raw:String -> SrvHttpReq
     path = words[1]
   SrvHttpReq { method: method, path: path, body: body }
 
-def _mime_for_ext ext:String -> String
+pub def _extract_header raw:String want_lower:String -> String
+  parts = raw.split "\r\n\r\n"
+  if parts.is_empty
+    return ""
+  lines = parts[0].split "\r\n"
+  mut i: i64 = 1
+  while i < lines.length
+    ln = lines[i]
+    colon = ln.index_of ":"
+    if colon > 0
+      k = models.to_lower (ln[0:colon].trim)
+      if k == want_lower
+        return ln[colon + 1:].trim
+    i += 1
+  ""
+
+pub def _read_full_http_request cfd:i64 -> String
+  mut raw = net.net_read cfd 65536
+  if raw.is_empty
+    return raw
+  sep = raw.index_of "\r\n\r\n"
+  if sep < 0
+    return raw
+  cl_str = _extract_header raw "content-length"
+  if cl_str.is_empty
+    return raw
+  want_cl = string.parse_i64 cl_str 0
+  if want_cl <= 0
+    return raw
+  body_start = sep + 4
+  mut guard: i64 = 0
+  while (raw.length - body_start) < want_cl and guard < 64
+    chunk = net.net_read cfd 65536
+    if chunk.is_empty
+      break
+    raw += chunk
+    guard += 1
+  raw
+
+pub def _mime_for_ext ext:String -> String
   e = models.to_lower ext
-  if e == "epub"
+  if e == "wasm"
+    return "application/wasm"
+  elif e == "js" or e == "mjs"
+    return "application/javascript; charset=utf-8"
+  elif e == "css"
+    return "text/css; charset=utf-8"
+  elif e == "woff2"
+    return "font/woff2"
+  elif e == "woff"
+    return "font/woff"
+  elif e == "ttf"
+    return "font/ttf"
+  elif e == "ico"
+    return "image/x-icon"
+  elif e == "png"
+    return "image/png"
+  elif e == "jpg" or e == "jpeg"
+    return "image/jpeg"
+  elif e == "webp"
+    return "image/webp"
+  elif e == "gif"
+    return "image/gif"
+  elif e == "svg"
+    return "image/svg+xml"
+  elif e == "webmanifest"
+    return "application/manifest+json; charset=utf-8"
+  elif e == "json"
+    return "application/json; charset=utf-8"
+  elif e == "html" or e == "xhtml" or e == "htm"
+    return "text/html; charset=utf-8"
+  elif e == "xml" or e == "opml"
+    return "application/xml; charset=utf-8"
+  elif e == "epub"
     return "application/epub+zip"
   elif e == "pdf"
     return "application/pdf"
@@ -92,52 +179,106 @@ def _mime_for_ext ext:String -> String
     return "audio/flac"
   elif e == "wav"
     return "audio/wav"
-  elif e == "png"
-    return "image/png"
-  elif e == "jpg" or e == "jpeg"
-    return "image/jpeg"
-  elif e == "webp"
-    return "image/webp"
-  elif e == "gif"
-    return "image/gif"
-  elif e == "svg"
-    return "image/svg+xml"
-  elif e == "css"
-    return "text/css; charset=utf-8"
-  elif e == "html" or e == "xhtml" or e == "htm"
-    return "text/html; charset=utf-8"
   elif e == "txt" or e == "md"
     return "text/plain; charset=utf-8"
   "application/octet-stream"
 
-def _ext_of path:String -> String
-  parts = path.split "."
+pub def _ext_of path:String -> String
+  base = fs.basename path
+  parts = base.split "."
   if parts.length < 2
     return ""
   models.to_lower parts[parts.length - 1]
 
-## Streams a real file on disk directly to the client socket `cfd` (supports arbitrary binary files).
-def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
-  if fpath.is_empty or (not (fs.path_exists fpath))
+pub def _sniff_image_mime fpath:String -> String
+  mut mime = "image/jpeg"
+  unsafe
+    h = ffi.dlopen "libc.so.6"
+    fn_fopen = ffi.dlsym h "fopen"
+    fn_fread = ffi.dlsym h "fread"
+    fn_fclose = ffi.dlsym h "fclose"
+    fp = ffi.call2 fn_fopen (ffi.cstr fpath) (ffi.cstr "rb")
+    if fp != 0
+      buf = ffi.alloc 16
+      if buf != 0
+        n = ffi.call4 fn_fread buf 1 12 fp
+        if n >= 4
+          b0 = ffi.read_u8 buf 0
+          b1 = ffi.read_u8 buf 1
+          b2 = ffi.read_u8 buf 2
+          b3 = ffi.read_u8 buf 3
+          if b0 == 137 and b1 == 80 and b2 == 78 and b3 == 71
+            mime = "image/png"
+          elif b0 == 71 and b1 == 73 and b2 == 70
+            mime = "image/gif"
+          elif n >= 12 and b0 == 82 and b1 == 73 and b2 == 70 and b3 == 70 and (ffi.read_u8 buf 8) == 87 and (ffi.read_u8 buf 9) == 69 and (ffi.read_u8 buf 10) == 66 and (ffi.read_u8 buf 11) == 80
+            mime = "image/webp"
+        ffi.free buf
+      _ = ffi.call1 fn_fclose fp
+  mime
+
+## Streams a real file on disk directly to client socket `cfd` (supports arbitrary binary files and HTTP Range).
+pub def _stream_disk_file cfd:i64 fpath:String mime:String range_hdr:String="" cache_ctrl:String="no-cache" -> bool
+  if fpath.is_empty or (not (fs.path_exists fpath)) or (fs_is_dir fpath)
     return false
   sz = indexers.file_size_bytes fpath
-  hdr = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: $sz\r\nConnection: close\r\n\r\n"
-  _ = net.net_write cfd hdr
-  if sz <= 0
+  mut start: i64 = 0
+  mut end_pos: i64 = sz - 1
+  mut is_partial = false
+  if sz > 0 and (range_hdr.starts_with "bytes=")
+    spec = range_hdr[6:].trim
+    dash = spec.index_of "-"
+    if dash >= 0
+      s_part = spec[0:dash].trim
+      e_part = spec[dash + 1:].trim
+      if not s_part.is_empty
+        start = string.parse_i64 s_part 0
+        if not e_part.is_empty
+          end_pos = string.parse_i64 e_part (sz - 1)
+        is_partial = true
+      elif not e_part.is_empty
+        suf = string.parse_i64 e_part 0
+        if suf > 0 and suf < sz
+          start = sz - suf
+          is_partial = true
+      if start < 0
+        start = 0
+      if end_pos >= sz
+        end_pos = sz - 1
+      if start > end_pos
+        start = 0
+        end_pos = sz - 1
+        is_partial = false
+
+  mut send_len = sz
+  if is_partial
+    send_len = (end_pos - start) + 1
+    hdr = "HTTP/1.1 206 Partial Content\r\nContent-Type: $mime\r\nContent-Length: $send_len\r\nContent-Range: bytes $start-$end_pos/$sz\r\nAccept-Ranges: bytes\r\nCache-Control: $cache_ctrl\r\nConnection: close\r\n\r\n"
+    _ = net.net_write cfd hdr
+  else
+    hdr = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: $sz\r\nAccept-Ranges: bytes\r\nCache-Control: $cache_ctrl\r\nConnection: close\r\n\r\n"
+    _ = net.net_write cfd hdr
+  if send_len <= 0
     return true
   unsafe
     h = ffi.dlopen "libc.so.6"
     fn_fopen = ffi.dlsym h "fopen"
+    fn_fseek = ffi.dlsym h "fseek"
     fn_fread = ffi.dlsym h "fread"
     fn_fclose = ffi.dlsym h "fclose"
     fn_write = ffi.dlsym h "write"
     fp = ffi.call2 fn_fopen (ffi.cstr fpath) (ffi.cstr "rb")
     if fp == 0
       return false
+    if start > 0 and fn_fseek != 0
+      _ = ffi.call3 fn_fseek fp start 0
     buf = ffi.alloc 65536
-    mut left = sz
+    mut left = send_len
     while left > 0
-      n = ffi.call4 fn_fread buf 1 65536 fp
+      mut want: i64 = 65536
+      if left < want
+        want = left
+      n = ffi.call4 fn_fread buf 1 want fp
       if n <= 0
         break
       mut off: i64 = 0
@@ -152,39 +293,197 @@ def _stream_disk_file cfd:i64 fpath:String mime:String -> bool
     _ = ffi.call1 fn_fclose fp
   true
 
-## Handles binary/file-streaming /api/assets/{id}/... routes directly to socket. Returns true if handled.
-def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String -> bool
+pub def _parse_id_from_path path:String prefix:String -> i64
+  if not (path.starts_with prefix)
+    return 0
+  rest = path[prefix.length:]
+  parts = rest.split "/"
+  if parts.is_empty
+    return 0
+  string.parse_i64 parts[0] 0
+
+pub def _query_param query:String key:String -> String
+  if query.is_empty
+    return ""
+  pairs = query.split "&"
+  for p in pairs
+    eq = p.index_of "="
+    if eq > 0
+      k = p[0:eq]
+      if k == key
+        v = p[eq + 1:]
+        return url.percent_decode (string.replace v "+" " ")
+  ""
+
+pub def _cover_svg w:models.WorkDetail -> String
+  hue = w.summary.cover_hue % 360
+  t_raw = w.summary.title
+  a_raw = w.summary.author
+  title = string.replace t_raw "<" ""
+  author = string.replace a_raw "<" ""
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 360\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"hsl($hue,45%,34%)\"/><stop offset=\"100%\" stop-color=\"hsl($hue,45%,16%)\"/></linearGradient></defs><rect width=\"240\" height=\"360\" rx=\"12\" fill=\"url(#g)\"/><rect width=\"16\" height=\"360\" fill=\"rgba(0,0,0,0.25)\"/><text x=\"128\" y=\"150\" text-anchor=\"middle\" fill=\"#f5ece0\" font-family=\"Georgia,serif\" font-size=\"20\" font-weight=\"bold\">$title</text><text x=\"128\" y=\"190\" text-anchor=\"middle\" fill=\"#d8cbb8\" font-family=\"system-ui,sans-serif\" font-size=\"13\">$author</text></svg>"
+
+## Handles binary/file-streaming routes & static web bundle files directly to socket. Returns true if handled.
+pub def _try_handle_binary_stream dbh:sqlite.Db cfd:i64 web_dir:String req:SrvHttpReq path:String query:String range_hdr:String -> bool
+  ddir = _data_dir_or web_dir
+
+  ## 1. Static files from web_dir + SPA fallback for non-/api/ routes
+  if (not (path.starts_with "/api/")) and path != "/api"
+    if not (path.contains "..")
+      mut rel = path
+      if rel == "/" or rel.is_empty
+        rel = "/index.html"
+      fpath = "${web_dir}${rel}"
+      if (fs.path_exists fpath) and (not (fs_is_dir fpath))
+        ext = _ext_of fpath
+        cache_c = if ext == "woff2" or ext == "woff" or ext == "jpg" or ext == "png" or ext == "ico" then "public, max-age=86400" else "no-cache"
+        _ = _stream_disk_file cfd fpath (_mime_for_ext ext) range_hdr cache_c
+        return true
+      ## SPA fallback to index.html for client-side routes (/book/1, /read/1, /shows, /podcast, /discover, /jobs, /settings)
+      idx_p = "${web_dir}/index.html"
+      if (fs.path_exists idx_p) and (not (fs_is_dir idx_p))
+        _ = _stream_disk_file cfd idx_p "text/html; charset=utf-8" "" "no-cache"
+        return true
+    return false
+
+  ## 2. Real book cover images on disk (/api/works/{id}/cover)
+  if (path.starts_with "/api/works/") and (path.ends_with "/cover")
+    wid = _parse_id_from_path path "/api/works/"
+    if wid > 0
+      cpath = db.work_cover_path dbh wid
+      if (not cpath.is_empty) and (fs.path_exists cpath) and (not (fs_is_dir cpath))
+        cache_c = if query.contains "v=" then "public, max-age=31536000, immutable" else "no-cache"
+        _ = _stream_disk_file cfd cpath (_sniff_image_mime cpath) range_hdr cache_c
+        return true
+    return false
+
+  ## 3. Sync map JSON streaming (/api/works/{id}/sync?ebook=E&audio=A)
+  if (path.starts_with "/api/works/") and (path.ends_with "/sync")
+    eb_s = _query_param query "ebook"
+    au_s = _query_param query "audio"
+    if (not eb_s.is_empty) and (not au_s.is_empty)
+      eb = string.parse_i64 eb_s 0
+      au = string.parse_i64 au_s 0
+      spath = db.get_sync_map_path dbh eb au
+      if (not spath.is_empty) and (fs.path_exists spath)
+        _ = _stream_disk_file cfd spath "application/json; charset=utf-8" "" "no-cache"
+        return true
+      _ = net.net_write cfd (_http_format_response (_http_json 200 "null"))
+      return true
+    return false
+
+  ## 4. Show episode audio streaming (/api/shows/episodes/{id}/audio)
+  if (path.starts_with "/api/shows/episodes/") and (path.ends_with "/audio")
+    eid = _parse_id_from_path path "/api/shows/episodes/"
+    if eid > 0
+      info = db.show_episode_audio_info dbh ddir eid
+      if (not info.0.is_empty) and (fs.path_exists info.0)
+        _ = _stream_disk_file cfd info.0 "audio/mpeg" range_hdr "no-cache"
+        return true
+      if not info.1.is_empty
+        redir = "HTTP/1.1 302 Found\r\nLocation: ${info.1}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        _ = net.net_write cfd redir
+        return true
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "episode audio not found"])))
+    return true
+
+  ## 5. Daily briefing audio streaming (/api/podcast/episodes/{id}/audio/{key}/{line})
+  if path.starts_with "/api/podcast/episodes/"
+    rest = path["/api/podcast/episodes/".length:]
+    parts = rest.split "/"
+    if parts.length >= 4 and parts[1] == "audio"
+      ep_id = parts[0]
+      seg_key = parts[2]
+      line_n = parts[3]
+      if (not (ep_id.contains "..")) and (not (seg_key.contains "..")) and (not (line_n.contains ".."))
+        ap = "${ddir}/podcast/episodes/${ep_id}/${seg_key}-${line_n}.mp3"
+        if fs.path_exists ap
+          _ = _stream_disk_file cfd ap "audio/mpeg" range_hdr "public, max-age=86400"
+          return true
+      _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "audio line not found"])))
+      return true
+
+  ## 6. Daily briefing episode JSON streaming (/api/podcast/episodes/{id})
+  if (path.starts_with "/api/podcast/episodes/") and req.method == "GET"
+    ep_id = path["/api/podcast/episodes/".length:]
+    if (not ep_id.is_empty) and (not (ep_id.contains "/")) and (not (ep_id.contains ".."))
+      ep_path = "${ddir}/podcast/episodes/${ep_id}/episode.json"
+      if fs.path_exists ep_path
+        _ = _stream_disk_file cfd ep_path "application/json; charset=utf-8" "" "no-cache"
+        return true
+      _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "episode not found"])))
+      return true
+
+  ## 7. Podcast host voice clip (/api/podcast/voices/{name}/clip)
+  if (path.starts_with "/api/podcast/voices/") and (path.ends_with "/clip")
+    rest = path["/api/podcast/voices/".length:]
+    parts = rest.split "/"
+    if parts.length >= 2
+      vname = models.to_lower (url.percent_decode parts[0])
+      for ext in ["wav", "mp3"]
+        vp = "${ddir}/voices/podcast-${vname}.${ext}"
+        if fs.path_exists vp
+          _ = _stream_disk_file cfd vp (_mime_for_ext ext) range_hdr "no-cache"
+          return true
+        vp2 = "${ddir}/voices/${vname}.${ext}"
+        if fs.path_exists vp2
+          _ = _stream_disk_file cfd vp2 (_mime_for_ext ext) range_hdr "no-cache"
+          return true
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "voice clip not found"])))
+    return true
+
+  ## 8. Asset binary/streaming routes (/api/assets/{id}/...)
   if not (path.starts_with "/api/assets/")
     return false
   aid = _parse_id_from_path path "/api/assets/"
   if aid <= 0
     return false
-  a = db.get_asset_by_id dbh aid
-  if a.id <= 0
-    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "asset not found"])))
-    return true
   rest = path["/api/assets/".length:]
   parts = rest.split "/"
   if parts.length < 2
     return false
   sub = parts[1]
+  ## Let handle_request handle JSON cast/illustrations subroutes
+  if sub == "illustrations" or sub == "cast"
+    if sub == "cast" and parts.length >= 3 and parts[2] == "clip"
+      vname = if parts.length >= 4 then url.percent_decode parts[3] else ""
+      if (not vname.is_empty) and (not (vname.contains ".."))
+        vp = "${ddir}/voices/${vname}.wav"
+        if fs.path_exists vp
+          _ = _stream_disk_file cfd vp "audio/wav" range_hdr "no-cache"
+          return true
+      _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "clip not found"])))
+      return true
+    return false
+
+  a = db.get_asset_by_id dbh aid
+  if a.id <= 0
+    _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "asset not found"])))
+    return true
   if sub == "file"
     if (a.path.starts_with "starter://") or (not (fs.path_exists a.path)) or (fs_is_dir a.path)
       _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "asset file not on disk"])))
       return true
-    _ = _stream_disk_file cfd a.path (_mime_for_ext a.format)
+    _ = _stream_disk_file cfd a.path (_mime_for_ext a.format) range_hdr "no-cache"
     return true
   elif sub == "tracks" and parts.length >= 3
     tidx = string.parse_i64 parts[2] 0
-    mut tpath = ""
-    if tidx >= 0 and tidx < a.tracks.length
+    if parts.length >= 4 and parts[3] == "peaks"
+      pk_path = "${ddir}/cache/peaks/${aid}-${tidx}-v2.json"
+      if fs.path_exists pk_path
+        _ = _stream_disk_file cfd pk_path "application/json" "" "max-age=86400"
+        return true
+      _ = net.net_write cfd (_http_format_response (_http_json 200 "[]"))
+      return true
+    mut tpath = db.get_track_disk_path dbh aid tidx
+    if tpath.is_empty and tidx >= 0 and tidx < a.tracks.length
       tpath = a.tracks[tidx].url
-    elif tidx == 0 and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
+    if tpath.is_empty and tidx == 0 and (not (a.path.starts_with "starter://")) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
       tpath = a.path
     if tpath.is_empty or (not (fs.path_exists tpath))
       _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "track not found"])))
       return true
-    _ = _stream_disk_file cfd tpath (_mime_for_ext (_ext_of tpath))
+    _ = _stream_disk_file cfd tpath (_mime_for_ext (_ext_of tpath)) range_hdr "no-cache"
     return true
   elif sub == "pages" and parts.length >= 3
     pidx = string.parse_i64 parts[2] 0
@@ -195,26 +494,25 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
         tmp = "/tmp/duet_srv_page.bin"
         _ = fs.remove_file tmp
         if (library.zip_extract_entry_to_file a.path entry tmp) and (fs.path_exists tmp)
-          _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of entry))
+          _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of entry)) "" "max-age=86400"
           _ = fs.remove_file tmp
           return true
         _ = fs.remove_file tmp
     _ = net.net_write cfd (_http_format_response (_http_json 404 (json.obj [json.kv "error" "page not found"])))
     return true
   elif sub == "res" and parts.length >= 3
-    ## Extract internal EPUB/CBZ resource path
     mut rpath = ""
     mut pi: i64 = 2
     while pi < parts.length
       if pi > 2
         rpath += "/"
-      rpath += parts[pi]
+      rpath += url.percent_decode parts[pi]
       pi += 1
     if (not rpath.is_empty) and (fs.path_exists a.path) and (not (fs_is_dir a.path))
       tmp = "/tmp/duet_srv_res.bin"
       _ = fs.remove_file tmp
       if (library.zip_extract_entry_to_file a.path rpath tmp) and ((indexers.file_size_bytes tmp) > 0)
-        _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of rpath))
+        _ = _stream_disk_file cfd tmp (_mime_for_ext (_ext_of rpath)) "" "max-age=86400"
         _ = fs.remove_file tmp
         return true
       _ = fs.remove_file tmp
@@ -222,115 +520,25 @@ def _try_handle_asset_stream dbh:sqlite.Db cfd:i64 req:SrvHttpReq path:String ->
     return true
   elif sub == "layout"
     wd = db.get_work_detail dbh a.work_id
-    chs = library.chapter_titles_for wd
-    mut citems: Array[String] = []
-    mut ci: i64 = 0
-    for ct in chs
-      citems.push (json.obj [json.kv_int "index" ci, json.kv "title" ct])
-      ci += 1
-    body = json.obj [json.kv_int "asset_id" a.id, json.kv_int "work_id" a.work_id, json.kv "format" a.format, "\"chapters\":${json.arr citems}"]
+    body = library.asset_book_layout_json a wd
     _ = net.net_write cfd (_http_format_response (_http_json 200 body))
     return true
   elif sub == "chapters" and parts.length >= 3
     cidx = string.parse_i64 parts[2] 0
     wd = db.get_work_detail dbh a.work_id
-    _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.chapter_layout_json wd cidx)))
+    body = library.asset_chapter_api_json a wd cidx
+    _ = net.net_write cfd (_http_format_response (_http_json 200 body))
+    return true
+  elif sub == "locate"
+    _ = net.net_write cfd (_http_format_response (_http_json 200 "null"))
     return true
   elif sub == "comic"
-    wd = db.get_work_detail dbh a.work_id
-    _ = net.net_write cfd (_http_format_response (_http_json 200 (reader_api.comic_info_json wd)))
+    body = "{\"rtl\":false,\"translate\":false,\"language\":null,\"pages\":0,\"translate_to\":\"English\"}"
+    _ = net.net_write cfd (_http_format_response (_http_json 200 body))
     return true
   false
 
-def _work_summary_json w:models.WorkSummary -> String
-  json.obj [
-    json.kv_int "id" w.id,
-    json.kv "title" w.title,
-    json.kv "author" w.author,
-    json.kv "series" w.series,
-    json.kv_int "year" w.year,
-    json.kv_bool "has_ebook" w.has_ebook,
-    json.kv_bool "has_audiobook" w.has_audiobook,
-    json.kv_bool "has_narration" w.has_narration,
-    json.kv_bool "has_cast" w.has_cast,
-    json.kv_bool "has_sync" w.has_sync,
-    json.kv_int "progress_pct" w.progress_pct,
-    json.kv_int "cover_hue" w.cover_hue
-  ]
-
-def _work_detail_json d:models.WorkDetail -> String
-  mut aitems: Array[String] = []
-  for a in d.assets
-    aitems.push (json.obj [
-      json.kv_int "id" a.id,
-      json.kv "kind" a.kind,
-      json.kv "format" a.format,
-      json.kv "path" a.path,
-      json.kv_int "size" a.size_bytes,
-      json.kv_int "duration_secs" a.duration_secs,
-      json.kv "origin" a.origin
-    ])
-  mut citems: Array[String] = []
-  for c in d.cast
-    citems.push (json.obj [
-      json.kv_int "id" c.id,
-      json.kv "name" c.name,
-      json.kv "description" c.description,
-      json.kv "voice" c.voice,
-      json.kv_bool "is_narrator" c.is_narrator
-    ])
-  pos_j = json.obj [
-    json.kv_int "chapter" d.position.chapter,
-    json.kv_int "sentence" d.position.sentence,
-    json.kv_int "track" d.position.track,
-    json.kv_int "seconds" d.position.seconds,
-    json.kv_int "fraction_pct" d.position.fraction_pct
-  ]
-  json.obj [
-    json.kv_int "id" d.summary.id,
-    json.kv "title" d.summary.title,
-    json.kv "author" d.summary.author,
-    json.kv_int "year" d.summary.year,
-    json.kv_int "pages" d.pages,
-    json.kv "description" d.description,
-    json.kv_bool "has_sync" d.summary.has_sync,
-    json.kv_int "progress_pct" d.position.fraction_pct,
-    "\"position\":$pos_j",
-    "\"assets\":${json.arr aitems}",
-    "\"cast\":${json.arr citems}"
-  ]
-
-def _cover_svg w:models.WorkDetail -> String
-  hue = w.summary.cover_hue % 360
-  t_raw = w.summary.title
-  a_raw = w.summary.author
-  title = string.replace t_raw "<" ""
-  author = string.replace a_raw "<" ""
-  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 360\"><defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"hsl($hue,45%,34%)\"/><stop offset=\"100%\" stop-color=\"hsl($hue,45%,16%)\"/></linearGradient></defs><rect width=\"240\" height=\"360\" rx=\"12\" fill=\"url(#g)\"/><rect width=\"16\" height=\"360\" fill=\"rgba(0,0,0,0.25)\"/><text x=\"128\" y=\"150\" text-anchor=\"middle\" fill=\"#f5ece0\" font-family=\"Georgia,serif\" font-size=\"20\" font-weight=\"bold\">$title</text><text x=\"128\" y=\"190\" text-anchor=\"middle\" fill=\"#d8cbb8\" font-family=\"system-ui,sans-serif\" font-size=\"13\">$author</text></svg>"
-
-def _parse_id_from_path path:String prefix:String -> i64
-  if not (path.starts_with prefix)
-    return 0
-  rest = path[prefix.length:]
-  parts = rest.split "/"
-  if parts.is_empty
-    return 0
-  string.parse_i64 parts[0] 0
-
-def _query_param query:String key:String -> String
-  if query.is_empty
-    return ""
-  pairs = query.split "&"
-  for p in pairs
-    eq = p.index_of "="
-    if eq > 0
-      k = p[0:eq]
-      if k == key
-        v = p[eq + 1:]
-        return string.replace v "+" " "
-  ""
-
-def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
+pub def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String query:String -> SrvHttpResp
   wid = _parse_id_from_path path "/api/works/"
   if wid <= 0
     return _http_json 404 (json.obj [json.kv "error" "work not found"])
@@ -347,49 +555,41 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
       nt = (json.get req.body "title") ?? ""
       na = (json.get req.body "author") ?? ""
       db.update_work_meta dbh wid nt na
-    wd = db.get_work_detail dbh wid
-    return _http_json 200 (_work_detail_json wd)
+    return _http_json 200 (db.work_detail_api_json dbh wid)
 
   sub = parts[1]
-  wd = db.get_work_detail dbh wid
   if sub == "cover"
+    wd = db.get_work_detail dbh wid
     return SrvHttpResp { status: 200, content_type: "image/svg+xml; charset=utf-8", body: (_cover_svg wd) }
+  elif sub == "cover_options" or sub == "cover_search" or sub == "editions"
+    return _http_json 200 "[]"
+  elif sub == "default-edition" and req.method == "PUT"
+    aid = string.parse_i64 ((json.get req.body "asset") ?? "0") 0
+    if db.set_default_edition dbh wid aid
+      return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+    return _http_json 404 (json.obj [json.kv "error" "edition not found"])
   elif sub == "position"
     if req.method == "PUT"
-      ch = string.parse_i64 ((json.get req.body "chapter") ?? "0") wd.position.chapter
-      se = string.parse_i64 ((json.get req.body "sentence") ?? "0") wd.position.sentence
-      tr = string.parse_i64 ((json.get req.body "track") ?? "0") wd.position.track
-      sc = string.parse_i64 ((json.get req.body "seconds") ?? "0") wd.position.seconds
-      fp = string.parse_i64 ((json.get req.body "fraction_pct") ?? "0") wd.position.fraction_pct
-      np = Position { chapter: ch, sentence: se, track: tr, seconds: sc, fraction_pct: fp }
-      db.save_position dbh wid np
-      return _http_json 200 (json.obj [json.kv "ok" "true", json.kv_int "chapter" ch, json.kv_int "sentence" se, json.kv_int "seconds" sc, json.kv_int "fraction_pct" fp])
-    return _http_json 200 (json.obj [
-      json.kv_int "chapter" wd.position.chapter,
-      json.kv_int "sentence" wd.position.sentence,
-      json.kv_int "track" wd.position.track,
-      json.kv_int "seconds" wd.position.seconds,
-      json.kv_int "fraction_pct" wd.position.fraction_pct
-    ])
+      db.save_position_api_json dbh wid req.body
+      return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+    return _http_json 200 (db.get_position_api_json dbh wid)
   elif sub == "sync"
     if parts.length >= 3 and parts[2] == "live" and req.method == "POST"
-      txt = library.chapter_text_for wd 0
-      sents = models.split_sentences txt
-      spans = reader_api.align_sentences_to_duration sents 0 0 90
-      db.save_sync_spans dbh wid spans
-      _ = db.add_job dbh "sync" wid wd.summary.title "done" 100 "Aligned ${spans.length} sentences"
-      return _http_json 200 (json.obj [json.kv_int "work_id" wid, json.kv_int "spans" spans.length])
-    mut sp_items: Array[String] = []
-    for sp in wd.sync_spans
-      sp_items.push (json.obj [
-        json.kv_int "chapter" sp.chapter,
-        json.kv_int "sentence" sp.sentence,
-        json.kv_int "track" sp.track,
-        json.kv_int "start_sec" sp.start_sec,
-        json.kv_int "end_sec" sp.end_sec
-      ])
-    return _http_json 200 (json.arr sp_items)
+      return _http_json 200 "{\"spans\":[],\"done\":true}"
+    eb_s = _query_param query "ebook"
+    au_s = _query_param query "audio"
+    if (not eb_s.is_empty) and (not au_s.is_empty)
+      eb = string.parse_i64 eb_s 0
+      au = string.parse_i64 au_s 0
+      spath = db.get_sync_map_path dbh eb au
+      if (not spath.is_empty) and (fs.path_exists spath)
+        raw = ((fs.read_text spath) ?? "").trim
+        if not raw.is_empty
+          return _http_json 200 raw
+      return _http_json 200 "null"
+    return _http_json 200 (db.list_synced_pairs_json dbh wid)
   elif sub == "chapters"
+    wd = db.get_work_detail dbh wid
     if parts.length == 2
       chs = library.chapter_titles_for wd
       mut citems: Array[String] = []
@@ -403,16 +603,23 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
       ch_idx = string.parse_i64 parts[2] 0
     return _http_json 200 (reader_api.chapter_layout_json wd ch_idx)
   elif sub == "transcript" and req.method == "POST"
+    wd = db.get_work_detail dbh wid
     jid = db.add_job dbh "transcribe" wid wd.summary.title "done" 100 "Generated clean EPUB transcript from audiobook chapters"
     return _http_json 201 (json.obj [json.kv_int "job_id" jid, json.kv_int "work_id" wid, json.kv "status" "done"])
   elif sub == "merge" and req.method == "POST"
+    into_id = string.parse_i64 ((json.get req.body "into") ?? "0") 0
     src_id = string.parse_i64 ((json.get req.body "source_id") ?? ((json.get req.body "from_id") ?? "0")) 0
-    ok_m = db.merge_works dbh wid src_id
+    mut target = wid
+    mut source = src_id
+    if into_id > 0
+      target = into_id
+      source = wid
+    ok_m = db.merge_works dbh target source
     if not ok_m
       return _http_json 400 (json.obj [json.kv "error" "invalid merge work ids"])
-    merged = db.get_work_detail dbh wid
-    return _http_json 200 (_work_detail_json merged)
+    return _http_json 200 (db.work_detail_api_json dbh target)
   elif sub == "comic"
+    wd = db.get_work_detail dbh wid
     return _http_json 200 (reader_api.comic_info_json wd)
   elif sub == "cast"
     if req.method == "POST"
@@ -421,60 +628,431 @@ def _handle_works_route dbh:sqlite.Db req:SrvHttpReq path:String -> SrvHttpResp
       cvoice = (json.get req.body "voice") ?? "qwen3-default"
       cnar = ((json.get req.body "is_narrator") ?? "false") == "true"
       db.add_cast_member dbh wid cname cdesc cvoice cnar
-      return _http_json 201 (json.obj [json.kv "ok" "true", json.kv "name" cname])
+    wd = db.get_work_detail dbh wid
     mut citems: Array[String] = []
     for c in wd.cast
+      v_field = if c.voice.is_empty then "\"voice\":null" else json.kv "voice" c.voice
       citems.push (json.obj [
         json.kv_int "id" c.id,
         json.kv "name" c.name,
         json.kv "description" c.description,
-        json.kv "voice" c.voice,
+        v_field,
         json.kv_bool "is_narrator" c.is_narrator
       ])
     return _http_json 200 (json.arr citems)
   _http_json 404 (json.obj [json.kv "error" "unknown work subroute"])
 
-def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
+pub def _default_show_settings_json -> String
+  "{\"skip_ads\":true,\"prepare_new\":true,\"ad_model\":\"chat\",\"skip_promos\":true,\"back_seconds\":15,\"forward_seconds\":30,\"speed\":1.0,\"keep_days\":7,\"country\":\"us\",\"podcastindex_key\":\"\",\"podcastindex_secret\":\"\",\"sponsorblock\":true}"
+
+pub def _default_podcast_settings_json -> String
+  "{\"sources\":[],\"interests\":\"Deep dives, not headlines: tech, AI, games, movies, TV, books, sci-fi, fantasy and horror.\",\"minutes\":30,\"hosts\":[{\"name\":\"Cole\",\"voice\":\"A man in his forties with a deep, rich, resonant baritone voice.\",\"engine\":\"fish\",\"sample\":\"\"}],\"daily_at\":\"06:30\",\"webdriver_url\":\"http://127.0.0.1:4444\",\"viewer_url\":\"\",\"rsshub_url\":\"\",\"watch_videos\":true,\"version\":3}"
+
+pub def _list_podcast_episodes_json ddir:String -> String
+  ep_dir = "${ddir}/podcast/episodes"
+  if not (fs_is_dir ep_dir)
+    return "[]"
+  entries = (fs.list_dir ep_dir) ?? []
+  ## Collect valid episode dir names and sort descending (YYYY-MM-DD-HHMMSS)
+  mut names: Array[String] = []
+  for name in entries
+    if (not (name.starts_with ".")) and (fs.path_exists "${ep_dir}/${name}/episode.json")
+      names.push name
+  ## Simple insertion sort descending
+  mut i: i64 = 1
+  while i < names.length
+    cur = names[i]
+    mut j = i - 1
+    while j >= 0 and names[j] < cur
+      names[j + 1] = names[j]
+      j -= 1
+    names[j + 1] = cur
+    i += 1
+  mut items: Array[String] = []
+  for name in names
+    ep_p = "${ep_dir}/${name}/episode.json"
+    raw = (fs.read_text ep_p) ?? ""
+    if raw.trim.is_empty
+      continue
+    j = (json.try_parse raw) ?? json.null_val
+    if not j.is_object
+      continue
+    eid = if j.has "id" then (j.get "id").to_str else name
+    title = if j.has "title" then (j.get "title").to_str else name
+    created = if j.has "created" then (j.get "created").to_str else ""
+    stage = if j.has "stage" then (j.get "stage").to_str else "ready"
+    mut stories: i64 = 0
+    if j.has "segments"
+      segs = json.array_items (json.stringify (j.get "segments"))
+      for seg in segs
+        if seg.is_object and (seg.has "kind") and (seg.get "kind").to_str == "story"
+          stories += 1
+    items.push (json.obj [
+      json.kv "id" eid,
+      json.kv "title" title,
+      json.kv "created" created,
+      json.kv "stage" stage,
+      json.kv_int "stories" stories
+    ])
+  json.arr items
+
+pub def _podcast_voices_json ddir:String -> String
+  sp = "${ddir}/podcast/settings.json"
+  raw = if fs.path_exists sp then ((fs.read_text sp) ?? "") else _default_podcast_settings_json
+  j = (json.try_parse raw) ?? json.null_val
+  mut out: Array[String] = []
+  if j.is_object and (j.has "hosts")
+    hosts = json.array_items (json.stringify (j.get "hosts"))
+    for h in hosts
+      if h.is_object
+        nm = if h.has "name" then (h.get "name").to_str else "Host"
+        vc = if h.has "voice" then (h.get "voice").to_str else ""
+        low = models.to_lower nm
+        has_clip = (fs.path_exists "${ddir}/voices/podcast-${low}.wav") or (fs.path_exists "${ddir}/voices/${low}.wav")
+        out.push (json.obj [
+          json.kv "name" nm,
+          json.kv "voice" vc,
+          json.kv_bool "clip" has_clip
+        ])
+  json.arr out
+
+pub def _folder_listing_json req_path:String -> String
+  mut dir = req_path.trim
+  if dir.is_empty
+    dir = "/home/ben"
+  if not (fs_is_dir dir)
+    dir = "/"
+  mut parent_field = "\"parent\":null"
+  if dir != "/"
+    mut p = dir
+    if p.ends_with "/" and p.length > 1
+      p = p[0:p.length - 1]
+    mut idx = p.length - 1
+    while idx > 0 and p[idx:idx + 1] != "/"
+      idx -= 1
+    par = if idx == 0 then "/" else p[0:idx]
+    parent_field = json.kv "parent" par
+  entries = (fs.list_dir dir) ?? []
+  mut folders: Array[String] = []
+  for name in entries
+    if name.starts_with "."
+      continue
+    full = if dir == "/" then "/$name" else "${dir}/${name}"
+    if fs_is_dir full
+      folders.push (json.obj [
+        json.kv "name" name,
+        json.kv "path" full,
+        json.kv_int "books" 0
+      ])
+  json.obj [
+    json.kv "path" dir,
+    parent_field,
+    "\"folders\":${json.arr folders}",
+    "\"suggestions\":[]"
+  ]
+
+pub def _search_response_json sq:String src:String s:models.DuetSettings -> String
+  q = sq.trim
+  if q.is_empty
+    return "{\"results\":[],\"errors\":[],\"need_check\":false}"
+  mut hits: Array[SearchHit] = []
+  if src == "gutenberg"
+    if s.src_gutenberg
+      hits = indexers.search_gutenberg_live q s.proxy_url
+  elif src == "standard_ebooks"
+    if s.src_standard_ebooks
+      hits = indexers.search_standard_ebooks_live q s.proxy_url
+  elif src == "internet_archive"
+    if s.src_internet_archive
+      hits = indexers.search_ia_live q s.proxy_url
+  elif src == "librivox"
+    if s.src_librivox
+      hits = indexers.search_librivox_live q s.proxy_url
+  elif src.is_empty
+    if s.src_gutenberg
+      for h in (indexers.search_gutenberg_live q s.proxy_url)
+        hits.push h
+    if s.src_standard_ebooks
+      for h in (indexers.search_standard_ebooks_live q s.proxy_url)
+        hits.push h
+    if s.src_internet_archive
+      for h in (indexers.search_ia_live q s.proxy_url)
+        hits.push h
+    if s.src_librivox
+      for h in (indexers.search_librivox_live q s.proxy_url)
+        hits.push h
+  mut items: Array[String] = []
+  for h in hits
+    hkind = if h.kind == "audiobook" then "audiobook" else "ebook"
+    ext = if h.format.is_empty then "epub" else h.format
+    dl = json.obj [
+      json.kv "type" "direct",
+      json.kv "url" h.info_url,
+      json.kv "filename" "${h.title}.${ext}"
+    ]
+    au_f = if h.author.is_empty then "\"author\":null" else json.kv "author" h.author
+    sz_f = if h.size_bytes > 0 then json.kv_int "size" h.size_bytes else "\"size\":null"
+    sd_f = if h.seeders > 0 then json.kv_int "seeders" h.seeders else "\"seeders\":null"
+    iu_f = if h.info_url.is_empty then "\"info_url\":null" else json.kv "info_url" h.info_url
+    fm_f = if h.format.is_empty then "\"format\":null" else json.kv "format" h.format
+    items.push (json.obj [
+      json.kv "source" h.source,
+      json.kv "title" h.title,
+      au_f,
+      json.kv "kind" hkind,
+      sz_f,
+      sd_f,
+      "\"download\":$dl",
+      iu_f,
+      fm_f
+    ])
+  json.obj [
+    "\"results\":${json.arr items}",
+    "\"errors\":[]",
+    json.kv_bool "need_check" false
+  ]
+
+pub def _handle_shows_route dbh:sqlite.Db ddir:String req:SrvHttpReq path:String query:String -> SrvHttpResp
+  if path == "/api/shows" or path == "/api/podcasts"
+    if req.method == "POST"
+      fu = (json.get req.body "url") ?? ((json.get req.body "feed_url") ?? "")
+      if not fu.is_empty
+        s = db.load_settings dbh
+        msg = library.subscribe_rss_feed dbh fu s.proxy_url
+        if not (msg.starts_with "RSS fetch failed")
+          r = sqlite.query dbh "SELECT id FROM shows WHERE feed_url = ${sqlite.sql_quote fu} LIMIT 1;"
+          if not r.is_empty
+            sid = string.parse_i64 r[0][0] 0
+            sh_j = db.show_by_id_api_json dbh sid
+            if not sh_j.is_empty
+              return _http_json 201 sh_j
+          return _http_json 201 (json.obj [json.kv "feed_url" fu, json.kv "message" msg])
+      st = (json.get req.body "title") ?? "Subscribed Show"
+      au = (json.get req.body "author") ?? "RSS"
+      cat = (json.get req.body "category") ?? "Podcast"
+      mut final_fu = fu
+      if final_fu.is_empty
+        final_fu = "https://example.com/feed.xml"
+      sid = db.add_show_get_id dbh st au cat final_fu
+      sh_j = db.show_by_id_api_json dbh sid
+      if not sh_j.is_empty
+        return _http_json 201 sh_j
+      return _http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" final_fu])
+    return _http_json 200 (db.shows_home_api_json dbh ddir)
+
+  if path == "/api/shows/settings"
+    sp = "${ddir}/shows/settings.json"
+    if req.method == "PUT"
+      _ = fs.mkdir_p "${ddir}/shows"
+      _ = fs.write_text sp req.body
+      return _http_json 200 req.body
+    if fs.path_exists sp
+      raw = ((fs.read_text sp) ?? "").trim
+      if not raw.is_empty
+        return _http_json 200 raw
+    return _http_json 200 (_default_show_settings_json)
+
+  if path == "/api/shows/up-next"
+    up_p = "${ddir}/shows/up_next.json"
+    if req.method == "PUT"
+      _ = fs.mkdir_p "${ddir}/shows"
+      j = (json.try_parse req.body) ?? json.null_val
+      if j.is_object and (j.has "ids")
+        _ = fs.write_text up_p (json.stringify (j.get "ids"))
+      return _http_json 200 (db.show_up_next_api_json dbh ddir)
+    if req.method == "POST"
+      _ = fs.mkdir_p "${ddir}/shows"
+      j = (json.try_parse req.body) ?? json.null_val
+      eid = if j.is_object and (j.has "id") then (j.get "id").to_i64 else 0
+      put_next = if j.is_object and (j.has "next") then (j.get "next").to_bool else false
+      if eid > 0
+        mut cur_ids: Array[i64] = []
+        if fs.path_exists up_p
+          for it in (json.array_items ((fs.read_text up_p) ?? "[]"))
+            v = it.to_i64
+            if v > 0 and v != eid
+              cur_ids.push v
+        mut next_ids: Array[i64] = []
+        if put_next
+          next_ids.push eid
+          for v in cur_ids
+            next_ids.push v
+        else
+          for v in cur_ids
+            next_ids.push v
+          next_ids.push eid
+        mut parts_s: Array[String] = []
+        for v in next_ids
+          parts_s.push "$v"
+        _ = fs.write_text up_p (json.arr parts_s)
+      return _http_json 200 (db.show_up_next_api_json dbh ddir)
+    return _http_json 200 (db.show_up_next_api_json dbh ddir)
+
+  if path == "/api/shows/top" or path == "/api/shows/search"
+    return _http_json 200 "[]"
+
+  if path == "/api/shows/charts"
+    return _http_json 200 "{\"shows\":[],\"trending\":[]}"
+
+  if path == "/api/shows/refresh" and req.method == "POST"
+    return _http_json 200 (db.shows_home_api_json dbh ddir)
+
+  if path == "/api/shows/opml"
+    return SrvHttpResp { status: 200, content_type: "application/xml; charset=utf-8", body: "<?xml version=\"1.0\" encoding=\"UTF-8\"?><opml version=\"2.0\"><head><title>Duet Podcasts</title></head><body></body></opml>" }
+
+  if path.starts_with "/api/shows/episodes/"
+    eid = _parse_id_from_path path "/api/shows/episodes/"
+    if eid <= 0
+      return _http_json 404 (json.obj [json.kv "error" "episode not found"])
+    rest = path["/api/shows/episodes/".length:]
+    parts = rest.split "/"
+    if parts.length == 1
+      ej = db.show_episode_api_json dbh ddir eid
+      if ej.is_empty
+        return _http_json 404 (json.obj [json.kv "error" "episode not found"])
+      return _http_json 200 ej
+    sub = parts[1]
+    if sub == "position" and req.method == "PUT"
+      j = (json.try_parse req.body) ?? json.null_val
+      pos_s = if j.is_object and (j.has "position") then json.stringify (j.get "position") else "0.0"
+      dur_s = if j.is_object and (j.has "duration") then json.stringify (j.get "duration") else "0.0"
+      fin = if j.is_object and (j.has "finished") then (j.get "finished").to_bool else false
+      db.update_show_episode_position dbh eid pos_s dur_s fin
+      return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+    elif sub == "ads" or sub == "prepare" or sub == "rescan"
+      sp = "${ddir}/shows/episodes/${eid}/scan.json"
+      if fs.path_exists sp
+        raw = ((fs.read_text sp) ?? "").trim
+        if not raw.is_empty
+          return _http_json 200 raw
+      return _http_json 200 "{\"state\":\"\",\"doing\":\"\",\"progress\":0.0,\"checked\":0.0,\"duration\":0.0,\"ads\":[],\"error\":null,\"version\":0,\"heard\":0}"
+    elif sub == "outline"
+      op = "${ddir}/shows/episodes/${eid}/outline.json"
+      if fs.path_exists op
+        raw = ((fs.read_text op) ?? "").trim
+        if not raw.is_empty
+          return _http_json 200 raw
+      return _http_json 200 "{\"state\":\"\",\"summary\":\"\",\"sections\":[],\"error\":null,\"speakers\":[],\"version\":0}"
+    elif sub == "transcript"
+      tp = "${ddir}/shows/episodes/${eid}/transcript.json"
+      if fs.path_exists tp
+        raw = ((fs.read_text tp) ?? "").trim
+        if not raw.is_empty
+          return _http_json 200 raw
+      return _http_json 200 "[]"
+    elif sub == "playing" and req.method == "POST"
+      return _http_json 200 (db.show_up_next_api_json dbh ddir)
+    return _http_json 404 (json.obj [json.kv "error" "unknown episode subroute"])
+
+  if path.starts_with "/api/shows/"
+    sid = _parse_id_from_path path "/api/shows/"
+    if sid <= 0
+      return _http_json 404 (json.obj [json.kv "error" "show not found"])
+    if path.ends_with "/adskip" and req.method == "POST"
+      db.toggle_show_ad_skip dbh sid
+      return _http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "show_id" sid])
+    if path.ends_with "/played" and req.method == "POST"
+      db.mark_show_all_played dbh sid
+      return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+    if req.method == "DELETE"
+      db.delete_show dbh sid
+      return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+    if req.method == "PATCH"
+      j = (json.try_parse req.body) ?? json.null_val
+      if j.is_object and (j.has "skip_ads")
+        db.update_show_skip_ads dbh sid ((j.get "skip_ads").to_bool)
+      sh_j = db.show_by_id_api_json dbh sid
+      if sh_j.is_empty
+        return _http_json 404 (json.obj [json.kv "error" "show not found"])
+      return _http_json 200 sh_j
+    pg = db.show_page_api_json dbh ddir sid
+    if pg.is_empty
+      return _http_json 404 (json.obj [json.kv "error" "show not found"])
+    return _http_json 200 pg
+
+  _http_json 404 (json.obj [json.kv "error" "unknown show route"])
+
+pub def _handle_podcast_route ddir:String req:SrvHttpReq path:String -> SrvHttpResp
+  if path == "/api/podcast/settings"
+    sp = "${ddir}/podcast/settings.json"
+    if req.method == "PUT"
+      _ = fs.mkdir_p "${ddir}/podcast"
+      _ = fs.write_text sp req.body
+      return _http_json 200 req.body
+    if fs.path_exists sp
+      raw = ((fs.read_text sp) ?? "").trim
+      if not raw.is_empty
+        return _http_json 200 raw
+    return _http_json 200 (_default_podcast_settings_json)
+  if path == "/api/podcast/episodes"
+    if req.method == "POST"
+      return _http_json 400 (json.obj [json.kv "error" "Briefing generation requires the local voice/LLM pipeline"])
+    return _http_json 200 (_list_podcast_episodes_json ddir)
+  if path.starts_with "/api/podcast/episodes/"
+    ep_id = path["/api/podcast/episodes/".length:]
+    if (not ep_id.is_empty) and (not (ep_id.contains "/")) and (not (ep_id.contains ".."))
+      if req.method == "DELETE"
+        _ = fs.remove_tree "${ddir}/podcast/episodes/${ep_id}"
+        return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
+      ep_p = "${ddir}/podcast/episodes/${ep_id}/episode.json"
+      if fs.path_exists ep_p
+        return _http_json 200 ((fs.read_text ep_p) ?? "{}")
+    return _http_json 404 (json.obj [json.kv "error" "episode not found"])
+  if path == "/api/podcast/voices"
+    return _http_json 200 (_podcast_voices_json ddir)
+  if path == "/api/podcast/warm" and req.method == "POST"
+    return _http_json 200 "{\"ok\":true}"
+  if path == "/api/podcast/browser/check" and req.method == "POST"
+    return _http_json 200 "false"
+  _http_json 404 (json.obj [json.kv "error" "unknown podcast route"])
+
+pub def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   mut path = req.path
   qidx = path.index_of "?"
   mut query = ""
   if qidx >= 0
     query = path[qidx + 1:]
     path = path[0:qidx]
+  ddir = _data_dir_or web_dir
 
-  if path == "/api/version"
-    return _http_json 200 (json.obj [json.kv "ui" "duet-ben-0.1.0", json.kv "server" "duet-ben"])
-  elif path == "/api/library"
+  if path == "/api/dev/reload"
+    return SrvHttpResp { status: 204, content_type: "text/event-stream", body: "" }
+  elif path == "/api/version"
+    return _http_json 200 (json.obj [json.kv "ui" "duet-web-0.1.0", json.kv "server" "duet-ben"])
+  elif path == "/api/status"
     works = db.list_works dbh
-    mut items: Array[String] = []
-    for w in works
-      items.push (_work_summary_json w)
-    return _http_json 200 (json.arr items)
+    shows = db.list_shows dbh
+    return _http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "works" works.length, json.kv_int "shows" shows.length, json.kv "version" "duet-ben-0.1.0"])
+  elif path == "/api/library" or path == "/api/works"
+    return _http_json 200 (db.list_works_api_json dbh)
   elif path == "/api/library/scan" and req.method == "POST"
     s = db.load_settings dbh
     rep = library.scan_folders dbh s.library_dirs
     return _http_json 200 (json.obj [
       json.kv_int "works" rep.works,
       json.kv_int "ebooks" rep.ebooks,
-      json.kv_int "audiobooks" rep.audiobooks
+      json.kv_int "audiobooks" rep.audiobooks,
+      "\"errors\":[]"
     ])
   elif path == "/api/folders"
-    s = db.load_settings dbh
-    mut fitems: Array[String] = []
-    for d in s.library_dirs
-      fitems.push (json.quote d)
-    return _http_json 200 (json.arr fitems)
+    p = _query_param query "path"
+    return _http_json 200 (_folder_listing_json p)
   elif path.starts_with "/api/works/"
-    return _handle_works_route dbh req path
+    return _handle_works_route dbh req path query
   elif path == "/api/define"
     word = _query_param query "word"
     entry = reader_api.define_word word
-    return _http_json 200 (reader_api.dict_entry_json entry)
+    sense = json.obj [json.kv "definition" entry.definition, "\"example\":null"]
+    meaning = json.obj [json.kv "part_of_speech" entry.pos, "\"definitions\":[$sense]"]
+    de_j = json.obj [json.kv "word" entry.word, "\"phonetic\":null", "\"meanings\":[$meaning]"]
+    return _http_json 200 "[$de_j]"
   elif path == "/api/settings/test-qbittorrent"
     s = db.load_settings dbh
     return _http_json 200 (indexers.qbit_status_json s.qbit_enabled s.qbit_url)
   elif path == "/api/settings"
     if req.method == "PUT"
+      if (req.body.contains "\"qbittorrent\"") or (req.body.contains "\"reader\"") or (req.body.contains "\"ai\"")
+        return _http_json 200 (db.save_settings_api_json dbh req.body)
       mut s = db.load_settings dbh
       rt = (json.get req.body "reader_theme") ?? ""
       if not rt.is_empty
@@ -507,106 +1085,36 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
         s.eink_mode = true
       elif ek == "false"
         s.eink_mode = false
-      sg = (json.get req.body "src_gutenberg") ?? ""
-      if sg == "true"
-        s.src_gutenberg = true
-      elif sg == "false"
-        s.src_gutenberg = false
-      ss = (json.get req.body "src_standard_ebooks") ?? ""
-      if ss == "true"
-        s.src_standard_ebooks = true
-      elif ss == "false"
-        s.src_standard_ebooks = false
-      si = (json.get req.body "src_internet_archive") ?? ""
-      if si == "true"
-        s.src_internet_archive = true
-      elif si == "false"
-        s.src_internet_archive = false
-      sl = (json.get req.body "src_librivox") ?? ""
-      if sl == "true"
-        s.src_librivox = true
-      elif sl == "false"
-        s.src_librivox = false
-      sa = (json.get req.body "src_annas_archive") ?? ""
-      if sa == "true"
-        s.src_annas_archive = true
-      elif sa == "false"
-        s.src_annas_archive = false
-      slg = (json.get req.body "src_libgen") ?? ""
-      if slg == "true"
-        s.src_libgen = true
-      elif slg == "false"
-        s.src_libgen = false
-      sab = (json.get req.body "src_audiobookbay") ?? ""
-      if sab == "true"
-        s.src_audiobookbay = true
-      elif sab == "false"
-        s.src_audiobookbay = false
-      qb = (json.get req.body "qbit_enabled") ?? ""
-      if qb == "true"
-        s.qbit_enabled = true
-      elif qb == "false"
-        s.qbit_enabled = false
-      vp = (json.get req.body "vpn_enabled") ?? ""
-      if vp == "true"
-        s.vpn_enabled = true
-      elif vp == "false"
-        s.vpn_enabled = false
-      ce = (json.get req.body "chat_endpoint") ?? ""
-      if not ce.is_empty
-        s.chat_endpoint = ce
-      cm = (json.get req.body "chat_model") ?? ""
-      if not cm.is_empty
-        s.chat_model = cm
-      te = (json.get req.body "tts_endpoint") ?? ""
-      if not te.is_empty
-        s.tts_endpoint = te
-      qu = (json.get req.body "qbit_url") ?? ""
-      if not qu.is_empty
-        s.qbit_url = qu
-      pu = (json.get req.body "proxy_url") ?? ""
-      if req.body.contains "\"proxy_url\""
-        s.proxy_url = pu
       db.save_settings dbh s
-      return _http_json 200 (db.settings_to_json s)
-    s = db.load_settings dbh
-    return _http_json 200 (db.settings_to_json s)
+      return _http_json 200 (db.get_settings_api_json dbh)
+    return _http_json 200 (db.get_settings_api_json dbh)
   elif path == "/api/jobs/completed" and req.method == "DELETE"
     db.clear_completed_jobs dbh
     return _http_json 200 (json.obj [json.kv_bool "cleared" true])
   elif path == "/api/jobs"
     if req.method == "POST"
-      kind = (json.get req.body "kind") ?? "sync"
+      kind = (json.get req.body "kind") ?? "convert"
       wid = string.parse_i64 ((json.get req.body "work_id") ?? "1") 1
       wd = db.get_work_detail dbh wid
       jid = db.add_job dbh kind wid wd.summary.title "queued" 0 "Queued $kind job"
-      return _http_json 201 (json.obj [json.kv_int "id" jid, json.kv "status" "queued"])
-    jobs = db.list_jobs dbh
-    mut items: Array[String] = []
-    for j in jobs
-      items.push (json.obj [
-        json.kv_int "id" j.id,
-        json.kv "kind" j.kind,
-        json.kv_int "work_id" j.work_id,
-        json.kv "title" j.work_title,
-        json.kv "status" j.status,
-        json.kv_int "progress_pct" j.progress_pct,
-        json.kv "message" j.message
-      ])
-    return _http_json 200 (json.arr items)
+      return _http_json 201 "$jid"
+    return _http_json 200 (db.list_jobs_api_json dbh)
   elif path == "/api/activity"
     jobs = db.list_jobs dbh
     mut items: Array[String] = []
     for j in jobs
-      t = ActivityTask {
-        key: "job:${j.id}",
-        kind: j.kind,
-        title: j.work_title,
-        detail: j.message,
-        done: j.progress_pct,
-        total: 100
-      }
-      items.push (activity_port.activity_task_json t)
+      if j.status == "running" or j.status == "queued"
+        frac = "${j.progress_pct / 100}.${(j.progress_pct % 100) / 10}${j.progress_pct % 10}"
+        items.push (json.obj [
+          json.kv "key" "job:${j.id}",
+          json.kv "kind" j.kind,
+          json.kv "title" j.work_title,
+          json.kv "detail" j.message,
+          json.kv_int "done" j.progress_pct,
+          json.kv_int "total" 100,
+          "\"fraction\":$frac",
+          json.kv_int "seconds" 0
+        ])
     return _http_json 200 (json.arr items)
   elif path == "/api/downloads"
     if req.method == "POST"
@@ -621,31 +1129,31 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
         s = db.load_settings dbh
         hit = SearchHit { id: did, title: dname, author: dauthor, kind: dkind, source: dsrc, format: dfmt, size_bytes: 0, seeders: 0, info_url: durl, picked: true }
         msg = library.download_and_import dbh s hit
-        return _http_json 201 (json.obj [json.kv "id" "dl-$did", json.kv "message" msg])
+        return _http_json 202 (json.obj [json.kv "id" "dl-$did", json.kv "message" msg])
       db.add_download dbh did dname dkind dsrc "queued" 0 0
-      return _http_json 201 (json.obj [json.kv "id" did, json.kv "state" "queued"])
-    dls = db.list_downloads dbh
-    mut items: Array[String] = []
-    for d in dls
-      items.push (json.obj [
-        json.kv "id" d.id,
-        json.kv "name" d.name,
-        json.kv "kind" d.kind,
-        json.kv "source" d.source,
-        json.kv "state" d.state,
-        json.kv_int "progress_pct" d.progress_pct,
-        json.kv_int "size" d.size_bytes
-      ])
-    return _http_json 200 (json.arr items)
+      return SrvHttpResp { status: 202, content_type: "application/json; charset=utf-8", body: "" }
+    return _http_json 200 (db.list_downloads_api_json dbh)
   elif path.starts_with "/api/downloads/" and req.method == "DELETE"
     did = path["/api/downloads/".length:]
     db.delete_download dbh did
-    return _http_json 200 (json.obj [json.kv_bool "deleted" true, json.kv "id" did])
+    return SrvHttpResp { status: 204, content_type: "application/json; charset=utf-8", body: "" }
   elif path == "/api/inbox"
     s = db.load_settings dbh
-    return _http_json 200 (json.obj [json.kv "import_dir" s.import_dir, json.kv "inbox_dir" s.inbox_dir, json.kv_int "pending" 0])
-  elif path == "/api/discover" or path == "/api/search"
+    mut pending: Array[String] = []
+    if (not s.inbox_dir.trim.is_empty) and (fs_is_dir s.inbox_dir)
+      for nm in ((fs.list_dir s.inbox_dir) ?? [])
+        if not (nm.starts_with ".")
+          pending.push (json.quote nm)
+    return _http_json 200 (json.obj ["\"pending\":${json.arr pending}"])
+  elif path == "/api/search"
     sq = _query_param query "q"
+    src = _query_param query "source"
+    s = db.load_settings dbh
+    return _http_json 200 (_search_response_json sq src s)
+  elif path == "/api/discover"
+    sq = _query_param query "q"
+    if sq.trim.is_empty
+      return _http_json 200 "[]"
     s = db.load_settings dbh
     hits = library.discover_catalog sq s
     mut items: Array[String] = []
@@ -667,40 +1175,18 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   elif path == "/api/vpn/status"
     s = db.load_settings dbh
     return _http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
-  elif path.starts_with "/api/shows/" and req.method == "POST"
-    sid = _parse_id_from_path path "/api/shows/"
-    if sid > 0 and (path.ends_with "/adskip")
-      db.toggle_show_ad_skip dbh sid
-      return _http_json 200 (json.obj [json.kv_bool "ok" true, json.kv_int "show_id" sid])
-    return _http_json 404 (json.obj [json.kv "error" "unknown show route"])
-  elif path == "/api/shows"
-    if req.method == "POST"
-      fu = (json.get req.body "feed_url") ?? ""
-      if not fu.is_empty
-        s = db.load_settings dbh
-        msg = library.subscribe_rss_feed dbh fu s.proxy_url
-        if not (msg.starts_with "RSS fetch failed")
-          return _http_json 201 (json.obj [json.kv "feed_url" fu, json.kv "message" msg])
-      st = (json.get req.body "title") ?? "Subscribed Show"
-      au = (json.get req.body "author") ?? "RSS"
-      cat = (json.get req.body "category") ?? "Podcast"
-      mut final_fu = fu
-      if final_fu.is_empty
-        final_fu = "https://example.com/feed.xml"
-      db.add_show dbh st au cat final_fu
-      return _http_json 201 (json.obj [json.kv "title" st, json.kv "feed_url" final_fu])
-    shows = db.list_shows dbh
-    mut items: Array[String] = []
-    for sh in shows
-      items.push (json.obj [
-        json.kv_int "id" sh.id,
-        json.kv "title" sh.title,
-        json.kv "author" sh.author,
-        json.kv "category" sh.category,
-        json.kv_int "episodes" sh.episode_count,
-        json.kv_bool "auto_ad_skip" sh.auto_ad_skip
-      ])
-    return _http_json 200 (json.arr items)
+  elif path == "/api/vpn/renew" and req.method == "POST"
+    s = db.load_settings dbh
+    cdir = (json.get req.body "compose_dir") ?? ""
+    cont = (json.get req.body "container") ?? ""
+    deps = (json.get req.body "dependents") ?? ""
+    return _http_json 200 (indexers.vpn_renew_json s.vpn_enabled s.proxy_url cdir cont deps)
+  elif path == "/api/vpn/ip"
+    return _http_json 200 "{\"ip\":null}"
+  elif path == "/api/shows" or (path.starts_with "/api/shows/") or path == "/api/podcasts"
+    return _handle_shows_route dbh ddir req path query
+  elif path.starts_with "/api/podcast/"
+    return _handle_podcast_route ddir req path
   elif path == "/api/episodes"
     eps = db.list_episodes dbh
     mut items: Array[String] = []
@@ -726,17 +1212,23 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   elif path == "/api/ai/setup"
     s = db.load_settings dbh
     return _http_json 200 (setup_port.ai_setup_json s.chat_endpoint false)
+  elif path == "/api/setup/voices/log"
+    lp = "${ddir}/voices.log"
+    mut lines_arr: Array[String] = []
+    if fs.path_exists lp
+      raw = (fs.read_text lp) ?? ""
+      all_l = raw.split "\n"
+      mut st = all_l.length - 60
+      if st < 0
+        st = 0
+      while st < all_l.length
+        lines_arr.push (json.quote all_l[st])
+        st += 1
+    return _http_json 200 (json.arr lines_arr)
   elif path == "/api/setup/voices"
-    return _http_json 200 (setup_port.voices_status_json "data")
-  elif path == "/api/vpn/renew" and req.method == "POST"
-    s = db.load_settings dbh
-    cdir = (json.get req.body "compose_dir") ?? ""
-    cont = (json.get req.body "container") ?? ""
-    deps = (json.get req.body "dependents") ?? ""
-    return _http_json 200 (indexers.vpn_renew_json s.vpn_enabled s.proxy_url cdir cont deps)
-  elif path == "/api/vpn/ip"
-    s = db.load_settings dbh
-    return _http_json 200 (indexers.vpn_status_json s.vpn_enabled s.proxy_url)
+    return _http_json 200 (setup_port.voices_status_json ddir)
+  elif path == "/api/cast/warm" and req.method == "POST"
+    return _http_json 200 "{\"ok\":true}"
   elif path.starts_with "/api/assets/" and (path.ends_with "/illustrations/style")
     aid = _parse_id_from_path path "/api/assets/"
     if req.method == "PUT"
@@ -750,6 +1242,25 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
     if saved.0 and (not saved.1.is_empty)
       return _http_json 200 (cast_port.illus_style_json saved.1 saved.2 saved.3)
     return _http_json 200 (cast_port.default_illus_style_json)
+  elif path.starts_with "/api/assets/" and (path.contains "/illustrations/")
+    return _http_json 200 "[]"
+  elif path.starts_with "/api/assets/" and (path.ends_with "/cast/members")
+    aid = _parse_id_from_path path "/api/assets/"
+    asset = db.get_asset_by_id dbh aid
+    mut mems: Array[String] = []
+    if asset.work_id > 0
+      wd = db.get_work_detail dbh asset.work_id
+      for c in wd.cast
+        nm_f = if c.is_narrator then "\"name\":null" else json.kv "name" c.name
+        vc = if c.voice.is_empty then cast_port.slug c.name else c.voice
+        has_clip = fs.path_exists "${ddir}/voices/${vc}.wav"
+        mems.push (json.obj [
+          nm_f,
+          json.kv "description" c.description,
+          json.kv "voice" vc,
+          json.kv_bool "clip" has_clip
+        ])
+    return _http_json 200 (json.obj [json.kv "accent" "", "\"members\":${json.arr mems}", json.kv_bool "busy" false])
   elif path.starts_with "/api/assets/" and (path.ends_with "/cast/prepare") and req.method == "POST"
     aid = _parse_id_from_path path "/api/assets/"
     asset = db.get_asset_by_id dbh aid
@@ -800,7 +1311,13 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
     mut ans = rep.text
     if not rep.ok
       ans = "LLM offline (${rep.err}): context is ${wd.summary.title}, chapter ${wd.position.chapter + 1}, sentence ${wd.position.sentence + 1}."
-    return _http_json 200 (json.obj [json.kv "answer" ans, json.kv_bool "llm_ok" rep.ok, json.kv_int "work_id" wid])
+    return _http_json 200 (json.obj [
+      json.kv "question" q,
+      json.kv "answer" ans,
+      "\"audio\":null",
+      json.kv "speaker" "Companion",
+      json.kv "spoken" ans
+    ])
   elif path == "/styles.css"
     css_p = "${web_dir}/styles.css"
     if fs.path_exists css_p
@@ -820,13 +1337,14 @@ def handle_request dbh:sqlite.Db web_dir:String req:SrvHttpReq -> SrvHttpResp
   err = error_port.api_error_not_found path
   _http_json err.status (error_port.api_error_json err)
 
-def parse_listen_addr addr:String -> Array[String]
+pub def parse_listen_addr addr:String -> Array[String]
   parts = addr.split ":"
   if parts.length >= 2
     return [parts[0], parts[parts.length - 1]]
   ["127.0.0.1", "8484"]
 
-def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
+pub def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
+  G_DATA_DIR = data_dir
   dbh = db.open_db data_dir
   db.seed_starter_library dbh
   web_bundle.ensure_bundle web_dir
@@ -849,16 +1367,19 @@ def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
     if ares.is_err
       break
     cfd = ares.unwrap
-    raw = web_ui.read_request cfd
+    raw = _read_full_http_request cfd
     if not raw.is_empty
       req = _http_parse_request raw
+      range_hdr = _extract_header raw "range"
       mut clean_path = req.path
+      mut query = ""
       qidx = clean_path.index_of "?"
       if qidx >= 0
+        query = clean_path[qidx + 1:]
         clean_path = clean_path[0:qidx]
       if shared_enabled and (web_ui.serve shared_ui cfd raw data_dir)
         ()
-      elif not (_try_handle_asset_stream dbh cfd req clean_path)
+      elif not (_try_handle_binary_stream dbh cfd web_dir req clean_path query range_hdr)
         resp = handle_request dbh web_dir req
         _ = net.net_write cfd (_http_format_response resp)
     net.net_close cfd
