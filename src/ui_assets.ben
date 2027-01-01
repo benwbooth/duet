@@ -1,0 +1,30 @@
+## Original Duet surface resources are prepared before the first native or web
+## scene. Views use these same approved local paths; painting does no disk I/O.
+import fs
+
+struct Resources
+  oak: String
+  walnut: String
+  table: String
+  brand: String
+  wordmark: String
+  wordmark_dark: String
+
+def prepare data_dir:String -> Result[Resources, String]
+  directory = "$data_dir/ui-assets-v1"
+  if (fs.mkdir_p directory).is_err
+    return Err "Could not prepare Duet's UI resources."
+  assets = [
+    ("wood-oak.jpg", @embed_str("../assets/ui/wood-oak.jpg")),
+    ("wood-walnut.jpg", @embed_str("../assets/ui/wood-walnut.jpg")),
+    ("wood-table.jpg", @embed_str("../assets/ui/wood-table.jpg")),
+    ("wordmark.png", @embed_str("../assets/ui/wordmark.png")),
+    ("wordmark-dark.png", @embed_str("../assets/ui/wordmark-dark.png")),
+    ("duet.svg", @embed_str("../icons/duet.svg"))
+  ]
+  for asset in assets
+    path = "$directory/${asset.0}"
+    if not (Path path).exists
+      if (fs.write_text path asset.1).is_err
+        return Err "Could not prepare Duet's UI resources."
+  Ok (Resources oak="$directory/wood-oak.jpg" walnut="$directory/wood-walnut.jpg" table="$directory/wood-table.jpg" brand="$directory/duet.svg" wordmark="$directory/wordmark.png" wordmark_dark="$directory/wordmark-dark.png")

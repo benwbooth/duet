@@ -181,6 +181,8 @@ def event inout session:Session data:json.Json -> bool
     height = (data.get "height").to_i64
     if width < 320 or width > 8192 or height < 240 or height > 8192
       return false
+    if width != session.width or height != session.height
+      session.app.reader_page = -1
     session.width = width
     session.height = height
     return true

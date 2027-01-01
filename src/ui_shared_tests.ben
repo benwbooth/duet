@@ -74,11 +74,12 @@ def test_prepared_artwork -> ()
 
 ## Also used by the installed app's --self-test shared_ui suite.
 pub def run -> i64
+  test_reader_navigation
   test_artwork
   test_fallback_cover
   test_original_cover_palette
   test_prepared_artwork
-  print "PASS shared_ui: 4/4 original-view and portable-scene regressions"
+  print "PASS shared_ui: 5/5 original-view and portable-scene regressions"
   0
 
 test "book artwork is rendered in place of generated covers"
@@ -92,3 +93,44 @@ test "generated cover colors use the original Rust title identity"
 
 test "artwork is prepared from real database paths before a view is rendered"
   test_prepared_artwork
+
+def test_reader_navigation -> ()
+  directory = "/tmp/duet-reader-layout-${libc.getpid}"
+  assert (not (Path directory).exists)
+  mut app = ui_app.app_new directory
+  app.view = "reader"
+  app.reader_sentence = 0
+  app.settings.reader_font_size = 26
+  tree = app.ui_app.render 695 510 0
+  mut forward = ""
+  for node in tree.nodes
+    if node.action.starts_with "reader:page:"
+      forward = node.action
+  app.ui_app.dispatch forward
+  turned = app.reader_page
+  another = app.ui_app.render 695 510 0
+  mut backward = ""
+  for node in another.nodes
+    if node.action.starts_with "reader:page:0:"
+      backward = node.action
+  app.ui_app.dispatch backward
+  returned = app.reader_page
+  app.ui_app.dispatch forward
+  app.ui_app.dispatch "reader:font_down"
+  resized = app.reader_page
+  app.ui_app.dispatch forward
+  app.ui_app.dispatch "jump:1"
+  jumped = app.reader_page
+  app.ui_app.dispatch forward
+  app.ui_app.dispatch "chapter:1"
+  changed = app.reader_page
+  app.dbh.sqlite.close
+  _ = fs.remove_tree directory
+  assert_eq turned 1
+  assert_eq returned 0
+  assert_eq resized -1
+  assert_eq jumped -1
+  assert_eq changed -1
+
+test "reader turns pages and reflows after sentence chapter and type changes"
+  test_reader_navigation

@@ -9,6 +9,7 @@ import process
 import sqlite
 import ui
 import ui_app
+import ui_assets
 import ui_web_scene
 
 def main -> ()
@@ -28,6 +29,8 @@ def main -> ()
   mut app = ui_app.app_new temporary.str
   app.settings.dark_ui = false
   app.view = view
+  prefix = Path args[1]
+  app.resources = (ui_assets.prepare prefix.str).unwrap
   tree = app.ui_app.render 1160 760 0
   scene = tree.ui_web_scene.export
   if scene.is_err
@@ -36,7 +39,6 @@ def main -> ()
     app.dbh.sqlite.close
     _ = fs.remove_tree temporary.str
     process.exit 1
-  prefix = Path args[1]
   _ = fs.write_text "${prefix.str}.json" (scene.unwrap.json.stringify)
   canvas = ui.canvas_new 1160 760
   canvas.ui.render_tree_hovered tree ""

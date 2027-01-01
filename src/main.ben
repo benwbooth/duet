@@ -235,6 +235,7 @@ def _run_gui opts:cli.CliOpts -> i64
         nw = ui.window_width
         nh = ui.window_height
         if nw >= 480 and nh >= 360
+          app.reader_page = -1
           win_w = nw
           win_h = nh
           ui.canvas_resize canvas win_w win_h
