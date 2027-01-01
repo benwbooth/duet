@@ -27,6 +27,16 @@ test('shared Duet browser views use real sessions input and scrolling',async()=>
       assert.equal(await page.locator('#status').textContent(),'');
     };
     await page.screenshot({path:'/tmp/duet-live-library.png'});
+    assert.equal(await page.evaluate(()=>document.fonts.check('700 32px "DejaVu Serif"')),true);
+    await act('drawer:fold_jobs');
+    await act('drawer:fold_jobs');
+    await act('drawer:jobs');
+    await act('drawer:downloads');
+    assert.equal(await page.locator('[data-action="drawer:fold_downloads"]').count(),0);
+    await act('sidebar:toggle');
+    await page.waitForFunction(()=>document.querySelector('[data-action="nav:settings"]')===null);
+    await act('sidebar:toggle');
+    await page.locator('[data-action="nav:settings"]').first().waitFor();
     for(const view of ['discover','podcasts','briefing','jobs','settings']){
       await act(`nav:${view}`);
       await page.screenshot({path:`/tmp/duet-live-${view}.png`});
@@ -48,6 +58,17 @@ test('shared Duet browser views use real sessions input and scrolling',async()=>
     await input.fill('');
     await act('work:1');await page.screenshot({path:'/tmp/duet-live-work.png'});
     await act('read:1');await page.screenshot({path:'/tmp/duet-live-reader.png'});
+    const frames=[];
+    page.on('response',r=>{
+      if(r.url().endsWith('/benui/event')&&r.request().postDataJSON().kind==='frame')frames.push(performance.now());
+    });
+    await act("menu:chapters");
+    await act("chapter:1");
+    await page.waitForTimeout(500);
+    assert.ok(frames.length>0&&frames.length<25,'frame transport follows the bounded native animation');
+    const finished=frames.length;
+    await page.waitForTimeout(240);
+    assert.equal(frames.length,finished,'settled reader stops requesting frames');
     await act('menu:display');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);

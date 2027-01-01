@@ -14,7 +14,7 @@ struct Page
   first_sentence: i64
 
 def fit_token token:String width:i64 size:i64 -> Array[String]
-  if (ui_canvas.measure_text_ex token size 0 "serif" 400 false false) <= width
+  if (ui_canvas.measure_text_ex token size 0 "DejaVu Serif" 400 false false) <= width
     return [token]
   mut parts: Array[String] = []
   mut part = ""
@@ -25,7 +25,7 @@ def fit_token token:String width:i64 size:i64 -> Array[String]
     end = if index + count < token.length then index + count else token.length
     character = token[index:end]
     candidate = "$part$character"
-    if not part.is_empty and (ui_canvas.measure_text_ex candidate size 0 "serif" 400 false false) > width
+    if not part.is_empty and (ui_canvas.measure_text_ex candidate size 0 "DejaVu Serif" 400 false false) > width
       parts.push part
       part = character
     else
@@ -50,7 +50,7 @@ def paginate sentences:Array[String] width:i64 height:i64 size:i64 -> Array[Page
       if token.is_empty
         continue
       for part in (fit_token token width size)
-        word_width = ui_canvas.measure_text_ex part size 0 "serif" 400 false false
+        word_width = ui_canvas.measure_text_ex part size 0 "DejaVu Serif" 400 false false
         if line_width > 0 and line_width + gap + word_width > width
           line += 1
           line_width = 0
@@ -103,4 +103,4 @@ test "long Unicode words wrap without losing or splitting UTF8 characters"
   assert (parts.length > 1)
   assert_eq (parts.join "") word
   for part in parts
-    assert ((ui_canvas.measure_text_ex part 18 0 "serif" 400 false false) <= 60)
+    assert ((ui_canvas.measure_text_ex part 18 0 "DejaVu Serif" 400 false false) <= 60)

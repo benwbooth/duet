@@ -1,6 +1,18 @@
 ## Original Duet surface resources are prepared before the first native or web
 ## scene. Views use these same approved local paths; painting does no disk I/O.
 import fs
+import path
+import ui_fonts
+
+## A new browser session can reuse this process after an earlier scene.
+static mut serif_ready: bool = false
+
+def register_serif directory:String -> bool
+  if not serif_ready
+    regular = (Path "$directory/DejaVuSerif.ttf").ui_fonts.register_font_file
+    bold = (Path "$directory/DejaVuSerif-Bold.ttf").ui_fonts.register_font_file
+    serif_ready = regular and bold
+  serif_ready
 
 struct Resources
   oak: String
@@ -15,6 +27,8 @@ def prepare data_dir:String -> Result[Resources, String]
   if (fs.mkdir_p directory).is_err
     return Err "Could not prepare Duet's UI resources."
   assets = [
+    ("DejaVuSerif.ttf", @embed_str("../assets/ui/DejaVuSerif.ttf")),
+    ("DejaVuSerif-Bold.ttf", @embed_str("../assets/ui/DejaVuSerif-Bold.ttf")),
     ("wood-oak.jpg", @embed_str("../assets/ui/wood-oak.jpg")),
     ("wood-walnut.jpg", @embed_str("../assets/ui/wood-walnut.jpg")),
     ("wood-table.jpg", @embed_str("../assets/ui/wood-table.jpg")),
@@ -27,4 +41,6 @@ def prepare data_dir:String -> Result[Resources, String]
     if not (Path path).exists
       if (fs.write_text path asset.1).is_err
         return Err "Could not prepare Duet's UI resources."
+  if not (register_serif directory)
+    eprint "Fontconfig could not register Duet’s serif faces. Native text will use the system font match."
   Ok (Resources oak="$directory/wood-oak.jpg" walnut="$directory/wood-walnut.jpg" table="$directory/wood-table.jpg" brand="$directory/duet.svg" wordmark="$directory/wordmark.png" wordmark_dark="$directory/wordmark-dark.png")

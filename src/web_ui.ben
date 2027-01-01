@@ -2,6 +2,7 @@
 ## Native window/audio effects are never dispatched by this host.
 import crypto
 import fs
+import path
 import json
 import media_port
 import net
@@ -103,7 +104,7 @@ def scene inout session:Session -> Result[json.Json, String]
     media.set "source" ("/benui/r/${session.resource_key}/$resource".json.from_str)
   else
     media.set "source" "".json.from_str
-  Ok (json.from_entries [("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
+  Ok (json.from_entries [("nextFrameMs", session.app.ui_app.frame_delay.json.from_i64), ("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
 
 def scene_response inout session:Session cookie:String="" -> String
   session.touched = time_unix_secs
@@ -143,6 +144,8 @@ def set_input inout app:ui_app.DuetApp action:String text:String -> bool
 
 def event inout session:Session data:json.Json -> bool
   kind = (data.get "kind").to_str
+  if kind == "frame"
+    return true
   if kind == "media"
     if (data.get "revision").to_i64 != session.app.audio_eng.revision
       return false
@@ -227,6 +230,12 @@ def handle inout host:Host method:String path:String body:String cookies:String 
     return response 200 "text/html; charset=utf-8" @embed_str("web_ui.html")
   if path == "/benui/client.mjs"
     return response 200 "application/javascript" @embed_str("web_ui.mjs")
+  if path == "/benui/fonts/DejaVuSerif.ttf"
+    return response 200 "font/ttf" @embed_str("../assets/ui/DejaVuSerif.ttf")
+  if path == "/benui/fonts/DejaVuSerif-Bold.ttf"
+    return response 200 "font/ttf" @embed_str("../assets/ui/DejaVuSerif-Bold.ttf")
+  if path == "/benui/fonts/DejaVu-LICENSE.txt"
+    return response 200 "text/plain; charset=utf-8" @embed_str("../assets/ui/DejaVu-LICENSE.txt")
   if path.starts_with "/benui/icon/"
     name = url.percent_decode path[12:]
     if let Some(icon) = name.ui_web_runtime.icon_asset

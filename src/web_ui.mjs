@@ -23,8 +23,17 @@ const renderer=new UiTreeRenderer(host,{name:'Duet',resolveImage:source=>source.
   }
   queue=queue.then(()=>request('/benui/event',event)).then(update).catch(report);
 }});
+let nextFrame=0;
 async function update(value){
+  clearTimeout(nextFrame);
   renderer.update(value.scene);
+  // Pure transport. The shared scene requests redraws only during animation.
+  if(value.nextFrameMs>0){
+    nextFrame=setTimeout(()=>{
+      if(ready)queue=queue.then(()=>ready?request('/benui/event',{kind:'frame'}):null)
+        .then(frame=>frame&&update(frame)).catch(report);
+    },Math.max(16,value.nextFrameMs));
+  }
   const effect=value.media;
   if(effect.revision!==mediaRevision){
     mediaRevision=effect.revision;
@@ -49,7 +58,7 @@ function mediaPosition(ended=false){
 media.addEventListener('timeupdate',()=>mediaPosition());
 media.addEventListener('ended',()=>mediaPosition(true));
 try{
-  await document.fonts.load('14px Inter');
+  await Promise.all(['14px Inter','400 18px "DejaVu Serif"','700 32px "DejaVu Serif"'].map(font=>document.fonts.load(font)));
   const route=location.hash.startsWith('#/')?location.hash.slice(1):location.pathname;
   await update(await request('/benui/session',{route}));
   ready=true;

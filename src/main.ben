@@ -5,6 +5,7 @@ import env
 import json
 import library
 import models
+import os
 import self_test
 import server
 import string
@@ -181,7 +182,17 @@ def _run_gui opts:cli.CliOpts -> i64
     mut last_saved_key = _session_key app
     mut media_save_ms: i64 = 0
 
+    mut last_tick = os.monotonic_ms
     while not app.should_quit
+      now = os.monotonic_ms
+      elapsed_ms = now - last_tick
+      last_tick = now
+      if ui_app.tick_playback app elapsed_ms
+        dirty = true
+      if app.turn_started > 0
+        if app.ui_app.frame_delay == 0
+          app.turn_started = 0
+        dirty = true
       if app.view != prev_view
         scroll_y = 0
         prev_view = app.view
@@ -198,15 +209,14 @@ def _run_gui opts:cli.CliOpts -> i64
       if is_shot
         ev = ui.window_wait_event
       else
-        ev = ui.window_wait_event_timeout 250
+        delay = app.ui_app.frame_delay
+        ev = ui.window_wait_event_timeout (if delay > 0 then delay else 250)
 
       if ev < 0
         app.should_quit = true
       elif ev == 0
-        if ui_app.tick_playback app 250
-          dirty = true
         if app.audio_playing
-          media_save_ms += 250
+          media_save_ms += elapsed_ms
           if media_save_ms >= 5000
             media_save_ms = 0
             _save_session app scroll_y
