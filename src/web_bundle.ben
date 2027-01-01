@@ -87,6 +87,8 @@ def generate_index_html -> String
 
 def ensure_bundle web_dir:String -> ()
   _ = fs.mkdir_p web_dir
+  if (fs.path_exists "${web_dir}/duet.ben.wasm") and (fs.path_exists "${web_dir}/benui.js") and (fs.path_exists "${web_dir}/index.html")
+    return ()
   _ = fs.write_text "${web_dir}/index.html" (generate_index_html)
   _ = fs.write_text "${web_dir}/styles.css" (generate_css)
   _ = fs.write_text "${web_dir}/icon.svg" (embedded_main_icon_svg)

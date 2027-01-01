@@ -1,0 +1,15 @@
+{
+  "name": "Duet",
+  "icon": "/icon.svg",
+  "background": "#15141a",
+  "accent": "#efbc87",
+  "navigation": {
+    "works": "Library",
+    "shows": "Podcasts",
+    "latest": "Latest episodes",
+    "upnext": "Up next",
+    "briefings": "Briefings",
+    "jobs": "Jobs",
+    "settings": "Settings"
+  }
+}

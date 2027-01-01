@@ -1,0 +1,284 @@
+def setup -> ()
+  attr (el "query") "placeholder" (lit "Search books or authors")
+  set_field (el "audio") "defaultPlaybackRate" (realref (num (fallback (local_get (lit "speed")) (lit "1"))))
+
+def get_page name:i32 url:i32 -> ()
+  page name
+  fetch_json "GET" url 0 "show" (load "view")
+
+def route -> ()
+  name = fallback hash (lit "works")
+  if eq name "shows" or eq name "latest"
+    get_page name (lit "/api/shows")
+  elif eq name "upnext"
+    get_page name (lit "/api/shows/up-next")
+  elif eq name "briefings"
+    get_page name (lit "/api/podcast/episodes")
+  elif eq name "jobs"
+    get_page name (lit "/api/jobs")
+  elif eq name "settings"
+    page name
+    r = heading (lit "Settings")
+    l = label r "label" "" (lit "Playback speed")
+    s = create l "select" ""
+    speeds = split (lit "0.75 1 1.25 1.5 1.75 2") " "
+    mut i:i32 = 0
+    while i < size_of speeds
+      v = at speeds i
+      option s v (cat v (lit "×"))
+      i += 1
+    set_field s "value" (fallback (local_get (lit "speed")) (lit "1"))
+    bind s "change" "speed" 0
+    _ = button r (lit "Scan library folders") "scan" 0
+  else
+    get_page (lit "works") (lit "/api/works")
+
+def work_url x:i32 -> i32
+  cat (lit "/api/works/") (g x "id")
+
+def asset_url x:i32 -> i32
+  cat (lit "/api/assets/") (g x "id")
+
+def episode_url x:i32 -> i32
+  cat (lit "/api/shows/episodes/") (g x "id")
+
+def resolve_audio data:i32 -> ()
+  attach_audio (g data "url") (num (g data "offset"))
+
+def store_position work:i32 -> ()
+  fetch_json "PUT" (cat (work_url work) (lit "/position")) (g work "position") "position" 0
+
+def checkpoint -> ()
+  audio = el "audio"
+  if not yes (load "started") or not (num (g audio "duration") > 0.0)
+    return ()
+  item = g (load "current") "data"
+  tm = g audio "currentTime"
+  set_field item "offset" tm
+  if yes (g item "episode")
+    b = pair "position" tm
+    set_field b "duration" (g audio "duration")
+    set_field b "finished" (g audio "ended")
+    fetch_json "PUT" (cat (episode_url (g item "episode")) (lit "/position")) b "position" 0
+  elif yes (g item "book")
+    book = g item "book"
+    pos = g book "position"
+    set_field pos "track" (g item "track")
+    set_field pos "seconds" tm
+    store_position book
+
+def on_play data:i32 -> ()
+  if yes (g data "episode")
+    fetch_json "POST" (cat (episode_url (g data "episode")) (lit "/playing")) obj "ignore" 0
+
+def episodes root:i32 xs:i32 -> ()
+  items = list
+  mut i:i32 = 0
+  while i < size_of xs
+    t = at xs i
+    data = pair "episode" t
+    set_field data "url" (cat (episode_url t) (lit "/audio"))
+    if not yes (g t "finished")
+      set_field data "offset" (g t "position")
+    r = clip_row root items (clip (g t "title") (g t "show_title") (g t "image") data)
+    _ = button r (lit "Details") "notes" t
+    i += 1
+
+def library_view root:i32 xs:i32 -> ()
+  grid = create root "div" "grid"
+  mut i:i32 = 0
+  while i < size_of xs
+    t = at xs i
+    if not tab "search" or contains (lower (line (g t "title") (g t "author"))) (load "filter")
+      b = button grid (lit "") "book" t
+      toggle b "tile" true
+      picture b (g t "cover_url")
+      _ = label b "strong" "" (g t "title")
+      _ = label b "small" "" (g t "author")
+    i += 1
+  if size_of (g grid "children") == 0
+    _ = label root "p" "" (lit "No matching books.")
+
+def book_view work:i32 -> ()
+  save "work" work
+  if not yes (g work "position")
+    set_field work "position" obj
+  pos = g work "position"
+  root = heading (g work "title")
+  _ = label root "p" "" (g work "author")
+  assets = g work "assets"
+  mut i:i32 = 0
+  while i < size_of assets
+    a = at assets i
+    r = row root (g a "kind") (g a "format") 0
+    if eq (g a "kind") "ebook" and not eq (g a "format") "pdf"
+      _ = button r (lit "Read") "read" a
+    if eq (g a "kind") "audiobook"
+      tracks = g a "tracks"
+      items = list
+      mut j:i32 = 0
+      while j < size_of tracks
+        t = at tracks j
+        item = pair "book" work
+        set_field item "url" (cat (cat (asset_url a) (lit "/tracks/")) (intref j))
+        set_field item "track" (intref j)
+        if j == (num (g pos "track")) as i32
+          set_field item "offset" (g pos "seconds")
+        _ = clip_row root items (clip (fallback (g t "title") (g work "title")) (g work "author") 0 item)
+        j += 1
+      if size_of tracks == 0
+        single = pair "book" work
+        set_field single "url" (cat (asset_url a) (lit "/file"))
+        set_field single "track" (intref 0)
+        set_field single "offset" (g pos "seconds")
+        _ = clip_row root items (clip (g work "title") (g work "author") 0 single)
+    link = label r "a" "" (lit "File")
+    attr link "href" (cat (asset_url a) (lit "/file"))
+    attr link "download" (lit "")
+    i += 1
+  _ = label root "p" "" (g work "description")
+
+def chapter index:i32 -> ()
+  layout = load "layout"
+  images = eq (g layout "mode") "images"
+  n = if images then g layout "pages" else g layout "chapters"
+  if index < 0 or index >= (num n) as i32
+    notice (lit "This section is unavailable.")
+    return ()
+  page (lit "reader")
+  work = load "work"
+  root = heading (g work "title")
+  bar = create root "div" "bar"
+  _ = button bar (lit "Back to book") "book" work
+  if index > 0
+    _ = button bar (lit "Previous section") "chapter" (intref (index - 1))
+  toc = create bar "select" ""
+  attr toc "aria-label" (lit "Section")
+  mut i:i32 = 0
+  while i < (num n) as i32
+    option toc (intref i) (fallback (g (at (g layout "toc") i) "title") (intref (i + 1)))
+    i += 1
+  set_field toc "value" (intref index)
+  bind toc "change" "toc" 0
+  if index + 1 < (num n) as i32
+    _ = button bar (lit "Next section") "chapter" (intref (index + 1))
+  base = asset_url (load "asset")
+  if images
+    img = create root "img" "reader"
+    attr img "src" (cat (cat base (lit "/pages/")) (intref index))
+  else
+    fetch_json "GET" (cat (cat base (lit "/chapters/")) (intref index)) 0 "chapter" (load "view")
+  pos = g work "position"
+  if index != (num (g pos "chapter")) as i32
+    set_field pos "chapter" (intref index)
+    set_field pos "sentence" (intref 0)
+    set_field pos "fraction" (realref ((index as f64) / (num n)))
+    store_position work
+
+def handle tag:i32 x:i32 node:i32 e:i32 -> ()
+  if eq tag "search"
+    save "filter" (lower (clean (value (el "query"))))
+    get_page tag (lit "/api/works")
+  elif eq tag "speed"
+    local_set (lit "speed") (value node)
+    set_field (el "audio") "defaultPlaybackRate" (realref (num (value node)))
+    set_field (el "audio") "playbackRate" (realref (num (value node)))
+  elif eq tag "book"
+    get_page tag (work_url x)
+  elif eq tag "read"
+    save "asset" x
+    fetch_json "GET" (cat (asset_url x) (lit "/layout")) 0 "layout" (load "view")
+  elif eq tag "toc"
+    chapter ((num (value node)) as i32)
+  elif eq tag "chapter"
+    chapter ((num x) as i32)
+  elif eq tag "show"
+    get_page tag (cat (lit "/api/shows/") (g x "id"))
+  elif eq tag "subscribe"
+    fetch_json "POST" (lit "/api/shows") (pair "url" (value (select node "input"))) "reload" (load "view")
+  elif eq tag "unsubscribe"
+    if confirm_text (lit "Unsubscribe from this show?")
+      fetch_json "DELETE" (cat (lit "/api/shows/") (g x "id")) 0 "reload" (load "view")
+  elif eq tag "notes"
+    sheet = popup (g x "title")
+    _ = label sheet "p" "" (g x "description")
+  elif eq tag "scan"
+    fetch_json "POST" (lit "/api/library/scan") obj "scan" (load "view")
+  elif eq tag "briefing"
+    get_page tag (cat (lit "/api/podcast/episodes/") (encode (g x "id")))
+
+def reply tag:i32 d:i32 -> ()
+  if eq tag "reload"
+    route
+  elif eq tag "scan"
+    notice (cat (g d "works") (lit " books scanned"))
+  elif eq tag "layout"
+    save "layout" d
+    chapter ((num (g (g (load "work") "position") "chapter")) as i32)
+  elif eq tag "chapter"
+    frame = create (el "content") "iframe" ""
+    attr frame "sandbox" (lit "")
+    attr frame "title" (lit "Book chapter")
+    prefix = lit "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'\"><style>body{max-width:38em;margin:auto;padding:1em;font:20px/1.6 Georgia,serif;color:#29241b}img{max-width:100%}</style>"
+    attr frame "srcdoc" (cat prefix (g d "html"))
+  elif eq tag "show"
+    if tab "book"
+      book_view d
+    elif tab "works" or tab "search"
+      library_view (heading (lit "Library")) d
+    elif tab "show"
+      show = g d "show"
+      root = heading (g show "title")
+      _ = button root (lit "Unsubscribe") "unsubscribe" show
+      episodes root (g d "episodes")
+    elif tab "latest"
+      episodes (heading (lit "Latest episodes")) (g d "latest")
+    elif tab "upnext"
+      episodes (heading (lit "Up next")) d
+    elif tab "shows"
+      root = heading (lit "Podcasts")
+      _ = form root "Subscribe" "RSS feed URL" "subscribe" 0
+      xs = g d "shows"
+      mut i:i32 = 0
+      while i < size_of xs
+        t = at xs i
+        r = row root (g t "title") (g t "author") (g t "image")
+        _ = button r (lit "Episodes") "show" t
+        i += 1
+      _ = label root "h2" "" (lit "Continue listening")
+      episodes root (g d "in_progress")
+    elif tab "briefing"
+      briefing d
+    else
+      r = heading (if tab "jobs" then lit "Jobs" else lit "Briefings")
+      mut j:i32 = 0
+      while j < size_of d
+        entry = at d j
+        if tab "jobs"
+          _ = row r (g entry "message") (g entry "status") 0
+        else
+          _ = button r (g entry "title") "briefing" entry
+        j += 1
+      if size_of d == 0
+        _ = label r "p" "" (lit "Nothing here yet.")
+
+def briefing d:i32 -> ()
+  r = heading (g d "title")
+  xs = g d "segments"
+  items = list
+  base = cat (cat (lit "/api/podcast/episodes/") (encode (g d "id"))) (lit "/audio/")
+  mut i:i32 = 0
+  while i < size_of xs
+    seg = at xs i
+    _ = label r "h2" "" (g seg "title")
+    lines = g seg "lines"
+    mut j:i32 = 0
+    while j < size_of lines
+      l = at lines j
+      if yes (g l "ready")
+        url = cat (cat (cat base (encode (g seg "key"))) (lit "/")) (intref j)
+        _ = clip_row r items (clip (g l "speaker") (g l "text") 0 (pair "url" url))
+      else
+        _ = label r "p" "" (g l "text")
+      j += 1
+    i += 1
