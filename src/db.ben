@@ -1180,17 +1180,23 @@ pub def add_show_get_id db:sqlite.Db title:String author:String category:String 
     return 0
   _to_i64 r[0][0]
 
-pub def add_episode db:sqlite.Db show_id:i64 title:String published:String dur_secs:i64 summary:String -> ()
+pub def add_episode db:sqlite.Db show_id:i64 title:String published:String dur_secs:i64 summary:String audio_url:String="" -> ()
   if not (sqlite.is_open db) or show_id <= 0
     return ()
-  if _has_table db "show_episodes"
-    ex = sqlite.query db "SELECT id FROM show_episodes WHERE show_id = $show_id AND title = ${sqlite.sql_quote title} LIMIT 1;"
-    if ex.is_empty
-      _ = sqlite.exec db "INSERT INTO show_episodes (show_id, guid, title, notes, published, duration, audio_url) VALUES ($show_id, ${sqlite.sql_quote title}, ${sqlite.sql_quote title}, ${sqlite.sql_quote summary}, ${sqlite.sql_quote published}, $dur_secs, '');"
+  legacy = _has_table db "show_episodes"
+  if not legacy and not (_table_has_col db "episodes" "audio_url")
+    _ = sqlite.exec db "ALTER TABLE episodes ADD COLUMN audio_url TEXT NOT NULL DEFAULT '';"
+  table = if legacy then "show_episodes" else "episodes"
+  quoted = sqlite.sql_quote title
+  ex = sqlite.query db "SELECT id FROM $table WHERE show_id = $show_id AND title = $quoted LIMIT 1;"
+  if not ex.is_empty
+    if not audio_url.is_empty
+      _ = sqlite.exec db "UPDATE $table SET audio_url = ${sqlite.sql_quote audio_url} WHERE id = ${_to_i64 ex[0][0]};"
     return ()
-  ex = sqlite.query db "SELECT id FROM episodes WHERE show_id = $show_id AND title = ${sqlite.sql_quote (_esc title)} LIMIT 1;"
-  if ex.is_empty
-    _ = sqlite.exec db "INSERT INTO episodes (show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary) VALUES ($show_id, ${sqlite.sql_quote (_esc title)}, ${sqlite.sql_quote (_esc published)}, $dur_secs, 0, 0, 0, ${sqlite.sql_quote (_esc summary)});"
+  if legacy
+    _ = sqlite.exec db "INSERT INTO show_episodes (show_id, guid, title, notes, published, duration, audio_url) VALUES ($show_id, $quoted, $quoted, ${sqlite.sql_quote summary}, ${sqlite.sql_quote published}, $dur_secs, ${sqlite.sql_quote audio_url});"
+  else
+    _ = sqlite.exec db "INSERT INTO episodes (show_id, title, published, duration_secs, progress_secs, has_ad_scan, ad_segments, summary, audio_url) VALUES ($show_id, $quoted, ${sqlite.sql_quote published}, $dur_secs, 0, 0, 0, ${sqlite.sql_quote summary}, ${sqlite.sql_quote audio_url});"
 
 pub def save_briefing_segments db:sqlite.Db segs:Array[models.BriefingSegment] -> ()
   if not (sqlite.is_open db)
@@ -1405,6 +1411,10 @@ pub def show_episode_audio_info db:sqlite.Db data_dir:String ep_id:i64 -> (Strin
   mut remote = ""
   if (sqlite.is_open db) and (_has_table db "show_episodes")
     rows = sqlite.query db "SELECT audio_url FROM show_episodes WHERE id = $ep_id LIMIT 1;"
+    if not rows.is_empty
+      remote = rows[0][0].trim
+  elif _table_has_col db "episodes" "audio_url"
+    rows = sqlite.query db "SELECT audio_url FROM episodes WHERE id = $ep_id LIMIT 1;"
     if not rows.is_empty
       remote = rows[0][0].trim
   (local_p, remote)

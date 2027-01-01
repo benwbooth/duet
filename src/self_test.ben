@@ -372,8 +372,12 @@ pub def test_ui_interactive -> i64
     _ = fs.remove_tree dir
     return 1
   rss_src = "/tmp/duet_selftest_feed.xml"
-  _ = fs.write_text rss_src "<rss><channel><title>Real BenLang Show</title><itunes:author>Ben</itunes:author><item><title>Episode One</title><pubDate>Mon, 14 Dec 2026</pubDate><itunes:duration>12:30</itunes:duration><description>Real parsed episode.</description></item></channel></rss>"
+  _ = fs.write_text rss_src "<rss><channel><title>Real BenLang Show</title><itunes:author>Ben</itunes:author><item><title>Episode One</title><enclosure type=\"audio/mpeg\" url=\"https://example.org/episode.mp3?a=1&amp;b=2\"/><pubDate>Mon, 14 Dec 2026</pubDate><itunes:duration>12:30</itunes:duration><description>Real parsed episode.</description></item></channel></rss>"
   rss_msg = library.subscribe_rss_feed app.dbh "file://$rss_src" ""
+  for episode in (db.list_episodes app.dbh)
+    if episode.title == "Episode One"
+      info = db.show_episode_audio_info app.dbh dir episode.id
+      assert_eq info.1 "https://example.org/episode.mp3?a=1&b=2"
   _ = fs.remove_file rss_src
   if not (_assert ((rss_msg.contains "Real BenLang Show") and (rss_msg.contains "1 episodes")) "subscribe_rss_feed failed: $rss_msg")
     _ = fs.remove_tree dir

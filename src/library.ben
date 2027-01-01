@@ -1087,7 +1087,7 @@ pub def subscribe_rss_feed dbh:sqlite.Db feed_url:String proxy_url:String="" -> 
   sid = db.add_show_get_id dbh feed.title feed.author feed.category feed_url
   mut added: i64 = 0
   for ep in feed.episodes
-    db.add_episode dbh sid ep.title ep.published ep.duration_secs ep.summary
+    db.add_episode dbh sid ep.title ep.published ep.duration_secs ep.summary ep.audio_url
     added += 1
   "Subscribed to ${feed.title} ($added episodes)"
 

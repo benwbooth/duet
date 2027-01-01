@@ -112,6 +112,8 @@ test('shared Duet browser views use real sessions input and scrolling',async()=>
     assert.equal(denied,403);
     if(process.env.DUET_MEDIA_WORK_ID){
       await act('nav:podcasts');
+      await scroll.hover();await page.mouse.wheel(0,1200);
+      await page.waitForFunction(()=>Number(document.querySelector("[data-scroll-offset]").dataset.scrollOffset)>0);
       await page.locator('[data-action="ep:play:3"]').last().click();
       await page.waitForFunction(()=>window.duetAcceptanceMedia.currentTime>1&&!window.duetAcceptanceMedia.paused);
       await page.locator('[data-action="ep:play:3"]').last().click();

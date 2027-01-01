@@ -1464,8 +1464,8 @@ pub def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i
   mut drawers: Array[El] = []
   if win_w >= 640 and win_h >= 420
     occupied = _activity_drawers drawers app th win_w win_h
-    ## The last settings fields must scroll above both floating activity cards.
-    if occupied > 0 and app.view == "settings"
+    ## The last controls must scroll above both floating activity cards.
+    if occupied > 0
       scroll_items.push (ui.Box height=occupied)
   mut main_kids: Array[El] = []
   if app.audio_eng.target == "native" and app.view != "reader"

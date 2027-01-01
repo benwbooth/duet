@@ -13,6 +13,7 @@ import process
 import string
 
 pub struct RssEpisode
+  pub audio_url: String
   pub title: String
   pub published: String
   pub duration_secs: i64
@@ -369,6 +370,21 @@ pub def _parse_duration_str raw:String -> i64
   1800
 
 ## Parses a real podcast RSS/Atom feed XML into show metadata + episodes.
+pub def _enclosure_url item:String -> String
+  start = item.index_of "<enclosure"
+  if start < 0
+    return ""
+  tags = item[start:].split ">"
+  tag = tags[0]
+  for quote in ["\"", "'"]
+    marker = "url=$quote"
+    offset = tag.index_of marker
+    if offset >= 0
+      parts = tag[offset + marker.length:].split quote
+      if parts.length > 1
+        return parts[0].trim.replace "&amp;" "&"
+  ""
+
 pub def parse_rss_feed xml:String -> RssFeed
   if xml.trim.is_empty
     return RssFeed { ok: false, title: "", author: "", category: "", episodes: [], err: "empty RSS payload" }
@@ -412,7 +428,7 @@ pub def parse_rss_feed xml:String -> RssFeed
         desc = _xml_tag_value ch "description"
       if desc.length > 220
         desc = "${desc[0:217]}..."
-      eps.push (RssEpisode { title: etitle, published: pub, duration_secs: dur, summary: desc })
+      eps.push (RssEpisode { audio_url: _enclosure_url ch, title: etitle, published: pub, duration_secs: dur, summary: desc })
     idx += 1
   RssFeed { ok: true, title: title, author: author, category: category, episodes: eps, err: "" }
 
