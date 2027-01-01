@@ -5,7 +5,6 @@ import poppler_reader
 import book_port
 import db
 import editions_port
-import ffi
 import fs
 import indexers
 import json
@@ -21,25 +20,12 @@ pub struct ScanReport
   pub audiobooks: i64
   pub scanned_files: i64
 
-pub def _sext32 v:i64 -> i64
-  u = v & 4294967295
-  if u >= 2147483648
-    return u - 4294967296
-  u
-
 pub def _file_uri path:String -> String
   mut abs = path
   if not (abs.starts_with "/")
-    unsafe
-      libc = ffi.dlopen "libc.so.6"
-      fn_rp = ffi.dlsym libc "realpath"
-      fn_cfree = ffi.dlsym libc "free"
-      if fn_rp != 0
-        rp = ffi.call2 fn_rp (ffi.cstr path) 0
-        if rp != 0
-          abs = ffi.read_cstr rp
-          if fn_cfree != 0
-            _ = ffi.call1 fn_cfree rp
+    resolved = fs.realpath path
+    if not resolved.is_empty
+      abs = resolved
   mut enc = abs.replace "%" "%25"
   enc = enc.replace " " "%20"
   enc = enc.replace "#" "%23"
@@ -89,40 +75,34 @@ pub def audio_duration_secs path:String size_bytes:i64 -> i64
     ext = _ext path
     if ext == "wav" or ext == "flac"
       mut hdr_dur: i64 = 0
-      unsafe
-        libc = ffi.dlopen "libc.so.6"
-        fn_fopen = ffi.dlsym libc "fopen"
-        fn_fread = ffi.dlsym libc "fread"
-        fn_fclose = ffi.dlsym libc "fclose"
-        if fn_fopen != 0 and fn_fread != 0 and fn_fclose != 0
-          fp = ffi.call2 fn_fopen (ffi.cstr path) (ffi.cstr "rb")
-          if fp != 0
-            buf = ffi.alloc 64
-            if buf != 0
-              n = ffi.call4 fn_fread buf 1 44 fp
-              if ext == "wav" and n >= 44
-                b0 = ffi.read_u8 buf 0
-                b1 = ffi.read_u8 buf 1
-                b2 = ffi.read_u8 buf 2
-                b3 = ffi.read_u8 buf 3
-                if b0 == 82 and b1 == 73 and b2 == 70 and b3 == 70
-                  byte_rate = (ffi.read_u8 buf 28) + ((ffi.read_u8 buf 29) * 256) + ((ffi.read_u8 buf 30) * 65536) + ((ffi.read_u8 buf 31) * 16777216)
-                  data_sz = size_bytes - 44
-                  if byte_rate > 0 and data_sz > 0
-                    hdr_dur = data_sz / byte_rate
-              elif ext == "flac" and n >= 26
-                b0 = ffi.read_u8 buf 0
-                b1 = ffi.read_u8 buf 1
-                b2 = ffi.read_u8 buf 2
-                b3 = ffi.read_u8 buf 3
-                if b0 == 102 and b1 == 76 and b2 == 97 and b3 == 67
-                  sr = ((ffi.read_u8 buf 18) * 4096) + ((ffi.read_u8 buf 19) * 16) + ((ffi.read_u8 buf 20) / 16)
-                  ts_hi = (ffi.read_u8 buf 21) & 15
-                  ts = (ts_hi * 4294967296) + ((ffi.read_u8 buf 22) * 16777216) + ((ffi.read_u8 buf 23) * 65536) + ((ffi.read_u8 buf 24) * 256) + (ffi.read_u8 buf 25)
-                  if sr > 0 and ts > 0
-                    hdr_dur = ts / sr
-              ffi.free buf
-            _ = ffi.call1 fn_fclose fp
+      if let Ok(opened) = fs.open path
+        mut file = opened
+        mut buf: Array[u8] = []
+        while buf.length < 44
+          buf.push (0 as u8)
+        n = (file.read buf) ?? 0
+        file.close
+        if ext == "wav" and n >= 44
+          b0 = buf[0]
+          b1 = buf[1]
+          b2 = buf[2]
+          b3 = buf[3]
+          if b0 == 82 and b1 == 73 and b2 == 70 and b3 == 70
+            byte_rate = (buf[28] as i64) + ((buf[29] as i64) * 256) + ((buf[30] as i64) * 65536) + ((buf[31] as i64) * 16777216)
+            data_sz = size_bytes - 44
+            if byte_rate > 0 and data_sz > 0
+              hdr_dur = data_sz / byte_rate
+        elif ext == "flac" and n >= 26
+          b0 = buf[0]
+          b1 = buf[1]
+          b2 = buf[2]
+          b3 = buf[3]
+          if b0 == 102 and b1 == 76 and b2 == 97 and b3 == 67
+            sr = ((buf[18] as i64) * 4096) + ((buf[19] as i64) * 16) + ((buf[20] as i64) / 16)
+            ts_hi = (buf[21] as i64) & 15
+            ts = (ts_hi * 4294967296) + ((buf[22] as i64) * 16777216) + ((buf[23] as i64) * 65536) + ((buf[24] as i64) * 256) + (buf[25] as i64)
+            if sr > 0 and ts > 0
+              hdr_dur = ts / sr
       if hdr_dur > 0
         return hdr_dur
   ## Derive duration from real byte size (~16 KB/s for 128kbps audio)
