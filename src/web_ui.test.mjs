@@ -111,6 +111,11 @@ test('shared Duet browser views use real sessions input and scrolling',async()=>
     });
     assert.equal(denied,403);
     if(process.env.DUET_MEDIA_WORK_ID){
+      await act('nav:podcasts');
+      await page.locator('[data-action="ep:play:3"]').last().click();
+      await page.waitForFunction(()=>window.duetAcceptanceMedia.currentTime>1&&!window.duetAcceptanceMedia.paused);
+      await page.locator('[data-action="ep:play:3"]').last().click();
+      await page.waitForFunction(()=>window.duetAcceptanceMedia.paused);
       await act('nav:library');
       const work=process.env.DUET_MEDIA_WORK_ID;
       await page.locator('[data-action="focus:lib_search"] input').fill('Browser playback diagnostic');

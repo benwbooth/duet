@@ -992,7 +992,7 @@ pub def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64
   height = if compact then 50 else 50 + entries.length * 68
   mut rows: Array[El] = [
     ui.Row spacing=6 height=30 children=[
-      ui.Icon name="configure" width=16 height=16 fg=th.accent action="nav:jobs",
+      ui.Label text="↻" width=16 height=18 size=15 fg=th.accent action="nav:jobs",
       ui.Label text=title size=13 bold=true fg=th.fg height=22 flex=1 action="nav:jobs",
       ui.Button text=(if compact then "▴" else "▾") height=24 width=24 pad=0 radius=12 size=14 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action=fold,
       ui.Button text="×" height=24 width=24 pad=0 radius=12 size=15 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action=close
@@ -1906,6 +1906,8 @@ pub def dispatch inout app:DuetApp act:String -> ()
     _save_reader_pos app
     if app.audio_playing
       _ = media_port.seek app.audio_eng app.audio_secs
+  elif act == "player:toggle" and app.view == "podcasts"
+    dispatch app "ep:play:${app.active_ep_id}"
   elif act == "player:toggle"
     app.audio_playing = not app.audio_playing
     _sync_audio_engine app
@@ -2046,7 +2048,7 @@ pub def dispatch inout app:DuetApp act:String -> ()
       for ep in app.episodes
         if ep.id == eid
           app.active_ep_id = eid
-          app.audio_secs = if ep.progress_secs >= ep.duration_secs then 0 else ep.progress_secs
+          app.audio_secs = if ep.duration_secs > 0 and ep.progress_secs >= ep.duration_secs then 0 else ep.progress_secs
           info = db.show_episode_audio_info app.dbh app.data_dir eid
           if fs.path_exists info.0
             app.audio_playing = media_port.play_file app.audio_eng info.0 app.audio_secs app.audio_rate_x100

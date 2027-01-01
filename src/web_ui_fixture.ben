@@ -16,6 +16,8 @@ def main -> ()
   assert (fs.write_bytes path bytes).is_ok
   _ = fs.symlink path "$directory/diagnostic-link.wav"
   work = db.upsert_work_and_asset handle "Browser playback diagnostic" "Duet acceptance fixture" 2027 "Twelve seconds of silent PCM for media timeline verification." "audiobook" "WAV" "$directory/diagnostic-link.wav" bytes.length 12 "test"
+  _ = fs.mkdir_p "$directory/shows/episodes/3"
+  assert (fs.write_bytes "$directory/shows/episodes/3/audio.mp3" bytes).is_ok
   handle.sqlite.close
   print directory
   print work
