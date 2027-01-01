@@ -1004,7 +1004,7 @@ pub def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64
   ])
   bottom - height - 10
 
-pub def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:i64 win_h:i64 -> ()
+pub def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:i64 win_h:i64 -> i64
   mut bottom = win_h - 18
   if app.view == "reader"
     bottom -= 110
@@ -1041,7 +1041,8 @@ pub def _activity_drawers inout layers:Array[El] app:DuetApp th:DuetTheme win_w:
           ui.Label text="${job.progress_pct}%   ${job.message}" size=11 fg=th.fg_muted height=18 action="nav:jobs",
           _progress job.progress_pct 5 th
         ])
-    _ = _activity_panel layers th (win_w - 18) bottom "Working on $count" app.jobs_compact "drawer:fold_jobs" "drawer:jobs" running
+    bottom = _activity_panel layers th (win_w - 18) bottom "Working on $count" app.jobs_compact "drawer:fold_jobs" "drawer:jobs" running
+  win_h - 18 - bottom
 
 pub def _jobs_view app:DuetApp th:DuetTheme -> Array[El]
   mut items: Array[El] = []
@@ -1458,6 +1459,12 @@ pub def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i
     if app.audio_eng.target == "native" then _chrome_buttons th else ui.Box width=0 height=0
   ]
 
+  mut drawers: Array[El] = []
+  if win_w >= 640 and win_h >= 420
+    occupied = _activity_drawers drawers app th win_w win_h
+    ## The last settings fields must scroll above both floating activity cards.
+    if occupied > 0 and app.view == "settings"
+      scroll_items.push (ui.Box height=occupied)
   mut main_kids: Array[El] = []
   if app.audio_eng.target == "native" and app.view != "reader"
     main_kids.push topbar
@@ -1484,8 +1491,8 @@ pub def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i
     layers.push (ui.Box pos_x=4 pos_y=4 width=28 height=28 children=[
       ui.Button text="›" height=28 width=28 pad=0 radius=14 size=18 has_bg=true bg=th.card_bg has_fg=true fg=th.fg action="sidebar:toggle"
     ])
-  if win_w >= 640 and win_h >= 420
-    _activity_drawers layers app th win_w win_h
+  for drawer in drawers
+    layers.push drawer
   mut root_kids: Array[El] = [ui.Box width=win_w height=win_h children=layers]
   for ov in (_popup_overlay app win_w th)
     root_kids.push ov

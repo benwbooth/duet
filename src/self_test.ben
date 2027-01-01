@@ -19,6 +19,7 @@ import ui_app
 import ui_shared_tests
 import web_ui_tests
 import media_port
+import test_audio
 import web_bundle
 
 pub def _assert cond:bool msg:String -> bool
@@ -319,7 +320,19 @@ pub def test_ui_interactive -> i64
   if not (_assert (app.reader_sentence == 3 and app.selected_work.position.fraction_pct > 0) "jump:3 failed to update progress")
     _ = fs.remove_tree dir
     return 1
+  app.audio_eng = media_port.browser
+  original = "$dir/original.wav"
+  generated = "$dir/cast.wav"
+  clip = test_audio.wav
+  assert (fs.write_bytes original clip).is_ok
+  assert (fs.write_bytes generated clip).is_ok
+  for origin in ["generated", "scan"]
+    file = if origin == "generated" then generated else original
+    app.selected_work.assets.push (models.Asset { id: 42, work_id: 1, kind: "audiobook", format: "wav", path: file, size_bytes: clip.length, duration_secs: 12, origin: origin, tracks: [] })
+  assert_eq (ui_app._audio_path_for_work app.selected_work "listen-cast") generated
+  assert_eq (ui_app._audio_path_for_work app.selected_work "read-audiobook") original
   ui_app.dispatch app "player:toggle"
+  assert_eq app.audio_eng.source original
   prev_sec = app.audio_secs
   _ = ui_app.tick_playback app 1000
   if not (_assert (app.audio_secs > prev_sec) "tick_playback did not advance reader audio_secs")

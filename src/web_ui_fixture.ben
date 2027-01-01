@@ -4,38 +4,14 @@ import fs
 import libc
 import sqlite
 
-pub def le inout bytes:Array[u8] value:i64 width:i64 -> ()
-  mut i = 0
-  while i < width
-    bytes.push (((value >> (i * 8)) & 255) as u8)
-    i += 1
+import test_audio
 
 def main -> ()
   directory = "/tmp/duet-media-fixture-${libc.getpid}"
   assert (not (Path directory).exists)
   handle = db.open_db directory
   db.seed_starter_library handle
-  mut bytes: Array[u8] = []
-  for byte in "RIFF".bytes
-    bytes.push byte
-  le bytes (36 + 16000 * 2 * 12) 4
-  for byte in "WAVEfmt ".bytes
-    bytes.push byte
-  le bytes 16 4
-  le bytes 1 2
-  le bytes 1 2
-  le bytes 16000 4
-  le bytes 32000 4
-  le bytes 2 2
-  le bytes 16 2
-  for byte in "data".bytes
-    bytes.push byte
-  le bytes (16000 * 2 * 12) 4
-  ## Silence is intentional: exercise a real decoded media timeline quietly.
-  mut sample = 0
-  while sample < 16000 * 12
-    le bytes 0 2
-    sample += 1
+  bytes = test_audio.wav
   path = "$directory/diagnostic.wav"
   assert (fs.write_bytes path bytes).is_ok
   _ = fs.symlink path "$directory/diagnostic-link.wav"
