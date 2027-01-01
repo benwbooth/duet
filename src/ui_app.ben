@@ -1508,6 +1508,24 @@ def _sync_audio_engine inout app:DuetApp -> ()
     if not ap.is_empty
       _ = media_port.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
 
+def reader_audio_position inout app:DuetApp position:i64 ended:bool -> ()
+  app.audio_secs = position
+  if ended
+    chs = library.chapter_titles_for app.selected_work
+    if app.settings.reader_follow_audio and (app.reader_chapter + 1 < chs.length)
+      app.reader_chapter += 1
+      app.reader_page = -1
+      app.reader_sentence = 0
+      app.audio_secs = 0
+      _sync_audio_engine app
+    else
+      app.audio_playing = false
+      media_port.stop app.audio_eng
+  if app.settings.reader_follow_audio and app.audio_playing
+    app.reader_page = -1
+    app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
+  _save_reader_pos app
+
 def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   if not app.audio_playing
     return false
@@ -1518,23 +1536,9 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   delta_s = app.audio_tick_accum / 1000
   app.audio_tick_accum = app.audio_tick_accum % 1000
   if app.view == "reader"
+    position = app.audio_secs + delta_s
     total_sec = _reader_total_secs app
-    app.audio_secs += delta_s
-    if app.audio_secs >= total_sec
-      chs = library.chapter_titles_for app.selected_work
-      if app.settings.reader_follow_audio and (app.reader_chapter + 1 < chs.length)
-        app.reader_chapter += 1
-        app.reader_page = -1
-        app.reader_sentence = 0
-        app.audio_secs = 0
-      else
-        app.audio_secs = total_sec
-        app.audio_playing = false
-        media_port.stop app.audio_eng
-    if app.settings.reader_follow_audio and app.audio_playing
-      app.reader_page = -1
-      app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
-    _save_reader_pos app
+    reader_audio_position app (if position >= total_sec then total_sec else position) (position >= total_sec)
     return true
   elif app.view == "briefing"
     mut total_b: i64 = 0

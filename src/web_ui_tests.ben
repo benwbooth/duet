@@ -5,6 +5,7 @@ import json
 import libc
 import indexers
 import media_port
+import models
 import sqlite
 import web_ui
 
@@ -75,9 +76,22 @@ def test_input -> ()
   value = session.app.lib_search
   forged = json.from_entries [("kind", "input".json.from_str), ("id", scroll.json.from_i64), ("action", "focus:lib_search".json.from_str), ("text", "forged".json.from_str)]
   wrong = web_ui.event session forged
+  session.app.view = "reader"
+  session.app.audio_playing = true
+  session.app.settings.reader_follow_audio = true
+  session.app.reader_page = 3
+  session.app.reader_chapter = 0
+  session.app.selected_work.sync_spans = [models.SyncSpan { chapter: 0, sentence: 2, track: 0, start_sec: 5, end_sec: 12 }]
+  progress = json.from_entries [("kind", "media".json.from_str), ("revision", session.app.audio_eng.revision.json.from_i64), ("position", 6.json.from_i64), ("ended", false.json.from_bool)]
+  accepted = web_ui.event session progress
+  sentence = session.app.reader_sentence
+  page = session.app.reader_page
   session.app.audio_eng.media_port.stop
   session.app.dbh.sqlite.close
   _ = fs.remove_tree directory
+  assert accepted
+  assert_eq sentence 2
+  assert_eq page -1
   assert moved
   assert_eq fraction 0.75
   assert edited

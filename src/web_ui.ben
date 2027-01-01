@@ -152,6 +152,10 @@ def event inout session:Session data:json.Json -> bool
     position = (data.get "position").to_i64
     if position < 0 or position > 604800
       return false
+    if session.app.view == "reader"
+      session.app.audio_eng.position = position
+      session.app.ui_app.reader_audio_position position (data.get "ended").to_bool
+      return true
     session.app.audio_secs = position
     session.app.audio_eng.position = position
     if (data.get "ended").to_bool
