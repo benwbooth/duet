@@ -22,6 +22,7 @@ from ui_theme import DuetTheme
 pub struct DuetApp
   pub voices: voice_service.Controls
   pub confirm_voice_install: bool
+  pub data_dir: String
   pub dbh: sqlite.Db
   pub resources: ui_assets.Resources
   pub settings: models.DuetSettings
@@ -91,6 +92,7 @@ pub def app_new data_dir:String -> DuetApp
   DuetApp {
     voices: voice_service.load data_dir,
     confirm_voice_install: false,
+    data_dir: data_dir,
     dbh: dbh,
     resources: (ui_assets.prepare data_dir).unwrap,
     settings: settings,
@@ -990,7 +992,7 @@ pub def _activity_panel inout layers:Array[El] th:DuetTheme right:i64 bottom:i64
   height = if compact then 50 else 50 + entries.length * 68
   mut rows: Array[El] = [
     ui.Row spacing=6 height=30 children=[
-      ui.Icon name="refresh" width=16 height=16 fg=th.accent action="nav:jobs",
+      ui.Icon name="configure" width=16 height=16 fg=th.accent action="nav:jobs",
       ui.Label text=title size=13 bold=true fg=th.fg height=22 flex=1 action="nav:jobs",
       ui.Button text=(if compact then "▴" else "▾") height=24 width=24 pad=0 radius=12 size=14 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action=fold,
       ui.Button text="×" height=24 width=24 pad=0 radius=12 size=15 has_bg=true bg=th.surface_2 has_fg=true fg=th.fg action=close
@@ -1760,7 +1762,7 @@ pub def dispatch inout app:DuetApp act:String -> ()
     app.toast_msg = "Setup complete"
   elif act.starts_with "nav:"
     next_view = act[4:]
-    if app.view == "reader" and next_view != "reader" and app.audio_playing
+    if app.view != next_view and app.audio_playing
       app.audio_playing = false
       media_port.stop app.audio_eng
     app.view = next_view
@@ -2037,11 +2039,22 @@ pub def dispatch inout app:DuetApp act:String -> ()
     app.toast_msg = "VPN: ${indexers.vpn_status_json app.settings.vpn_enabled app.settings.proxy_url}"
   elif act.starts_with "ep:play:"
     eid = string.parse_i64 act[8:] 0
-    if app.active_ep_id == eid
-      app.audio_playing = not app.audio_playing
-    else
-      app.active_ep_id = eid
-      app.audio_playing = true
+    pause = app.active_ep_id == eid and app.audio_playing
+    media_port.stop app.audio_eng
+    app.audio_playing = false
+    if not pause
+      for ep in app.episodes
+        if ep.id == eid
+          app.active_ep_id = eid
+          app.audio_secs = if ep.progress_secs >= ep.duration_secs then 0 else ep.progress_secs
+          info = db.show_episode_audio_info app.dbh app.data_dir eid
+          if fs.path_exists info.0
+            app.audio_playing = media_port.play_file app.audio_eng info.0 app.audio_secs app.audio_rate_x100
+          elif app.audio_eng.target == "browser" and ((info.1.starts_with "https://") or (info.1.starts_with "http://"))
+            app.audio_playing = media_port.play_file app.audio_eng info.1 app.audio_secs app.audio_rate_x100
+          if not app.audio_playing
+            app.toast_msg = "Episode audio is unavailable. Check the feed or download the episode."
+          break
   elif act.starts_with "briefing:"
     seg_idx = string.parse_i64 act[9:] 0
     app.active_briefing_seg = seg_idx

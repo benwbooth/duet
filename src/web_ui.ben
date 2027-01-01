@@ -1,3 +1,4 @@
+import db
 ## Request-owned browser sessions over the canonical native Duet view tree.
 ## Native window/audio effects are never dispatched by this host.
 import crypto
@@ -141,7 +142,9 @@ pub def scene inout session:Session -> Result[json.Json, String]
   media.set "position" output.position.json.from_i64
   media.set "rate" output.speed.json.from_i64
   media.set "revision" output.revision.json.from_i64
-  if not output.source.is_empty and (Path output.source).exists
+  if (output.source.starts_with "https://") or (output.source.starts_with "http://")
+    media.set "source" output.source.json.from_str
+  elif not output.source.is_empty and (Path output.source).exists
     resource = register_resource session output.source
     media.set "source" ("/benui/r/${session.resource_key}/$resource".json.from_str)
   else
@@ -203,7 +206,14 @@ pub def event inout session:Session data:json.Json -> bool
     if (data.get "ended").to_bool
       session.app.audio_playing = false
       session.app.audio_eng.media_port.stop
-    session.app.ui_app._save_reader_pos
+    if session.app.view == "podcasts"
+      for i in 0..session.app.episodes.length
+        mut ep = session.app.episodes[i]
+        if ep.id == session.app.active_ep_id
+          ep.progress_secs = position
+          session.app.episodes.set i ep
+          db.update_episode_progress session.app.dbh ep.id position
+          break
     return true
   if kind == "key"
     key = (data.get "key").to_str

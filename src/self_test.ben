@@ -392,8 +392,12 @@ pub def test_ui_interactive -> i64
     return 1
   ui_app.dispatch app "show:filter:1"
   _ = ui_app.render app 880 600 0
+  _ = fs.mkdir_p "$dir/shows/episodes/1"
+  assert (fs.write_bytes "$dir/shows/episodes/1/audio.mp3" clip).is_ok
+  app.audio_playing = false
   ui_app.dispatch app "ep:play:1"
-  app.audio_playing = true
+  assert app.audio_eng.playing
+  assert_eq app.audio_eng.source "$dir/shows/episodes/1/audio.mp3"
   ep_prev = app.episodes[0].progress_secs
   _ = ui_app.tick_playback app 1000
   if not (_assert (app.episodes[0].progress_secs > ep_prev) "podcast tick_playback failed")
