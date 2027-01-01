@@ -2,7 +2,7 @@ import ffi
 
 ## The entire API must be available, including the two ownership functions.
 struct Poppler
-  handle: i64
+  lib: ffi.Lib
   from_file: i64
   page_count: i64
   get_page: i64
@@ -12,19 +12,19 @@ struct Poppler
 
 def load_api soname:String -> Option[Poppler]
   unsafe
-    h = ffi.dlopen soname
-    if h == 0
+    lib = ffi.open soname
+    if not lib.is_loaded
       return None
     api = Poppler
-      handle: h
-      from_file: ffi.dlsym h "poppler_document_new_from_file"
-      page_count: ffi.dlsym h "poppler_document_get_n_pages"
-      get_page: ffi.dlsym h "poppler_document_get_page"
-      get_text: ffi.dlsym h "poppler_page_get_text"
-      unref: ffi.dlsym h "g_object_unref"
-      release: ffi.dlsym h "g_free"
+      lib: lib
+      from_file: lib.sym "poppler_document_new_from_file"
+      page_count: lib.sym "poppler_document_get_n_pages"
+      get_page: lib.sym "poppler_document_get_page"
+      get_text: lib.sym "poppler_page_get_text"
+      unref: lib.sym "g_object_unref"
+      release: lib.sym "g_free"
     if api.from_file == 0 or api.page_count == 0 or api.get_page == 0 or api.get_text == 0 or api.unref == 0 or api.release == 0
-      ffi.dlclose h
+      lib.close
       return None
     Some api
 
@@ -66,6 +66,6 @@ pub def read_document uri:String -> String
     if let Some(api) = load_api name
       result = api.read_uri uri
       unsafe
-        ffi.dlclose api.handle
+        api.lib.close
       return result
   ""
