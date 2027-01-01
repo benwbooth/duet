@@ -1,0 +1,410 @@
+## Request-owned browser sessions over the canonical native Duet view tree.
+## Native window/audio effects are never dispatched by this host.
+import crypto
+import fs
+import json
+import media_port
+import net
+import libc
+import sqlite
+import string
+import ui
+import ui_app
+import ui_web_runtime
+import ui_web_scene
+import url
+
+struct Session
+  token: String
+  resource_key: String
+  app: ui_app.DuetApp
+  tree: ui.UiTree
+  resources: Array[String]
+  width: i64
+  height: i64
+  scroll: f64
+  touched: i64
+
+struct Host
+  sessions: Array[Session]
+
+def new -> Host
+  Host sessions=[]
+
+def response status:i64 mime:String body:String cookie:String="" resource_key:String="" -> String
+  reason = if status == 200 then "OK" else if status == 400 then "Bad Request" else if status == 403 then "Forbidden" else if status == 404 then "Not Found" else if status == 503 then "Service Unavailable" else "Internal Server Error"
+  set_cookie = if cookie.is_empty then "" else "Set-Cookie: duet_ui=$cookie; Path=/benui/r/$resource_key/; HttpOnly; SameSite=Strict\r\n"
+  "HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\nContent-Length: ${body.length}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n${set_cookie}Connection: close\r\n\r\n$body"
+
+def error status:i64 message:String -> String
+  response status "application/json" (json.from_entries [("error", message.json.from_str)]).json.stringify
+
+def cookie_token cookies:String -> String
+  for part in (cookies.split ";")
+    value = part.trim
+    if value.starts_with "duet_ui="
+      return value[8:]
+  ""
+
+def expire inout host:Host -> ()
+  now = time_unix_secs
+  mut keep: Array[Session] = []
+  for session in host.sessions
+    if now - session.touched > 1800
+      mut app = session.app
+      app.audio_eng.media_port.stop
+      app.dbh.sqlite.close
+    else
+      keep.push session
+  host.sessions = keep
+
+def session_index host:Host token:String -> i64
+  if token.length != 64
+    return -1
+  mut i = 0
+  while i < host.sessions.length
+    if host.sessions[i].token == token
+      return i
+    i += 1
+  -1
+
+def register_resource inout session:Session source:String -> i64
+  mut i = 0
+  while i < session.resources.length
+    if session.resources[i] == source
+      return i
+    i += 1
+  session.resources.push source
+  session.resources.length - 1
+
+def scene inout session:Session -> Result[json.Json, String]
+  session.tree = session.app.ui_app.render session.width session.height (trunc_i64 session.scroll)
+  ## Only image paths actually supplied by the canonical tree become resources.
+  mut portable = session.tree
+  mut i = 0
+  while i < portable.nodes.length
+    if portable.nodes[i].kind == "image"
+      source = portable.nodes[i].text
+      if (Path source).exists
+        resource = register_resource session source
+        portable.nodes[i].text = "/benui/r/${session.resource_key}/$resource"
+    i += 1
+  exported = portable.ui_web_scene.export
+  if exported.is_err
+    return Err exported.unwrap_err
+  mut media = json.empty_obj
+  output = session.app.audio_eng
+  media.set "playing" output.playing.json.from_bool
+  media.set "position" output.position.json.from_i64
+  media.set "rate" output.speed.json.from_i64
+  media.set "revision" output.revision.json.from_i64
+  if not output.source.is_empty and (Path output.source).exists
+    resource = register_resource session output.source
+    media.set "source" ("/benui/r/${session.resource_key}/$resource".json.from_str)
+  else
+    media.set "source" "".json.from_str
+  Ok (json.from_entries [("scene", exported.unwrap), ("media", media), ("session", session.token.json.from_str)])
+
+def scene_response inout session:Session cookie:String="" -> String
+  session.touched = time_unix_secs
+  data = scene session
+  if data.is_err
+    return error 500 "The shared UI could not be exported."
+  response 200 "application/json" data.unwrap.json.stringify cookie session.resource_key
+
+def valid_action session:Session id:i64 action:String -> bool
+  if action.is_empty or (action.starts_with "window:")
+    return false
+  for node in session.tree.nodes
+    if node.id == id and node.enabled and node.visible and node.rect.w > 0 and node.rect.h > 0
+      return action == node.action or action == node.double_action or action == node.right_action
+  false
+
+def set_input inout app:ui_app.DuetApp action:String text:String -> bool
+  if text.length > 16384
+    return false
+  if action.starts_with "focus:"
+    app.focus_field = action[6:]
+  match action
+    "focus:lib_search" => app.lib_search = text
+    "focus:discover_query" => app.discover_query = text
+    "focus:new_folder" => app.new_folder_text = text
+    "focus:new_feed" => app.new_feed_text = text
+    "focus:ask_text" => app.ask_text = text
+    "focus:edit_title" => app.edit_title_text = text
+    "focus:edit_author" => app.edit_author_text = text
+    "focus:chat_endpoint" => app.settings.chat_endpoint = text
+    "focus:chat_model" => app.settings.chat_model = text
+    "focus:tts_endpoint" => app.settings.tts_endpoint = text
+    "focus:qbit_url" => app.settings.qbit_url = text
+    "focus:proxy_url" => app.settings.proxy_url = text
+    _ => return false
+  true
+
+def event inout session:Session data:json.Json -> bool
+  kind = (data.get "kind").to_str
+  if kind == "media"
+    if (data.get "revision").to_i64 != session.app.audio_eng.revision
+      return false
+    position = (data.get "position").to_i64
+    if position < 0 or position > 604800
+      return false
+    session.app.audio_secs = position
+    session.app.audio_eng.position = position
+    if (data.get "ended").to_bool
+      session.app.audio_playing = false
+      session.app.audio_eng.media_port.stop
+    session.app.ui_app._save_reader_pos
+    return true
+  if kind == "key"
+    key = (data.get "key").to_str
+    mut code = 0
+    match key
+      "Escape" => code = 1
+      "Enter" => code = 28
+      "ArrowUp" => code = 103
+      "ArrowDown" => code = 108
+      "PageUp" => code = 104
+      "PageDown" => code = 109
+      "ArrowLeft" => code = 105
+      "ArrowRight" => code = 106
+      " " => code = 57
+      _ => ()
+    if code == 0 and not (["1", "2", "3", "4", "5", "6", "7", "[", "]", "+", "=", "-", "d", "c", "a", "/"].contains key)
+      return false
+    mut scroll = trunc_i64 session.scroll
+    session.app.ui_app.handle_key scroll code (if code == 0 then key else "")
+    session.scroll = scroll as f64
+    return true
+  if kind == "resize"
+    width = (data.get "width").to_i64
+    height = (data.get "height").to_i64
+    if width < 320 or width > 8192 or height < 240 or height > 8192
+      return false
+    session.width = width
+    session.height = height
+    return true
+  id = (data.get "id").to_i64
+  action = (data.get "action").to_str
+  if kind == "action"
+    if not (valid_action session id action)
+      return false
+    previous = session.app.view
+    session.app.ui_app.dispatch action
+    if previous != session.app.view
+      session.scroll = 0.0
+    return true
+  elif kind == "input"
+    for node in session.tree.nodes
+      if node.id == id and node.enabled and node.visible and (node.kind == "textfield" or node.kind == "textarea") and node.action == action
+        return set_input session.app action ((data.get "text").to_str)
+    return false
+  elif kind == "scroll"
+    for node in session.tree.nodes
+      if node.id == id and node.kind == "scroll"
+        delta = (data.get "y").to_f64
+        mode = (data.get "mode").to_i64
+        pixels = delta * (if mode == 1 then 32.0 else if mode == 2 then node.rect.h as f64 else 1.0)
+        if pixels > 10000.0 or pixels < -10000.0
+          return false
+        top = if node.pad_top >= 0 then node.pad_top else node.padding
+        bottom = if node.pad_bottom >= 0 then node.pad_bottom else node.padding
+        mut maximum = node.align - node.rect.h + top + bottom
+        if maximum < 0
+          maximum = 0
+        session.scroll += pixels
+        if session.scroll < 0.0
+          session.scroll = 0.0
+        if session.scroll > maximum as f64
+          session.scroll = maximum as f64
+        return true
+  false
+
+def handle inout host:Host method:String path:String body:String cookies:String origin:String authority:String request_marker:String data_dir:String session_token:String="" -> String
+  if path == "/" or (["/settings", "/discover", "/shows", "/podcasts", "/podcast", "/briefing", "/jobs", "/setup"].contains path) or (path.starts_with "/read/") or (path.starts_with "/book/") or (path.starts_with "/work/")
+    return response 200 "text/html; charset=utf-8" @embed_str("web_ui.html")
+  if path == "/benui/client.mjs"
+    return response 200 "application/javascript" @embed_str("web_ui.mjs")
+  if path.starts_with "/benui/icon/"
+    name = url.percent_decode path[12:]
+    if let Some(icon) = name.ui_web_runtime.icon_asset
+      return response 200 "image/svg+xml" icon
+    return error 404 "Icon not found."
+  if path.starts_with "/benui/runtime/"
+    name = path[15:]
+    if let Some(asset) = name.ui_web_runtime.asset
+      return response 200 name.ui_web_runtime.mime asset
+    return error 404 "Resource not found."
+  if not (path.starts_with "/benui/")
+    return ""
+  expire host
+  if method == "POST"
+    if request_marker != "1" or (not origin.is_empty and origin != "http://$authority" and origin != "https://$authority")
+      return error 403 "This request must originate from Duet."
+  if path == "/benui/session" and method == "POST"
+    if host.sessions.length >= 16
+      return error 503 "Close an inactive Duet browser session and retry."
+    random = crypto.random_bytes 32
+    if random.is_err
+      return error 503 "A browser session could not be created."
+    token = crypto.hex_encode random.unwrap
+    public_random = crypto.random_bytes 16
+    if public_random.is_err
+      return error 503 "A browser resource session could not be created."
+    resource_key = crypto.hex_encode public_random.unwrap
+    mut app = ui_app.app_new data_dir
+    app.audio_eng = media_port.browser
+    initial = json.parse body
+    route = (initial.get "route").to_str
+    if route.starts_with "/read/" or route.starts_with "/work/" or route.starts_with "/book/"
+      pieces = route.split "/"
+      if pieces.length == 3
+        id = string.parse_i64 pieces[2] -1
+        for work in app.works
+          if work.id == id
+            action = if route.starts_with "/read/" then "read:$id" else "work:$id"
+            app.ui_app.dispatch action
+    else
+      view = if route == "/shows" then "podcasts" else if route == "/podcast" then "briefing" else if route.starts_with "/" then route[1:] else route
+      if ["library", "reader", "discover", "podcasts", "briefing", "jobs", "settings", "setup"].contains view
+        app.ui_app.dispatch "nav:$view"
+    mut session = Session token=token resource_key=resource_key app=app tree=(ui.ui_tree_new ui.hearth_light) resources=[] width=1160 height=760 scroll=0.0 touched=time_unix_secs
+    result = scene_response session token
+    host.sessions.push session
+    return result
+  index = session_index host (if session_token.is_empty then cookie_token cookies else session_token)
+  if index < 0
+    return error 403 "Open a Duet browser session first."
+  mut session = host.sessions[index]
+  if path == "/benui/close" and method == "POST"
+    session.app.audio_eng.media_port.stop
+    session.app.dbh.sqlite.close
+    mut keep: Array[Session] = []
+    for other in host.sessions
+      if other.token != session.token
+        keep.push other
+    host.sessions = keep
+    return response 200 "application/json" "{}"
+  if path == "/benui/event" and method == "POST"
+    if body.length > 32768
+      return error 400 "The UI request is too large."
+    parsed = json.try_parse body
+    if parsed.is_err
+      return error 400 "Invalid UI request."
+    if not (event session parsed.unwrap)
+      return error 400 "This control is not available in the current view."
+    result = scene_response session
+    host.sessions.set index session
+    return result
+  error 404 "Resource not found."
+
+def resource_path host:Host path:String cookies:String -> String
+  if not (path.starts_with "/benui/r/")
+    return ""
+  index = session_index host (cookie_token cookies)
+  if index < 0
+    return ""
+  parts = path[9:].split "/"
+  if parts.length != 2
+    return ""
+  resource = string.parse_i64 parts[1] -1
+  session = host.sessions[index]
+  if parts[0] != session.resource_key
+    return ""
+  if resource < 0 or resource >= session.resources.length
+    return ""
+  session.resources[resource]
+
+def request_header raw:String name:String -> String
+  head = (raw.split "\r\n\r\n")[0]
+  for line in (head.split "\r\n")
+    colon = line.index_of ":"
+    if colon > 0 and (line[0:colon].trim.to_lower) == name
+      return line[colon + 1:].trim
+  ""
+
+def read_request fd:i64 -> String
+  mut raw = net.net_read fd 65536
+  sep = raw.index_of "\r\n\r\n"
+  if sep < 0
+    return raw
+  length = string.parse_i64 (request_header raw "content-length") 0
+  if length < 0 or length > 32768
+    return ""
+  while raw.length - sep - 4 < length
+    chunk = net.net_read fd 32768
+    if chunk.is_empty
+      break
+    raw += chunk
+  raw
+
+def stream fd:i64 source:String range:String -> bool
+  opened = fs.open source
+  if opened.is_err
+    return false
+  mut file = opened.unwrap
+  metadata = file.metadata
+  if metadata.is_err
+    file.close
+    return false
+  size = metadata.unwrap.size_bytes
+  mut start = 0
+  mut end = size - 1
+  mut partial = false
+  if range.starts_with "bytes="
+    spec = range[6:]
+    dash = spec.index_of "-"
+    if dash >= 0
+      start = string.parse_i64 spec[0:dash] 0
+      end = string.parse_i64 spec[dash + 1:] (size - 1)
+      if start >= 0 and start <= end and end < size
+        partial = true
+      else
+        file.close
+        _ = net.net_write fd (response 416 "text/plain" "Invalid byte range.")
+        return true
+  length = end - start + 1
+  _ = file.seek (fs.SeekFrom.Start start)
+  mime = if source.ends_with ".svg" then "image/svg+xml" else if source.ends_with ".png" then "image/png" else if source.ends_with ".jpg" or source.ends_with ".jpeg" then "image/jpeg" else if source.ends_with ".wav" then "audio/wav" else if source.ends_with ".ogg" or source.ends_with ".opus" then "audio/ogg" else if source.ends_with ".mp3" then "audio/mpeg" else if source.ends_with ".m4a" or source.ends_with ".m4b" then "audio/mp4" else "application/octet-stream"
+  status = if partial then "206 Partial Content" else "200 OK"
+  content_range = if partial then "Content-Range: bytes $start-$end/$size\r\n" else ""
+  _ = net.net_write fd "HTTP/1.1 $status\r\nContent-Type: $mime\r\nContent-Length: $length\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\n${content_range}Connection: close\r\n\r\n"
+  mut bytes: Array[u8] = []
+  mut i = 0
+  while i < 65536
+    bytes.push 0
+    i += 1
+  mut left = length
+  while left > 0
+    if left < bytes.length
+      bytes.truncate left
+    read = file.read bytes
+    if read.is_err or read.unwrap <= 0
+      break
+    count = read.unwrap
+    sent = net.net_write fd (libc.bytes_to_string bytes[0:count])
+    if sent != count
+      break
+    left -= count
+  file.close
+  true
+
+def serve inout host:Host fd:i64 raw:String data_dir:String -> bool
+  first = ((raw.split "\r\n")[0]).split " "
+  if first.length < 2
+    return false
+  method = first[0]
+  path = (first[1].split "?")[0]
+  cookies = request_header raw "cookie"
+  source = resource_path host path cookies
+  if method == "GET" and not source.is_empty
+    if not (stream fd source (request_header raw "range"))
+      _ = net.net_write fd (error 404 "Resource not found.")
+    return true
+  sep = raw.index_of "\r\n\r\n"
+  body = if sep >= 0 then raw[sep + 4:] else ""
+  result = handle host method path body cookies (request_header raw "origin") (request_header raw "host") (request_header raw "x-benui-request") data_dir (request_header raw "x-benui-session")
+  if result.is_empty
+    return false
+  _ = net.net_write fd result
+  true

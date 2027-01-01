@@ -1,5 +1,5 @@
 ## Duet BenUI application state, views (Library, Work, Reader, Discover, Podcasts, Briefing, Jobs, Settings), and action dispatch.
-import audio
+import media_port
 import db
 import fs
 import indexers
@@ -43,7 +43,7 @@ struct DuetApp
   audio_playing: bool
   audio_secs: i64
   audio_rate_x100: i64      ## 100 = 1.0x, 125 = 1.25x, 150 = 1.5x
-  audio_eng: audio.AudioEngine
+  audio_eng: media_port.Output
   active_ep_id: i64
   active_show_filter: i64
   active_briefing_seg: i64
@@ -101,7 +101,7 @@ def app_new data_dir:String -> DuetApp
     audio_playing: false,
     audio_secs: detail.position.seconds,
     audio_rate_x100: 100,
-    audio_eng: audio.engine_new,
+    audio_eng: media_port.native,
     active_ep_id: 1,
     active_show_filter: 0,
     active_briefing_seg: 0,
@@ -1219,11 +1219,11 @@ def render_into inout tree:UiTree app:DuetApp win_w:i64 win_h:i64 scroll_y:i64 -
   if app.view == "reader"
     topbar_title = "duet — ${app.selected_work.summary.title}"
 
-  topbar = ui.Row spacing=8 pad=8 height=36 has_bg=true bg=th.window_bg action="window:drag" children=[
+  topbar = ui.Row spacing=8 pad=8 height=36 has_bg=true bg=th.window_bg action=(if app.audio_eng.target == "native" then "window:drag" else "") children=[
     ui.Label text=topbar_title size=12 font_weight=500 fg=th.fg_muted height=18 flex=1,
     ui.Button text="View ▾" height=24 pad=10 radius=12 size=11 font_weight=500 bold=false has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:display",
     ui.Button text="•••" width=32 height=24 pad=6 radius=12 size=11 font_weight=500 bold=false has_bg=true bg=th.card_bg has_fg=true fg=th.fg has_border=true border=th.border action="menu:overflow",
-    _chrome_buttons th
+    if app.audio_eng.target == "native" then _chrome_buttons th else ui.Box width=0 height=0
   ]
 
   mut main_kids: Array[El] = [
@@ -1331,12 +1331,12 @@ def _audio_path_for_work work:models.WorkDetail -> String
 
 def _sync_audio_engine inout app:DuetApp -> ()
   if not app.audio_playing
-    audio.stop app.audio_eng
+    media_port.stop app.audio_eng
     return ()
   if app.view == "reader"
     ap = _audio_path_for_work app.selected_work
     if not ap.is_empty
-      _ = audio.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
+      _ = media_port.play_file app.audio_eng ap app.audio_secs app.audio_rate_x100
 
 def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   if not app.audio_playing
@@ -1359,7 +1359,7 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
       else
         app.audio_secs = total_sec
         app.audio_playing = false
-        audio.stop app.audio_eng
+        media_port.stop app.audio_eng
     if app.settings.reader_follow_audio
       app.reader_sentence = models.sync_sentence_at_chapter app.selected_work.sync_spans app.reader_chapter app.audio_secs
     _save_reader_pos app
@@ -1397,8 +1397,10 @@ def tick_playback inout app:DuetApp dt_ms:i64 -> bool
   false
 
 def dispatch inout app:DuetApp act:String -> ()
+  if (act.starts_with "window:") and app.audio_eng.target != "native"
+    return ()
   if act == "window:close"
-    audio.stop app.audio_eng
+    media_port.stop app.audio_eng
     app.should_quit = true
     return ()
   elif act == "window:minimize"
@@ -1450,7 +1452,7 @@ def dispatch inout app:DuetApp act:String -> ()
     next_view = act[4:]
     if app.view == "reader" and next_view != "reader" and app.audio_playing
       app.audio_playing = false
-      audio.stop app.audio_eng
+      media_port.stop app.audio_eng
     app.view = next_view
     app.focus_field = ""
   elif act.starts_with "work:"
@@ -1458,7 +1460,7 @@ def dispatch inout app:DuetApp act:String -> ()
     if wid > 0
       if app.view == "reader" and app.audio_playing
         app.audio_playing = false
-        audio.stop app.audio_eng
+        media_port.stop app.audio_eng
       _open_work app wid
       app.view = "work"
   elif act.starts_with "read:"
@@ -1503,7 +1505,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_secs = sp.start_sec
       _save_reader_pos app
       if app.audio_playing
-        _ = audio.seek app.audio_eng app.audio_secs
+        _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:prev_ch"
     if app.reader_chapter > 0
       app.reader_chapter -= 1
@@ -1512,7 +1514,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_secs = sp.start_sec
       _save_reader_pos app
       if app.audio_playing
-        _ = audio.seek app.audio_eng app.audio_secs
+        _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:next_ch"
     chs = library.chapter_titles_for app.selected_work
     if app.reader_chapter + 1 < chs.length
@@ -1522,7 +1524,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_secs = sp.start_sec
       _save_reader_pos app
       if app.audio_playing
-        _ = audio.seek app.audio_eng app.audio_secs
+        _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:prev_sent"
     if app.reader_sentence > 0
       app.reader_sentence -= 1
@@ -1530,7 +1532,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_secs = sp.start_sec
       _save_reader_pos app
       if app.audio_playing
-        _ = audio.seek app.audio_eng app.audio_secs
+        _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:next_sent"
     raw_t = library.chapter_text_for app.selected_work app.reader_chapter
     sents = models.split_sentences raw_t
@@ -1540,7 +1542,7 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_secs = sp.start_sec
       _save_reader_pos app
       if app.audio_playing
-        _ = audio.seek app.audio_eng app.audio_secs
+        _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "reader:cycle_mode"
     if app.reader_mode == "read"
       app.reader_mode = "read-audiobook"
@@ -1557,7 +1559,7 @@ def dispatch inout app:DuetApp act:String -> ()
     app.audio_secs = sp.start_sec
     _save_reader_pos app
     if app.audio_playing
-      _ = audio.seek app.audio_eng app.audio_secs
+      _ = media_port.seek app.audio_eng app.audio_secs
   elif act == "player:toggle"
     app.audio_playing = not app.audio_playing
     _sync_audio_engine app
@@ -1587,8 +1589,8 @@ def dispatch inout app:DuetApp act:String -> ()
       app.audio_rate_x100 = 200
     else
       app.audio_rate_x100 = 100
-    if app.audio_eng.active
-      _ = audio.set_speed app.audio_eng app.audio_rate_x100
+    if app.audio_eng.playing
+      _ = media_port.set_speed app.audio_eng app.audio_rate_x100
     if app.audio_playing
       _sync_audio_engine app
   elif act == "action:scan"
@@ -1819,3 +1821,120 @@ def dispatch inout app:DuetApp act:String -> ()
     db.save_settings app.dbh app.settings
     if app.view == "discover"
       app.search_hits = library.discover_catalog app.discover_query app.settings
+
+def handle_key inout app:DuetApp inout scroll_y:i64 kc:i64 ch:String -> ()
+  if kc == 1
+    app.menu_mode = ""
+    app.show_ask = false
+    app.show_edit_work = false
+    app.focus_field = ""
+    return ()
+
+  ## Focused text field input & Enter submission
+  if not app.focus_field.is_empty
+    if kc == 28
+      if app.focus_field == "discover_query"
+        dispatch app "action:discover_search"
+      elif app.focus_field == "new_folder"
+        dispatch app "action:add_folder"
+      elif app.focus_field == "new_feed"
+        dispatch app "action:add_feed"
+      elif app.focus_field == "ask_text"
+        dispatch app "ask:send"
+      elif app.focus_field == "edit_title" or app.focus_field == "edit_author"
+        dispatch app "action:edit_work_save"
+      elif app.focus_field == "chat_endpoint" or app.focus_field == "chat_model" or app.focus_field == "tts_endpoint" or app.focus_field == "qbit_url" or app.focus_field == "proxy_url"
+        dispatch app "action:save_endpoints"
+      elif app.focus_field == "lib_search"
+        app.focus_field = ""
+      return ()
+    if app.focus_field == "lib_search"
+      app.lib_search = ui.key_edit app.lib_search kc ch
+    elif app.focus_field == "discover_query"
+      app.discover_query = ui.key_edit app.discover_query kc ch
+      app.search_hits = library.discover_catalog app.discover_query app.settings
+    elif app.focus_field == "new_folder"
+      app.new_folder_text = ui.key_edit app.new_folder_text kc ch
+    elif app.focus_field == "new_feed"
+      app.new_feed_text = ui.key_edit app.new_feed_text kc ch
+    elif app.focus_field == "ask_text"
+      app.ask_text = ui.key_edit app.ask_text kc ch
+    elif app.focus_field == "edit_title"
+      app.edit_title_text = ui.key_edit app.edit_title_text kc ch
+    elif app.focus_field == "edit_author"
+      app.edit_author_text = ui.key_edit app.edit_author_text kc ch
+    elif app.focus_field == "chat_endpoint"
+      app.settings.chat_endpoint = ui.key_edit app.settings.chat_endpoint kc ch
+    elif app.focus_field == "chat_model"
+      app.settings.chat_model = ui.key_edit app.settings.chat_model kc ch
+    elif app.focus_field == "tts_endpoint"
+      app.settings.tts_endpoint = ui.key_edit app.settings.tts_endpoint kc ch
+    elif app.focus_field == "qbit_url"
+      app.settings.qbit_url = ui.key_edit app.settings.qbit_url kc ch
+    elif app.focus_field == "proxy_url"
+      app.settings.proxy_url = ui.key_edit app.settings.proxy_url kc ch
+    return ()
+
+  ## Global & view keyboard shortcuts
+  if kc == 103
+    scroll_y -= 64
+    if scroll_y < 0
+      scroll_y = 0
+  elif kc == 108
+    scroll_y += 64
+  elif kc == 104
+    scroll_y -= 320
+    if scroll_y < 0
+      scroll_y = 0
+  elif kc == 109
+    scroll_y += 320
+  elif kc == 57 or ch == " "
+    if app.view == "reader" or app.view == "podcasts" or app.view == "briefing"
+      dispatch app "player:toggle"
+  elif kc == 105
+    if app.view == "reader"
+      dispatch app "reader:prev_sent"
+    elif app.view == "briefing" and app.active_briefing_seg > 0
+      dispatch app "briefing:${app.active_briefing_seg - 1}"
+  elif kc == 106
+    if app.view == "reader"
+      dispatch app "reader:next_sent"
+    elif app.view == "briefing" and (app.active_briefing_seg + 1 < app.briefing.length)
+      dispatch app "briefing:${app.active_briefing_seg + 1}"
+  elif ch == "[" and app.view == "reader"
+    dispatch app "reader:prev_ch"
+  elif ch == "]" and app.view == "reader"
+    dispatch app "reader:next_ch"
+  elif (ch == "+" or ch == "=") and app.view == "reader"
+    dispatch app "reader:font_up"
+  elif ch == "-" and app.view == "reader"
+    dispatch app "reader:font_down"
+  elif ch == "d" and app.view == "reader"
+    dispatch app "menu:display"
+  elif ch == "c" and app.view == "reader"
+    dispatch app "menu:chapters"
+  elif ch == "a" and app.view == "reader"
+    if app.show_ask
+      dispatch app "action:ask_close"
+    else
+      dispatch app "action:ask_open"
+  elif ch == "/"
+    if app.view == "discover"
+      app.focus_field = "discover_query"
+    else
+      app.view = "library"
+      app.focus_field = "lib_search"
+  elif ch == "1"
+    dispatch app "nav:library"
+  elif ch == "2"
+    dispatch app "nav:reader"
+  elif ch == "3"
+    dispatch app "nav:discover"
+  elif ch == "4"
+    dispatch app "nav:podcasts"
+  elif ch == "5"
+    dispatch app "nav:briefing"
+  elif ch == "6"
+    dispatch app "nav:jobs"
+  elif ch == "7"
+    dispatch app "nav:settings"

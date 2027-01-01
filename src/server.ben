@@ -4,6 +4,7 @@ from activity_port import ActivityTask
 import cast_port
 import db
 import error_port
+import env
 import ffi
 import fs
 import indexers
@@ -18,6 +19,7 @@ import setup_port
 import sqlite
 import string
 import web_bundle
+import web_ui
 
 struct SrvHttpReq
   method: String
@@ -840,19 +842,23 @@ def serve_forever listen_addr:String data_dir:String web_dir:String -> i64
   print "duet: listening on http://$host:$port (data_dir=$data_dir, web_dir=$web_dir)"
 
   mut running = true
+  mut shared_ui = web_ui.new
+  shared_enabled = (env.get_env_or "DUET_SHARED_UI" "1") == "1"
   while running
     ares = net.net_accept lfd
     if ares.is_err
       break
     cfd = ares.unwrap
-    raw = net.net_read cfd 16384
+    raw = web_ui.read_request cfd
     if not raw.is_empty
       req = _http_parse_request raw
       mut clean_path = req.path
       qidx = clean_path.index_of "?"
       if qidx >= 0
         clean_path = clean_path[0:qidx]
-      if not (_try_handle_asset_stream dbh cfd req clean_path)
+      if shared_enabled and (web_ui.serve shared_ui cfd raw data_dir)
+        ()
+      elif not (_try_handle_asset_stream dbh cfd req clean_path)
         resp = handle_request dbh web_dir req
         _ = net.net_write cfd (_http_format_response resp)
     net.net_close cfd

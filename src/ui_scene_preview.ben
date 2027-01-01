@@ -1,6 +1,6 @@
 ## Isolated preview of the canonical Duet views in native and portable form.
 ## This uses a disposable starter-library fixture, never the user's database.
-import audio
+import media_port
 import env
 import fs
 import json
@@ -32,7 +32,7 @@ def main -> ()
   scene = tree.ui_web_scene.export
   if scene.is_err
     eprint (scene.unwrap_err)
-    app.audio_eng.audio.stop
+    app.audio_eng.media_port.stop
     app.dbh.sqlite.close
     _ = fs.remove_tree temporary.str
     process.exit 1
@@ -42,7 +42,7 @@ def main -> ()
   canvas.ui.render_tree_hovered tree ""
   saved = canvas.ui.canvas_save_png "${prefix.str}.png"
   canvas.ui.canvas_free
-  app.audio_eng.audio.stop
+  app.audio_eng.media_port.stop
   app.dbh.sqlite.close
   _ = fs.remove_tree temporary.str
   if not saved

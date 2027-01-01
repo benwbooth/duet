@@ -1,0 +1,67 @@
+## Platform-owned playback effects. Browser sessions record the same commands
+## for their HTML media element; only the native target can open an audio device.
+import audio
+
+struct Output
+  target: String
+  engine: audio.AudioEngine
+  source: String
+  position: i64
+  speed: i64
+  playing: bool
+  revision: i64
+
+def native -> Output
+  Output target="native" engine=audio.engine_new source="" position=0 speed=100 playing=false revision=0
+
+def browser -> Output
+  mut value = native
+  value.target = "browser"
+  value
+
+def stop inout value:Output -> ()
+  if value.target == "native" and (value.engine.active or value.engine.mpv_ctx != 0)
+    value.engine.audio.stop
+  value.playing = false
+  value.revision += 1
+
+def play_file inout value:Output source:String position:i64 speed:i64 -> bool
+  value.source = source
+  value.position = position
+  value.speed = speed
+  value.playing = true
+  value.revision += 1
+  if value.target == "native"
+    return value.engine.audio.play_file source position speed
+  value.target == "browser"
+
+def seek inout value:Output position:i64 -> bool
+  value.position = position
+  value.revision += 1
+  if value.target == "native"
+    return value.engine.audio.seek position
+  value.target == "browser"
+
+def set_speed inout value:Output speed:i64 -> bool
+  value.speed = speed
+  value.revision += 1
+  if value.target == "native"
+    return value.engine.audio.set_speed speed
+  value.target == "browser"
+
+def test_browser -> ()
+  mut output = browser
+  assert (play_file output "/fixture/book.ogg" 31 150)
+  assert output.playing
+  assert_eq output.position 31
+  assert_eq output.speed 150
+  assert (not output.engine.active)
+  assert (seek output 42)
+  assert (set_speed output 125)
+  stop output
+  assert (not output.playing)
+  assert_eq output.revision 4
+  assert (not output.engine.active)
+
+test "browser playback records effects without opening native audio"
+  test_browser

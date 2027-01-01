@@ -179,9 +179,9 @@ def _libc_sym sym:String -> i64
 def file_size_bytes path:String -> i64
   if path.is_empty or (not (fs.path_exists path))
     return 0
-  sz = fs.file_size path
-  if sz > 0
-    return sz
+  ## Streams read the symlink target, so Content-Length must follow it too.
+  if let Ok(metadata) = fs.metadata path
+    return metadata.size
   raw = (fs.read_text path) ?? ""
   raw.length
 

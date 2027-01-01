@@ -1,0 +1,111 @@
+## Real disposable database sessions; no user's library or audio device.
+import fs
+import json
+import libc
+import indexers
+import media_port
+import sqlite
+import web_ui
+
+def test_sessions -> ()
+  directory = "/tmp/duet-browser-test-${libc.getpid}"
+  assert (not (Path directory).exists)
+  mut host = web_ui.new
+  denied = web_ui.handle host "POST" "/benui/session" "{}" "" "http://foreign.invalid" "localhost:8484" "1" directory
+  assert (denied.starts_with "HTTP/1.1 403")
+  assert_eq host.sessions.length 0
+  first = web_ui.handle host "POST" "/benui/session" "{}" "" "http://localhost:8484" "localhost:8484" "1" directory
+  second = web_ui.handle host "POST" "/benui/session" "{}" "" "http://localhost:8484" "localhost:8484" "1" directory
+  mut session = host.sessions[0]
+  mut settings_id = -1
+  mut search_id = -1
+  mut scroll_id = -1
+  for node in session.tree.nodes
+    if node.action == "nav:settings"
+      settings_id = node.id
+    if node.action == "focus:lib_search"
+      search_id = node.id
+    if node.kind == "scroll"
+      scroll_id = node.id
+  forged = json.from_entries [("kind", "action".json.from_str), ("id", settings_id.json.from_i64), ("action", "action:clear_jobs".json.from_str)]
+  forged_ok = web_ui.event session forged
+  action = json.from_entries [("kind", "action".json.from_str), ("id", settings_id.json.from_i64), ("action", "nav:settings".json.from_str)]
+  action_ok = web_ui.event session action
+  independent = host.sessions[1].app.view == "library"
+  wrong = web_ui.resource_path host "/benui/resource/0" "duet_ui=not-a-session"
+  private_route = web_ui.resource_path host "/benui/resource/../../etc/passwd" "duet_ui=${session.token}"
+  native_active = session.app.audio_eng.engine.active
+  tokens_distinct = host.sessions[0].token != host.sessions[1].token
+  for original in host.sessions
+    mut app = original.app
+    app.audio_eng.media_port.stop
+    app.dbh.sqlite.close
+  _ = fs.remove_tree directory
+  assert (first.starts_with "HTTP/1.1 200")
+  assert (second.starts_with "HTTP/1.1 200")
+  assert tokens_distinct
+  assert (first.contains "HttpOnly; SameSite=Strict")
+  assert (not forged_ok)
+  assert action_ok
+  assert independent
+  assert wrong.is_empty
+  assert private_route.is_empty
+  assert (not native_active)
+  assert (settings_id >= 0 and search_id >= 0 and scroll_id >= 0)
+
+def test_input -> ()
+  directory = "/tmp/duet-browser-input-test-${libc.getpid}"
+  assert (not (Path directory).exists)
+  mut host = web_ui.new
+  _ = web_ui.handle host "POST" "/benui/session" "{}" "" "" "localhost" "1" directory
+  mut session = host.sessions[0]
+  mut scroll = -1
+  mut search = -1
+  for node in session.tree.nodes
+    if node.kind == "scroll"
+      scroll = node.id
+    if node.kind == "textfield" and node.action == "focus:lib_search"
+      search = node.id
+  wheel = json.from_entries [("kind", "scroll".json.from_str), ("id", scroll.json.from_i64), ("y", 0.75.json.from_f64), ("mode", 0.json.from_i64)]
+  moved = web_ui.event session wheel
+  fraction = session.scroll
+  edit = json.from_entries [("kind", "input".json.from_str), ("id", search.json.from_i64), ("action", "focus:lib_search".json.from_str), ("text", "Pride".json.from_str)]
+  edited = web_ui.event session edit
+  value = session.app.lib_search
+  forged = json.from_entries [("kind", "input".json.from_str), ("id", scroll.json.from_i64), ("action", "focus:lib_search".json.from_str), ("text", "forged".json.from_str)]
+  wrong = web_ui.event session forged
+  session.app.audio_eng.media_port.stop
+  session.app.dbh.sqlite.close
+  _ = fs.remove_tree directory
+  assert moved
+  assert_eq fraction 0.75
+  assert edited
+  assert_eq value "Pride"
+  assert (not wrong)
+
+test "browser sessions own state and reject foreign actions and origins"
+  test_sessions
+
+test "fractional scrolling and text input mutate only validated scene nodes"
+  test_input
+
+def run -> i64
+  test_sessions
+  test_input
+  test_stream_size
+  print "PASS browser_ui: 3/3 real session isolation input and stream regressions"
+  0
+
+def test_stream_size -> ()
+  directory = "/tmp/duet-stream-size-test-${libc.getpid}"
+  assert (not (Path directory).exists)
+  _ = fs.mkdir_p directory
+  content = "Actual file bytes follow the symlink target."
+  _ = fs.write_text "$directory/source.txt" content
+  _ = fs.symlink "$directory/source.txt" "$directory/link.txt"
+  length = indexers.file_size_bytes "$directory/link.txt"
+  _ = fs.remove_tree directory
+  assert_eq length content.length
+
+test "streamed Content-Length follows a resource symlink target"
+  test_stream_size
