@@ -1,0 +1,120 @@
+import ffi
+import fs
+
+## LP64 libarchive ABI. Keep native addresses local to this module.
+extern "C"
+  def archive_read_new -> i64
+  def archive_read_support_filter_all a:i64 -> i32
+  def archive_read_support_format_zip a:i64 -> i32
+  def archive_read_open_filename a:i64 path:i64 block_size:i64 -> i32
+  def archive_read_next_header a:i64 slot:i64 -> i32
+  def archive_entry_pathname entry:i64 -> i64
+  def archive_read_data a:i64 buffer:i64 size:i64 -> i64
+  def archive_read_data_into_fd a:i64 fd:i32 -> i32
+  def archive_read_free a:i64 -> i32
+  def mkstemp template:i64 -> i32
+  def close fd:i32 -> i32
+
+def open_zip path:String -> i64
+  unsafe
+    a = archive_read_new
+    if a == 0
+      return 0
+    _ = archive_read_support_filter_all a
+    filename = ffi.cstr path
+    format_status = archive_read_support_format_zip a
+    opened = archive_read_open_filename a filename 16384
+    ffi.free filename
+    if format_status != 0 or opened != 0
+      _ = archive_read_free a
+      return 0
+    a
+
+def next_name a:i64 slot:i64 -> String
+  unsafe
+    if (archive_read_next_header a slot) != 0
+      return ""
+    p = archive_entry_pathname (ffi.read_i64 slot 0)
+    if p == 0 then "" else ffi.read_cstr p
+
+pub def entries path:String -> Array[String]
+  mut names:Array[String] = []
+  unsafe
+    a = open_zip path
+    if a != 0
+      slot = ffi.alloc 8
+      if slot != 0
+        while true
+          name = next_name a slot
+          if name.is_empty
+            break
+          names.push name
+        ffi.free slot
+      _ = archive_read_free a
+  names
+
+def find_entry path:String name:String -> i64
+  if name.is_empty
+    return 0
+  unsafe
+    a = open_zip path
+    if a == 0
+      return 0
+    slot = ffi.alloc 8
+    if slot != 0
+      while true
+        current = next_name a slot
+        if current.is_empty
+          break
+        if current == name
+          ffi.free slot
+          return a
+      ffi.free slot
+    _ = archive_read_free a
+    0
+
+pub def read_text path:String name:String -> String
+  mut result = ""
+  unsafe
+    a = find_entry path name
+    if a == 0
+      return ""
+    limit = 4194304
+    buf = ffi.alloc (limit + 1)
+    if buf != 0
+      mut used = 0
+      while used <= limit
+        n = archive_read_data a (buf + used) (limit + 1 - used)
+        if n == 0
+          ffi.write_u8 buf used 0
+          result = ffi.read_cstr buf
+          break
+        if n < 0
+          break
+        used += n
+      ffi.free buf
+    _ = archive_read_free a
+  result
+
+pub def extract path:String name:String dst:String -> bool
+  if dst.is_empty
+    return false
+  unsafe
+    a = find_entry path name
+    if a == 0
+      return false
+    template = dst + ".XXXXXX"
+    ptr = ffi.cstr template
+    fd = mkstemp ptr
+    mut ok = false
+    if fd >= 0
+      temp = ffi.read_cstr ptr
+      status = archive_read_data_into_fd a fd
+      closed = close fd
+      if status == 0 and closed == 0
+        ok = (fs.rename temp dst).is_ok
+      if not ok
+        _ = fs.remove_file temp
+    ffi.free ptr
+    _ = archive_read_free a
+    ok

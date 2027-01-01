@@ -1,0 +1,71 @@
+import ffi
+
+## The entire API must be available, including the two ownership functions.
+struct Poppler
+  handle: i64
+  from_file: i64
+  page_count: i64
+  get_page: i64
+  get_text: i64
+  unref: i64
+  release: i64
+
+def load_api soname:String -> Option[Poppler]
+  unsafe
+    h = ffi.dlopen soname
+    if h == 0
+      return None
+    api = Poppler
+      handle: h
+      from_file: ffi.dlsym h "poppler_document_new_from_file"
+      page_count: ffi.dlsym h "poppler_document_get_n_pages"
+      get_page: ffi.dlsym h "poppler_document_get_page"
+      get_text: ffi.dlsym h "poppler_page_get_text"
+      unref: ffi.dlsym h "g_object_unref"
+      release: ffi.dlsym h "g_free"
+    if api.from_file == 0 or api.page_count == 0 or api.get_page == 0 or api.get_text == 0 or api.unref == 0 or api.release == 0
+      ffi.dlclose h
+      return None
+    Some api
+
+impl Poppler
+  def page_text self doc:i64 index:i64 -> String
+    unsafe
+      page = ffi.call2 self.get_page doc index
+      if page == 0
+        return ""
+      ptr = ffi.call1 self.get_text page
+      mut text = ""
+      if ptr != 0
+        text = (ffi.read_cstr ptr).trim
+        _ = ffi.call1 self.release ptr
+      _ = ffi.call1 self.unref page
+      text
+
+  def read_uri self uri:String -> String
+    mut result = ""
+    unsafe
+      path = ffi.cstr uri
+      doc = ffi.call3 self.from_file path 0 0
+      ffi.free path
+      if doc != 0
+        pages = ffi.sext_i32 (ffi.call1 self.page_count doc)
+        mut index = 0
+        while index < pages and index < 120 and result.length < 65536
+          text = self.page_text doc index
+          if not text.is_empty
+            if not result.is_empty
+              result += "\n\n"
+            result += text
+          index += 1
+        _ = ffi.call1 self.unref doc
+    result
+
+pub def read_document uri:String -> String
+  for name in ["libpoppler-glib.so.8", "libpoppler-glib.so"]
+    if let Some(api) = load_api name
+      result = api.read_uri uri
+      unsafe
+        ffi.dlclose api.handle
+      return result
+  ""

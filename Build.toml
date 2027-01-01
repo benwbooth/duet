@@ -9,6 +9,7 @@ compiler = "clang"
 
 [link]
 libs = [
+  "/ben/store/libarchive-3.8.11-1p2c5nnzdd7mw1cj76zkkgspxxgqwic0/lib64/libarchive.so.13",
   "/ben/store/wayland-1.26.0-inlfgbda8ks5cpl2dqhi49xlgxhdk8z0/lib/libwayland-client.so.0",
   "/ben/store/dbus-1.16.4-1hvpg411vv8z3m6dnrgzj9pf7lv5kwh6/lib/libdbus-1.so.3",
   "/ben/store/curl-curl-8_23_0-sgpmfq3dgp0yyxsrn6yy8nwsj5fj77xv/lib/libcurl.so.4",
